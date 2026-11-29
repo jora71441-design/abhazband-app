@@ -402,10 +402,7 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "⏪ Откатить main", "callback_data": "sys_rb_ask"},
             ],
             [{"text": "📰 Загрузить дайджест", "callback_data": "dg_adm_start"}],
-            [
-                {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
-                {"text": "📣 Анонс дайджеста", "callback_data": "dg_ann_preview"},
-            ],
+            [{"text": "📣 Общая рассылка", "callback_data": "bc_start"}],
             [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
                 {"text": "🏠 Виджет событий", "callback_data": "nav_overview"},
