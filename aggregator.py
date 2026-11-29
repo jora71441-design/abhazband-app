@@ -1,0 +1,418 @@
+import datetime
+import html
+import json
+import logging
+import os
+import re
+import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple
+from aiohttp import ClientSession
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+
+TOPIC_PROMPTS: Dict[str, str] = {
+    "road": (
+        "Рубрика: Веломир (Шоссе). Отбери 3-5 самых значимых новостей шоссейного велоспорта: "
+        "гонки, трансферы, результаты, календарь, решения UCI, про-команды."
+    ),
+    "gravel": (
+        "Рубрика: Веломир (Гравел). Отбери 3-5 главных новостей гравийного велоспорта и байкпакинга: "
+        "гонки, маршруты, новинки, экспедиции."
+    ),
+    "local_clubs": (
+        "Рубрика: Клубы региона. Отбери только реальные анонсы предстоящих выездов, коферайд-встреч, "
+        "тренировок и локальных стартов. Обязательно сохраняй дату, время, место старта, дистанцию/набор "
+        "(если указаны) и ссылку на оригинальный пост. Отбрасывай отчёты о прошедших заездах и болтовню."
+    ),
+    "nutrition": (
+        "Рубрика: Питание и восстановление. Отбери практическую пользу для велосипедистов: "
+        "протоколы углеводов в час (60/90/120 г), гидратация, электролиты, тренировка ЖКТ, восстановление. "
+        "Убирай агрессивную рекламу, оставляй прикладную ценность."
+    ),
+    "tech": (
+        "Рубрика: Железо, тесты и R&D. Отбери 3-5 сильных инфоповодов про велокомпоненты, тесты покрышек, "
+        "аэродинамику, ватты, новые рамы и группсеты."
+    ),
+    "photo": (
+        "Рубрика: Фото и эстетика. Отбери 3-4 самых атмосферных фото-поста из велоканалов. "
+        "Для каждого коротко опиши кадр/локацию и обязательно вставь прямую ссылку на оригинальный пост."
+    ),
+    "deals": (
+        "Рубрика: Акции и скидки. Отбери реальные скидки, промокоды, распродажи и спецпредложения "
+        "для велосипедистов (экипировка, питание, ТО, компоненты, слоты). Указывай суть выгоды, промокод/условия и ссылку."
+    ),
+}
+
+
+def _sb_headers() -> Dict[str, str]:
+    return {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=representation",
+    }
+
+
+def normalize_channel(raw: str) -> str:
+    s = (raw or "").strip()
+    s = re.sub(r"^https?://(t\.me|telegram\.me)/(s/)?", "", s, flags=re.IGNORECASE)
+    s = s.lstrip("@").split("/")[0].split("?")[0].strip().lower()
+    return s
+
+
+# ==================== SUPABASE: SOURCES & DRAFTS ====================
+async def sb_list_sources(session: ClientSession, active_only: bool = True) -> List[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/sources?order=topic.asc,region.asc,id.asc"
+    if active_only:
+        url += "&is_active=eq.true"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_sources error: {exc}")
+    return []
+
+
+async def sb_add_source(
+    session: ClientSession,
+    channel_username: str,
+    topic: str,
+    region: str = "all",
+) -> Tuple[bool, str]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    ch = normalize_channel(channel_username)
+    if not ch or not re.match(r"^[a-z0-9_]{3,64}$", ch):
+        return False, f"Некорректное имя канала: {channel_username}"
+    url = f"{SUPABASE_URL}/rest/v1/sources?on_conflict=channel_username"
+    payload = {
+        "channel_username": ch,
+        "topic": topic,
+        "region": region or "all",
+        "is_active": True,
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                return True, ch
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+async def sb_delete_source(session: ClientSession, channel_username: str) -> Tuple[bool, str]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    ch = normalize_channel(channel_username)
+    url = f"{SUPABASE_URL}/rest/v1/sources?channel_username=eq.{urllib.parse.quote(ch)}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, ch
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+async def sb_update_source_last_post(session: ClientSession, source_id: int, last_post_id: int) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/sources?id=eq.{int(source_id)}"
+    try:
+        async with session.patch(
+            url,
+            headers=_sb_headers(),
+            json={"last_post_id": int(last_post_id)},
+            timeout=15,
+        ) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_source_last_post error: {exc}")
+        return False
+
+
+async def sb_save_draft(
+    session: ClientSession,
+    topic: str,
+    region: str,
+    content: str,
+) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts"
+    payload = {
+        "topic": topic,
+        "region": region or "all",
+        "content": content,
+        "status": "pending",
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_save_draft error: {exc}")
+    return None
+
+
+async def sb_get_draft(session: ClientSession, draft_id: int) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts?id=eq.{int(draft_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_draft error: {exc}")
+    return None
+
+
+async def sb_update_draft_status(session: ClientSession, draft_id: int, status: str) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts?id=eq.{int(draft_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": status}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_draft_status error: {exc}")
+        return False
+
+
+# ==================== ПАРСЕР ПУБЛИЧНЫХ КАНАЛОВ (t.me/s/...) ====================
+def _strip_html(raw_html: str) -> str:
+    txt = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.IGNORECASE)
+    txt = re.sub(r"</p\s*>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", "", txt)
+    txt = html.unescape(txt)
+    txt = re.sub(r"[ \t]+", " ", txt)
+    txt = re.sub(r"\n{3,}", "\n\n", txt)
+    return txt.strip()
+
+
+def parse_tme_html(page_html: str, channel_username: str, last_post_id: int, topic: str) -> Tuple[List[dict], int]:
+    """Извлекает новые посты из HTML-страницы t.me/s/<channel>."""
+    ch = normalize_channel(channel_username)
+    pattern = re.compile(
+        rf'data-post="{re.escape(ch)}/(\d+)"',
+        flags=re.IGNORECASE,
+    )
+    matches = list(pattern.finditer(page_html))
+    if not matches:
+        return [], last_post_id
+
+    all_posts: List[dict] = []
+    max_id = last_post_id
+
+    for idx, m in enumerate(matches):
+        post_id = int(m.group(1))
+        if post_id > max_id:
+            max_id = post_id
+        if post_id <= last_post_id:
+            continue
+
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(page_html)
+        block = page_html[start:end]
+
+        text_m = re.search(
+            r'<div[^>]*class="[^"]*tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+            block,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        clean_text = _strip_html(text_m.group(1)) if text_m else ""
+        has_photo = "tgme_widget_message_photo_wrap" in block
+
+        if topic == "photo":
+            if not has_photo and len(clean_text) < 20:
+                continue
+        else:
+            if len(clean_text) < 25:
+                continue
+
+        all_posts.append({
+            "channel": ch,
+            "post_id": post_id,
+            "url": f"https://t.me/{ch}/{post_id}",
+            "text": clean_text[:1200],
+            "has_photo": has_photo,
+        })
+
+    # Для свежедобавленного канала (last_post_id == 0) берём максимум 5 последних постов
+    if last_post_id == 0 and len(all_posts) > 5:
+        all_posts = all_posts[-5:]
+
+    return all_posts, max_id
+
+
+async def fetch_channel_posts(
+    session: ClientSession,
+    channel_username: str,
+    last_post_id: int,
+    topic: str,
+) -> Tuple[List[dict], int, Optional[str]]:
+    ch = normalize_channel(channel_username)
+    url = f"https://t.me/s/{ch}"
+    try:
+        async with session.get(url, headers={"User-Agent": USER_AGENT}, timeout=15) as resp:
+            if resp.status != 200:
+                return [], last_post_id, f"HTTP {resp.status} для @{ch}"
+            body = await resp.text()
+            if "tgme_widget_message" not in body:
+                return [], last_post_id, f"@{ch} не открыт для веб-просмотра (приватный или пустой)"
+            posts, max_id = parse_tme_html(body, ch, last_post_id, topic)
+            return posts, max_id, None
+    except Exception as exc:
+        return [], last_post_id, f"Ошибка чтения @{ch}: {exc}"
+
+
+# ==================== GEMINI FLASH РЕДАКТОР ====================
+async def generate_digest_with_gemini(
+    session: ClientSession,
+    topic: str,
+    region: str,
+    posts: List[dict],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Превращает пачку сырых постов в чистый дайджест через Gemini Flash REST API."""
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    if not api_key:
+        return None, "Не задан GEMINI_API_KEY в Environment Variables на Render."
+
+    topic_guide = TOPIC_PROMPTS.get(topic, "Отбери 3-5 самых полезных новостей для велосипедистов.")
+    region_note = f"Регион аудитории: {region}." if region and region != "all" else "Аудитория: все регионы."
+
+    posts_blob_parts: List[str] = []
+    for i, p in enumerate(posts[:25], 1):
+        photo_mark = " [есть фото]" if p.get("has_photo") else ""
+        posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
+    posts_blob = "\n\n---\n\n".join(posts_blob_parts)
+
+    prompt = (
+        "Ты главный редактор велоклуба Abhaz Band. Твоя задача — собрать из сырых постов Telegram-каналов "
+        "лаконичный, полезный и живой дайджест на русском языке.\n\n"
+        f"{topic_guide}\n"
+        f"{region_note}\n\n"
+        "СТРОГИЕ ПРАВИЛА ФОРМАТА:\n"
+        "1. Выдай ТОЛЬКО готовые пункты дайджеста (от 2 до 5 пунктов). Без вступлений вроде «Вот дайджест» и без заключений.\n"
+        "2. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения без воды.\n"
+        "3. НЕ используй Markdown-разметку (никаких **, __, ##, * в начале строки) и HTML-теги — просто чистый текст.\n"
+        "4. Объединяй дубли из разных каналов в один пункт. Полностью отбрасывай оффтоп, мемы и пустую болтовню.\n"
+        "5. Если среди постов вообще нет ничего полезного для этой рубрики, ответь одним словом: EMPTY\n\n"
+        "СЫРЫЕ ПОСТЫ:\n"
+        f"{posts_blob}"
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1200},
+    }
+
+    try:
+        async with session.post(url, json=payload, timeout=35) as resp:
+            if resp.status != 200:
+                err_txt = await resp.text()
+                return None, f"Gemini API {resp.status}: {err_txt[:220]}"
+            data = await resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                return None, "Gemini вернул пустой ответ."
+            parts = candidates[0].get("content", {}).get("parts") or []
+            out_text = "".join(p.get("text", "") for p in parts).strip()
+            # Убираем случайную markdown-разметку, если модель всё-таки вставила
+            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
+            if not out_text or out_text.upper() == "EMPTY":
+                return "EMPTY", None
+            return out_text, None
+    except Exception as exc:
+        return None, f"Ошибка запроса к Gemini: {exc}"
+
+
+# ==================== ОСНОВНОЙ КОНВЕЙЕР СБОРА ====================
+async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
+    """Сканирует все активные sources, группирует по (topic, region), собирает черновики через Gemini."""
+    sources = await sb_list_sources(session, active_only=True)
+    stats: Dict[str, Any] = {
+        "sources_total": len(sources),
+        "new_posts": 0,
+        "drafts_created": 0,
+        "errors": [],
+    }
+    if not sources:
+        return [], stats
+
+    grouped: Dict[Tuple[str, str], List[dict]] = {}
+    for src in sources:
+        key = (src["topic"], src.get("region") or "all")
+        grouped.setdefault(key, []).append(src)
+
+    created_drafts: List[dict] = []
+
+    for (topic, region), group_sources in grouped.items():
+        group_posts: List[dict] = []
+        updates_to_commit: List[Tuple[int, int]] = []
+
+        for src in group_sources:
+            posts, max_id, err = await fetch_channel_posts(
+                session,
+                src["channel_username"],
+                int(src.get("last_post_id") or 0),
+                topic,
+            )
+            if err:
+                stats["errors"].append(err)
+                continue
+            if max_id > int(src.get("last_post_id") or 0):
+                updates_to_commit.append((int(src["id"]), max_id))
+            group_posts.extend(posts)
+
+        if not group_posts:
+            for src_id, max_id in updates_to_commit:
+                await sb_update_source_last_post(session, src_id, max_id)
+            continue
+
+        stats["new_posts"] += len(group_posts)
+        draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts)
+        if gem_err:
+            stats["errors"].append(f"{topic}/{region}: {gem_err}")
+            continue
+
+        # Фиксируем last_post_id только после успешной обработки Gemini
+        for src_id, max_id in updates_to_commit:
+            await sb_update_source_last_post(session, src_id, max_id)
+
+        if draft_text and draft_text != "EMPTY":
+            saved = await sb_save_draft(session, topic, region, draft_text)
+            if saved:
+                created_drafts.append(saved)
+                stats["drafts_created"] += 1
+
+    return created_drafts, stats
+
+
+def draft_review_keyboard(draft_id: int) -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [{"text": "✅ В расписание (по часам юзеров)", "callback_data": f"ag_pub_sched:{draft_id}"}],
+            [{"text": "🚀 Опубликовать и отправить сейчас", "callback_data": f"ag_pub_now:{draft_id}"}],
+            [{"text": "🗑 Пропустить", "callback_data": f"ag_skip:{draft_id}"}],
+        ]
+    }
