@@ -69,6 +69,23 @@ DIGEST_REGIONS: List[Tuple[str, str]] = [
     ("other", "🌍 Другой регион"),
 ]
 REGION_LABELS = {k: label for k, label in DIGEST_REGIONS}
+
+RIDING_PROFILES: List[Tuple[str, str, str]] = [
+    ("road", "🛣️", "Шоссе"),
+    ("gravel", "🪨", "Гравел"),
+    ("mtb", "🚵", "МТБ"),
+    ("online", "💻", "Онлайн (Zwift и др.)"),
+]
+VALID_PROFILE_KEYS = {k for k, _, _ in RIDING_PROFILES}
+PROFILE_META = {k: (em, title) for k, em, title in RIDING_PROFILES}
+PROFILE_TAG_MAP = {
+    "шоссе": "road",
+    "гравел": "gravel",
+    "мтб": "mtb",
+    "mtb": "mtb",
+    "онлайн": "online",
+    "zwift": "online",
+}
 MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 PENDING_DIGEST: Dict[int, str] = {}
 PENDING_BROADCAST: Dict[int, str] = {}
@@ -553,6 +570,46 @@ def _parse_topics(raw_topics: Any) -> List[str]:
     return ["road", "gravel"]
 
 
+def _parse_profiles(raw_profiles: Any) -> List[str]:
+    if isinstance(raw_profiles, list):
+        res = [p for p in raw_profiles if p in VALID_PROFILE_KEYS]
+        return res if res else ["road", "gravel"]
+    if isinstance(raw_profiles, str):
+        try:
+            parsed = json.loads(raw_profiles)
+            if isinstance(parsed, list):
+                res = [p for p in parsed if p in VALID_PROFILE_KEYS]
+                return res if res else ["road", "gravel"]
+        except Exception:
+            pass
+    return ["road", "gravel"]
+
+
+def _filter_digest_by_profiles(raw_content: str, topic: str, user_profiles: Optional[List[str]]) -> str:
+    """Фильтрует пункты local_clubs по выбранным профилям катания (Abhaz Band / Life Ride Life / [Все] остаются всегда)."""
+    if topic != "local_clubs" or not user_profiles:
+        return raw_content
+    allowed = set(user_profiles)
+    if allowed == VALID_PROFILE_KEYS:
+        return raw_content
+    lines = [ln for ln in raw_content.splitlines() if ln.strip()]
+    kept: List[str] = []
+    for ln in lines:
+        low = ln.lower()
+        if "abhaz band" in low or "life ride life" in low or "liferidelife" in low or "[все]" in low:
+            kept.append(ln)
+            continue
+        m = re.match(r"^\s*\[([^\]]+)\]", ln)
+        if not m:
+            kept.append(ln)
+            continue
+        tag_raw = m.group(1).strip().lower()
+        mapped = PROFILE_TAG_MAP.get(tag_raw)
+        if not mapped or mapped in allowed:
+            kept.append(ln)
+    return "\n".join(kept) if kept else raw_content
+
+
 def _parse_last_sent_ids(raw_ids: Any) -> Dict[str, int]:
     if isinstance(raw_ids, dict):
         return {str(k): int(v) for k, v in raw_ids.items() if str(v).isdigit()}
@@ -709,7 +766,7 @@ async def sb_get_pending_subscribers(
     url = (
         f"{SUPABASE_URL}/rest/v1/subscribers"
         f"?digest_enabled=eq.true&is_blocked=eq.false"
-        f"&select=user_id,digest_topics,digest_hour,region,last_sent_road_id,last_sent_gravel_id,last_sent_ids"
+        f"&select=user_id,digest_topics,digest_hour,region,riding_profiles,last_sent_road_id,last_sent_gravel_id,last_sent_ids"
     )
     if max_hour is not None:
         url += f"&digest_hour=lte.{int(max_hour)}"
@@ -1057,9 +1114,11 @@ async def send_digest_to_user(
     topic: str,
     raw_content: str,
     published_at: Optional[datetime.datetime] = None,
+    user_profiles: Optional[List[str]] = None,
 ) -> Tuple[bool, bool]:
     """Отправляет дайджест в ветку «📰 Велодайджест» с разбивкой на части. Возвращает (ok, is_blocked)."""
-    full_text = format_digest_text(topic, raw_content, published_at=published_at)
+    filtered_content = _filter_digest_by_profiles(raw_content, topic, user_profiles)
+    full_text = format_digest_text(topic, filtered_content, published_at=published_at)
     chunks = _split_text_chunks(full_text)
     kb = digest_footer_keyboard(topic=topic, raw_content=raw_content)
     for idx, chunk in enumerate(chunks):
@@ -1092,7 +1151,7 @@ async def deliver_digest_batch(
     for u in users:
         uid = int(u["user_id"])
         pub_dt = _parse_iso_dt(digest_row.get("created_at"))
-        ok, is_blk = await send_digest_to_user(session, uid, topic, content, published_at=pub_dt)
+        ok, is_blk = await send_digest_to_user(session, uid, topic, content, published_at=pub_dt, user_profiles=_parse_profiles(u.get("riding_profiles")))
         if ok:
             sent_map = _parse_last_sent_ids(u.get("last_sent_ids"))
             sent_map[topic] = digest_id
@@ -1384,6 +1443,8 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     hour = int(sub.get("digest_hour", 10)) if sub else 10
     region = (sub.get("region") if sub else None) or "sochi_abhazia"
     region_label = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
+    profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    profiles_str = ", ".join(PROFILE_META[p][1] for p in profiles if p in PROFILE_META)
 
     status_str = "🔔 Включён" if enabled else "🔕 Отключён"
     topics_list = [TOPIC_META[t][1] for t in topics if t in TOPIC_META]
@@ -1393,9 +1454,10 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
         "📰 <b>Персональный дайджест Abhaz Band</b>\n\n"
         f"• Статус: <b>{status_str}</b>\n"
         f"• Регион: <b>{html.escape(region_label)}</b>\n"
+        f"• Профиль событий: <b>{html.escape(profiles_str)}</b>\n"
         f"• Рубрики: <b>{html.escape(topics_str)}</b>\n"
         f"• Время доставки: <b>{hour:02d}:00 МСК</b>\n\n"
-        "<i>Переключай рубрики, регион и время в один тап или запроси свежий выпуск прямо сейчас:</i>"
+        "<i>Переключай рубрики, профиль, регион и время в один тап или запроси свежий выпуск прямо сейчас:</i>"
     )
     kb_rows = _build_topics_rows(topics, "dg_toggle")
     kb_rows.extend([
@@ -1403,6 +1465,7 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
             {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
             {"text": f"⏰ {hour:02d}:00 МСК", "callback_data": "dg_hours"},
         ],
+        [{"text": "🚲 Профиль событий (Шоссе / Гравел / МТБ / Онлайн)", "callback_data": "dg_prof_menu"}],
         [{"text": "📰 Получить свежий выпуск", "callback_data": "dg_latest"}],
         [
             {
@@ -1413,6 +1476,26 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
         [{"text": "🏠 В главное меню", "callback_data": "nav_overview"}],
     ])
     return text, {"inline_keyboard": kb_rows}
+
+
+def get_digest_profiles_ui(selected_profiles: List[str]) -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "🚲 <b>Профиль событий и выездов</b>\n\n"
+        "Выбери форматы, которые тебе интересны в региональном дайджесте и событиях "
+        "(события <b>Abhaz Band</b> и <b>Life Ride Life</b> всегда в приоритете):"
+    )
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for key, em, title in RIDING_PROFILES:
+        mark = "✅" if key in selected_profiles else "⬜"
+        buf.append({"text": f"{mark} {em} {title}", "callback_data": f"dg_prof_toggle:{key}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}])
+    return text, {"inline_keyboard": rows}
 
 
 def get_digest_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
@@ -1888,6 +1971,39 @@ async def handle_text(session: ClientSession, message: dict):
                     chat_id,
                     f"📰 <b>Предпросмотр дайджеста</b> ({len(text)} симв.)\n\n{preview_snip}\n\n<i>Выбери дисциплину для сохранения:</i>",
                     reply_markup=kb,
+                    message_thread_id=thread_id,
+                )
+                return
+            if mode == "add_source_ch":
+                ch = aggregator.normalize_channel(text)
+                if not ch or not re.match(r"^[a-z0-9_]{3,64}$", ch):
+                    PENDING_INPUT[user_id] = {"mode": "add_source_ch"}
+                    await send_message(
+                        session,
+                        chat_id,
+                        "⚠️ Не смог распознать канал. Отправь <code>@username</code> или ссылку вида <code>https://t.me/username</code> (без @ перед https):",
+                        message_thread_id=thread_id,
+                    )
+                    return
+                PENDING_INPUT[user_id] = {"mode": "add_source_topic", "channel": ch}
+                top_rows: List[List[Dict[str, Any]]] = [
+                    [{"text": "🤖 Авто-распределение (ИИ сам разложит)", "callback_data": "ag_add_top:auto"}]
+                ]
+                buf_t: List[Dict[str, Any]] = []
+                for t_key, t_em, t_title in DIGEST_TOPICS:
+                    short_t = t_title.replace("Веломир: ", "")
+                    buf_t.append({"text": f"{t_em} {short_t}", "callback_data": f"ag_add_top:{t_key}"})
+                    if len(buf_t) == 2:
+                        top_rows.append(buf_t)
+                        buf_t = []
+                if buf_t:
+                    top_rows.append(buf_t)
+                top_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
+                await send_message(
+                    session,
+                    chat_id,
+                    f"📡 Канал: <code>@{html.escape(ch)}</code>\n\n<b>Шаг 2 из 3 — Выбери рубрику:</b>",
+                    reply_markup={"inline_keyboard": top_rows},
                     message_thread_id=thread_id,
                 )
                 return
@@ -2531,6 +2647,27 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Время: {new_h:02d}:00 МСК"})
         return
+    elif data == "dg_prof_menu":
+        sub = await sb_get_subscriber(session, user_id)
+        cur_profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        t_ui, m_ui = get_digest_profiles_ui(cur_profs)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("dg_prof_toggle:"):
+        prof = data.split(":", 1)[1]
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        if prof in profs and len(profs) > 1:
+            profs = [p for p in profs if p != prof]
+        elif prof in VALID_PROFILE_KEYS and prof not in profs:
+            profs.append(prof)
+        await sb_update_subscriber(session, user_id, {"riding_profiles": profs})
+        t_ui, m_ui = get_digest_profiles_ui(profs)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Профиль обновлён"})
+        return
     elif data == "dg_reg_menu":
         sub = await sb_get_subscriber(session, user_id)
         cur_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
@@ -2621,7 +2758,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             latest = await sb_get_latest_digest(session, topic, region=user_region)
             if latest:
                 pub_dt = _parse_iso_dt(latest.get("created_at"))
-                ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt)
+                ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt, user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None))
                 if ok:
                     sent_any = True
         await tg_request(
@@ -2668,9 +2805,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             txt_s = "\n".join(lines) + cheatsheet
         src_kb_rows: List[List[Dict[str, Any]]] = [
             [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+            [
+                {"text": "➕ Добавить канал", "callback_data": "ag_add_start"},
+                *( [{"text": "🗑 Удалить канал", "callback_data": "ag_del_menu"}] if srcs else [] ),
+            ],
         ]
-        if srcs:
-            src_kb_rows.append([{"text": "🗑 Удалить канал", "callback_data": "ag_del_menu"}])
         src_kb_rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
         await edit_message(
             session,
@@ -2722,6 +2861,103 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             f"🚀 <b>Выпуск #{row['id']} отправлен!</b>\n• Доставлено: <b>{sent}</b>\n• Заблокировали бота: <b>{blocked}</b>",
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправлено!"})
+        return
+    elif user_id == ADMIN_ID and data == "ag_add_start":
+        PENDING_INPUT[user_id] = {"mode": "add_source_ch"}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду ссылку или @канал"})
+        await send_message(
+            session,
+            chat_id,
+            "➕ <b>Добавление канала (Шаг 1 из 3)</b>\n\n"
+            "Отправь следующим сообщением <code>@username</code> или ссылку на открытый канал (например: <code>https://t.me/LifeRideLife</code>):",
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data == "ag_add_cancel":
+        PENDING_INPUT.pop(user_id, None)
+        await edit_message(session, chat_id, msg_id, "❌ Добавление канала отменено.")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_add_top:"):
+        topic_arg = data.split(":", 1)[1].strip().lower()
+        pending = PENDING_INPUT.get(user_id) or {}
+        ch = pending.get("channel")
+        if not ch:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        if topic_arg in ("auto", "local_clubs", "deals"):
+            PENDING_INPUT[user_id] = {"mode": "add_source_reg", "channel": ch, "topic": topic_arg}
+            t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+            reg_rows: List[List[Dict[str, Any]]] = [
+                [{"text": "🌍 Все регионы", "callback_data": "ag_add_reg:all"}],
+            ]
+            for r_key, r_lbl in DIGEST_REGIONS:
+                reg_rows.append([{"text": r_lbl, "callback_data": f"ag_add_reg:{r_key}"}])
+            reg_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"📡 Канал: <code>@{html.escape(ch)}</code>\n• Рубрика: <b>{html.escape(t_name)}</b>\n\n<b>Шаг 3 из 3 — Выбери регион:</b>",
+                {"inline_keyboard": reg_rows},
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        PENDING_INPUT.pop(user_id, None)
+        ok, res_msg = await aggregator.sb_add_source(session, ch, topic_arg, "all")
+        t_name = TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+        if ok:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"✅ Источник <code>@{html.escape(res_msg)}</code> добавлен!\n"
+                f"• Рубрика: <b>{html.escape(t_name)}</b>\n"
+                f"• Регион: <b>Все регионы</b>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {"text": "➕ Добавить ещё", "callback_data": "ag_add_start"},
+                            {"text": "📡 К источникам", "callback_data": "ag_sources"},
+                        ]
+                    ]
+                },
+            )
+        else:
+            await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Добавлено!" if ok else "Ошибка"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_add_reg:"):
+        region_arg = data.split(":", 1)[1].strip().lower()
+        pending = PENDING_INPUT.pop(user_id, None) or {}
+        ch = pending.get("channel")
+        topic_arg = pending.get("topic")
+        if not ch or not topic_arg:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        ok, res_msg = await aggregator.sb_add_source(session, ch, topic_arg, region_arg)
+        t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+        r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+        if ok:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"✅ Источник <code>@{html.escape(res_msg)}</code> добавлен!\n"
+                f"• Рубрика: <b>{html.escape(t_name)}</b>\n"
+                f"• Регион: <b>{html.escape(r_name)}</b>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {"text": "➕ Добавить ещё", "callback_data": "ag_add_start"},
+                            {"text": "📡 К источникам", "callback_data": "ag_sources"},
+                        ]
+                    ]
+                },
+            )
+        else:
+            await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Добавлено!" if ok else "Ошибка"})
         return
     elif user_id == ADMIN_ID and data == "ag_del_menu":
         srcs = await aggregator.sb_list_sources(session, active_only=False)
