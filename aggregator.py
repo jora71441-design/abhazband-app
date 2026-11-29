@@ -13,6 +13,8 @@ SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
+REGIONAL_TOPICS = {"local_clubs", "deals"}
+
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -363,6 +365,80 @@ async def generate_digest_with_gemini(
         return None, f"Ошибка запроса к Gemini: {exc}"
 
 
+async def generate_multi_topic_drafts_with_gemini(
+    session: ClientSession,
+    region: str,
+    posts: List[dict],
+) -> Tuple[Dict[str, str], Optional[str]]:
+    """Автоматически раскладывает пачку постов из канала по подходящим рубрикам (возвращает {topic: text})."""
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    if not api_key:
+        return {}, "Не задан GEMINI_API_KEY в Environment Variables на Render."
+
+    rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in TOPIC_PROMPTS.items())
+    region_note = f"Регион канала: {region}." if region and region != "all" else "Регион канала: все регионы."
+
+    posts_blob_parts: List[str] = []
+    for i, p in enumerate(posts[:25], 1):
+        photo_mark = " [есть фото]" if p.get("has_photo") else ""
+        posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
+    posts_blob = "\n\n---\n\n".join(posts_blob_parts)
+
+    prompt = (
+        "Ты главный редактор велоклуба Abhaz Band. Тебе пришли свежие посты из Telegram-канала.\n"
+        "Твоя задача — разложить полезные посты по подходящим рубрикам и для каждой найденной рубрики "
+        "сформировать готовый текст дайджеста на русском языке.\n\n"
+        f"{region_note}\n\n"
+        "ДОСТУПНЫЕ РУБРИКИ (ключи JSON):\n"
+        f"{rubrics_desc}\n\n"
+        "СТРОГИЕ ПРАВИЛА:\n"
+        "1. Верни ТОЛЬКО валидный JSON-объект вида {\"tech\": \"...\", \"deals\": \"...\"}.\n"
+        "2. Включай в JSON ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
+        "Если подходящих постов нет вообще — верни пустой объект {}.\n"
+        "3. Если в посте есть скидка, акция, распродажа или промокод — обязательно отправляй его в рубрику \"deals\".\n"
+        "4. Внутри значения каждой рубрики пиши от 1 до 5 пунктов, каждый с новой строки в формате: "
+        "Короткий заголовок: 1–2 конкретных предложения без воды + ссылка на оригинальный пост.\n"
+        "5. НЕ используй Markdown (**, __, ##, *) и HTML-теги — только чистый текст.\n\n"
+        "СЫРЫЕ ПОСТЫ:\n"
+        f"{posts_blob}"
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.3,
+            "maxOutputTokens": 2000,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    try:
+        async with session.post(url, json=payload, timeout=40) as resp:
+            if resp.status != 200:
+                err_txt = await resp.text()
+                return {}, f"Gemini API {resp.status}: {err_txt[:220]}"
+            data = await resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                return {}, "Gemini вернул пустой ответ."
+            parts = candidates[0].get("content", {}).get("parts") or []
+            raw_json = "".join(p.get("text", "") for p in parts).strip()
+            raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict):
+                return {}, "Gemini вернул не JSON-объект."
+            result: Dict[str, str] = {}
+            for k, v in parsed.items():
+                if k in TOPIC_PROMPTS and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
+                    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip())
+                    result[k] = cleaned
+            return result, None
+    except Exception as exc:
+        return {}, f"Ошибка разбора JSON от Gemini: {exc}"
+
+
 # ==================== ОСНОВНОЙ КОНВЕЙЕР СБОРА ====================
 async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
     """Сканирует все активные sources, группирует по (topic, region), собирает черновики через Gemini."""
@@ -407,6 +483,27 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
             continue
 
         stats["new_posts"] += len(group_posts)
+
+        if topic == "auto":
+            multi_map, gem_err = await generate_multi_topic_drafts_with_gemini(session, region, group_posts)
+            if gem_err:
+                stats["errors"].append(f"auto/{region}: {gem_err}")
+                continue
+            for src_id, max_id in updates_to_commit:
+                await sb_update_source_last_post(session, src_id, max_id)
+            if not multi_map:
+                stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
+                continue
+            for sub_topic, sub_text in multi_map.items():
+                eff_region = region if sub_topic in REGIONAL_TOPICS else "all"
+                saved = await sb_save_draft(session, sub_topic, eff_region, sub_text)
+                if saved:
+                    created_drafts.append(saved)
+                    stats["drafts_created"] += 1
+                else:
+                    stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
+            continue
+
         draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts)
         if gem_err:
             stats["errors"].append(f"{topic}/{region}: {gem_err}")
