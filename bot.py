@@ -1789,12 +1789,32 @@ async def handle_document(session: ClientSession, message: dict):
     await send_message(session, chat_id, report_text, message_thread_id=thread_id)
 
 
+def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for s in srcs:
+        ch_name = (s.get("channel_username") or "").strip().lower()
+        if not ch_name:
+            continue
+        em = "🤖" if s.get("topic") == "auto" else TOPIC_META.get(s.get("topic", ""), ("📰", ""))[0]
+        kb_rows.append([
+            {
+                "text": f"🗑 @{ch_name} ({em})",
+                "callback_data": f"ag_del_ch:{ch_name[:48]}",
+            }
+        ])
+    kb_rows.append([
+        {"text": "📡 К источникам", "callback_data": "ag_sources"},
+        {"text": "❌ Закрыть", "callback_data": "ag_del_cancel"},
+    ])
+    return {"inline_keyboard": kb_rows}
+
+
 async def handle_text(session: ClientSession, message: dict):
     global LEADS_TOPIC_ID
     chat_id = message["chat"]["id"]
     thread_id = message.get("message_thread_id")
     chat_type = message.get("chat", {}).get("type", "private")
-    text = (message.get("text") or "").strip()
+    text = re.sub(r"^[\s\u200b-\u200d\ufeff\u2060]+|[\s\u200b-\u200d\ufeff\u2060]+$", "", message.get("text") or "")
     user = message.get("from", {})
     user_id = user.get("id")
 
@@ -2084,8 +2104,23 @@ async def handle_text(session: ClientSession, message: dict):
 
         if text.startswith("/del_source"):
             parts = text.split(maxsplit=1)
-            if len(parts) < 2:
-                await send_message(session, chat_id, "Формат: <code>/del_source @канал</code>", message_thread_id=thread_id)
+            if len(parts) < 2 or not parts[1].strip():
+                srcs = await aggregator.sb_list_sources(session, active_only=False)
+                if not srcs:
+                    await send_message(
+                        session,
+                        chat_id,
+                        "🗑 <b>Список источников пуст — удалять нечего.</b>",
+                        message_thread_id=thread_id,
+                    )
+                    return
+                await send_message(
+                    session,
+                    chat_id,
+                    "🗑 <b>Выбери канал для удаления из списка источников:</b>",
+                    reply_markup=_build_del_sources_keyboard(srcs),
+                    message_thread_id=thread_id,
+                )
                 return
             ok, res_msg = await aggregator.sb_delete_source(session, parts[1])
             msg_out = (
@@ -2096,7 +2131,7 @@ async def handle_text(session: ClientSession, message: dict):
             await send_message(session, chat_id, msg_out, message_thread_id=thread_id)
             return
 
-        if text.startswith("/sources"):
+        if text == "/source" or text.startswith("/source ") or text.startswith("/source@") or text.startswith("/sources"):
             srcs = await aggregator.sb_list_sources(session, active_only=False)
             if not srcs:
                 await send_message(
@@ -2631,17 +2666,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 lines.append(f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
             lines.append("\n<i>Удалить: /del_source @канал</i>")
             txt_s = "\n".join(lines) + cheatsheet
+        src_kb_rows: List[List[Dict[str, Any]]] = [
+            [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+        ]
+        if srcs:
+            src_kb_rows.append([{"text": "🗑 Удалить канал", "callback_data": "ag_del_menu"}])
+        src_kb_rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
         await edit_message(
             session,
             chat_id,
             msg_id,
             txt_s,
-            {
-                "inline_keyboard": [
-                    [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
-                    [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
-                ]
-            },
+            {"inline_keyboard": src_kb_rows},
         )
         return
     elif user_id == ADMIN_ID and data.startswith("ag_pub_sched:"):
@@ -2686,6 +2722,60 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             f"🚀 <b>Выпуск #{row['id']} отправлен!</b>\n• Доставлено: <b>{sent}</b>\n• Заблокировали бота: <b>{blocked}</b>",
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправлено!"})
+        return
+    elif user_id == ADMIN_ID and data == "ag_del_menu":
+        srcs = await aggregator.sb_list_sources(session, active_only=False)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        if not srcs:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "🗑 <b>Список источников пуст — удалять нечего.</b>",
+                {"inline_keyboard": [[{"text": "⬅️ Назад к источникам", "callback_data": "ag_sources"}]]},
+            )
+            return
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "🗑 <b>Выбери канал для удаления из списка источников:</b>",
+            _build_del_sources_keyboard(srcs),
+        )
+        return
+    elif user_id == ADMIN_ID and data == "ag_del_cancel":
+        await edit_message(session, chat_id, msg_id, "❌ Меню удаления закрыто.")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_del_ch:"):
+        ch_target = data.split(":", 1)[1].strip().lower()
+        ok, res_msg = await aggregator.sb_delete_source(session, ch_target)
+        if not ok:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"Ошибка: {res_msg[:100]}", "show_alert": True},
+            )
+            return
+        srcs_left = await aggregator.sb_list_sources(session, active_only=False)
+        if not srcs_left:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"🗑 Источник <code>@{html.escape(res_msg)}</code> удалён. Больше каналов в списке нет.",
+                {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+            )
+        else:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"🗑 Источник <code>@{html.escape(res_msg)}</code> удалён.\n\n"
+                "<b>Оставшиеся каналы (нажми, чтобы удалить):</b>",
+                _build_del_sources_keyboard(srcs_left),
+            )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"@{res_msg} удалён"})
         return
     elif user_id == ADMIN_ID and data.startswith("ag_skip:"):
         draft_id = int(data.split(":", 1)[1])
