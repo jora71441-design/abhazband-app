@@ -13,6 +13,7 @@ from aiohttp import web, ClientSession
 from github_uploader import process_uploaded_file, get_uploader_status
 import moderation
 import chat_assistant
+import aggregator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -423,8 +424,14 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📊 Статус", "callback_data": "sys_status"},
                 {"text": "⏪ Откатить main", "callback_data": "sys_rb_ask"},
             ],
-            [{"text": "📰 Загрузить дайджест", "callback_data": "dg_adm_start"}],
-            [{"text": "📣 Общая рассылка", "callback_data": "bc_start"}],
+            [
+                {"text": "🔄 Собрать черновики", "callback_data": "ag_collect"},
+                {"text": "📡 Источники", "callback_data": "ag_sources"},
+            ],
+            [
+                {"text": "📰 Загрузить вручную", "callback_data": "dg_adm_start"},
+                {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
+            ],
             [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
                 {"text": "🏠 Виджет событий", "callback_data": "nav_overview"},
@@ -466,8 +473,13 @@ def build_admin_commands_text() -> str:
         "<b>Слоты («Мой кэмп»):</b>\n"
         "• <code>/grant ID slot_id [тип]</code> — выдать доступ к слоту\n"
         "• <code>/revoke ID slot_id</code> — отозвать доступ к слоту\n\n"
-        "<b>Контент и чаты:</b>\n"
-        "• <code>/digest</code> — загрузить новый выпуск дайджеста\n"
+        "<b>Агрегатор и дайджест:</b>\n"
+        "• <code>/add_source @канал рубрика [регион]</code> — добавить канал\n"
+        "• <code>/del_source @канал</code> — удалить канал\n"
+        "• <code>/sources</code> — список каналов-источников\n"
+        "• <code>/collect</code> — собрать черновики через Gemini прямо сейчас\n"
+        "• <code>/digest</code> — загрузить дайджест вручную\n"
+        "• <code>/onboarding</code> — тест онбординга\n"
         "• <code>/group_menu</code> — отправить виджет в групповой чат\n"
         "• <code>/start</code> — открыть пользовательский виджет"
     )
@@ -1193,18 +1205,79 @@ async def digest_scheduler_loop():
             now_msk = datetime.datetime.now(MSK_TZ)
             async with ClientSession() as session:
                 for topic, _, _ in DIGEST_TOPICS:
-                    latest = await sb_get_latest_digest(session, topic)
-                    if not latest:
-                        continue
-                    sent, blocked = await deliver_digest_batch(session, topic, latest, max_hour=now_msk.hour)
-                    if sent or blocked:
-                        logging.info(f"📰 Дайджест ({topic} #{latest['id']}): доставлено={sent}, заблокировали={blocked}")
+                    regions_to_check = ["all"] + ([r for r, _ in DIGEST_REGIONS] if topic in REGIONAL_TOPICS else [])
+                    seen_ids = set()
+                    for reg in regions_to_check:
+                        latest = await sb_get_latest_digest(session, topic, region=None if reg == "all" else reg)
+                        if not latest or latest["id"] in seen_ids:
+                            continue
+                        seen_ids.add(latest["id"])
+                        sent, blocked = await deliver_digest_batch(session, topic, latest, max_hour=now_msk.hour)
+                        if sent or blocked:
+                            logging.info(f"📰 Дайджест ({topic}/{reg} #{latest['id']}): доставлено={sent}, заблокировали={blocked}")
                 if last_cleanup_day != now_msk.date():
                     await sb_cleanup_old_digests(session)
                     last_cleanup_day = now_msk.date()
         except Exception as exc:
             logging.error(f"Ошибка digest_scheduler_loop: {exc}")
         await asyncio.sleep(300)
+
+
+async def run_aggregator_and_notify(
+    session: ClientSession,
+    chat_id: int = ADMIN_ID,
+    thread_id: Optional[int] = None,
+    silent_if_empty: bool = False,
+) -> Dict[str, Any]:
+    """Запускает сбор постов из sources, генерацию черновиков Gemini и отправляет их админу."""
+    drafts, stats = await aggregator.collect_and_draft_all(session)
+    for d in drafts:
+        topic = d["topic"]
+        reg = d.get("region") or "all"
+        reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+        formatted = format_digest_text(topic, d["content"])
+        header = (
+            f"🤖 <b>Черновик дайджеста #{d['id']}</b>\n"
+            f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
+        )
+        await send_message(
+            session,
+            chat_id,
+            header + formatted,
+            reply_markup=aggregator.draft_review_keyboard(int(d["id"])),
+            message_thread_id=thread_id,
+        )
+
+    if not silent_if_empty or drafts or stats.get("errors"):
+        err_block = ""
+        if stats.get("errors"):
+            err_lines = "\n".join(f"  • {html.escape(str(e)[:160])}" for e in stats["errors"][:5])
+            err_block = f"\n\n⚠️ <b>Замечания:</b>\n{err_lines}"
+        summary = (
+            f"📡 <b>Сбор источников завершён</b>\n"
+            f"• Каналов проверено: <b>{stats['sources_total']}</b>\n"
+            f"• Новых постов обработано: <b>{stats['new_posts']}</b>\n"
+            f"• Собрано черновиков: <b>{stats['drafts_created']}</b>"
+            f"{err_block}"
+        )
+        await send_message(session, chat_id, summary, message_thread_id=thread_id)
+    return stats
+
+
+async def aggregator_scheduler_loop():
+    """Автоматический ежедневный сбор черновиков в 08:00 МСК."""
+    await asyncio.sleep(45)
+    last_run_day = None
+    while True:
+        try:
+            now_msk = datetime.datetime.now(MSK_TZ)
+            if now_msk.hour == 8 and last_run_day != now_msk.date() and os.getenv("GEMINI_API_KEY", "").strip():
+                last_run_day = now_msk.date()
+                async with ClientSession() as session:
+                    await run_aggregator_and_notify(session, chat_id=ADMIN_ID, silent_if_empty=True)
+        except Exception as exc:
+            logging.error(f"Ошибка aggregator_scheduler_loop: {exc}")
+        await asyncio.sleep(900)
 
 
 async def setup_bot_settings(session: ClientSession) -> dict:
@@ -1955,6 +2028,102 @@ async def handle_text(session: ClientSession, message: dict):
             await send_message(session, chat_id, st_text, reply_markup=admin_panel_keyboard(), message_thread_id=thread_id)
             return
 
+        if text.startswith("/add_source"):
+            parts = text.split()
+            if len(parts) < 3:
+                topics_help = ", ".join(f"<code>{k}</code>" for k, _, _ in DIGEST_TOPICS)
+                regs_help = ", ".join(f"<code>{k}</code>" for k, _ in DIGEST_REGIONS)
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/add_source @канал рубрика [регион]</code>\n\n"
+                    f"<b>Рубрики:</b> {topics_help}\n"
+                    f"<b>Регионы (опционально):</b> <code>all</code>, {regs_help}\n\n"
+                    "Примеры:\n"
+                    "• <code>/add_source @ugli_sport nutrition</code>\n"
+                    "• <code>/add_source @sochiveloclub local_clubs sochi_abhazia</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            ch_raw = parts[1]
+            topic_arg = parts[2].strip().lower()
+            region_arg = parts[3].strip().lower() if len(parts) >= 4 else "all"
+            if topic_arg not in VALID_TOPIC_KEYS:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.\n"
+                    f"Доступны: {', '.join(VALID_TOPIC_KEYS)}",
+                    message_thread_id=thread_id,
+                )
+                return
+            if region_arg != "all" and region_arg not in REGION_LABELS:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Неизвестный регион <code>{html.escape(region_arg)}</code>.\n"
+                    f"Доступны: all, {', '.join(REGION_LABELS.keys())}",
+                    message_thread_id=thread_id,
+                )
+                return
+            ok, res_msg = await aggregator.sb_add_source(session, ch_raw, topic_arg, region_arg)
+            if ok:
+                t_name = TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+                r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ Источник <code>@{html.escape(res_msg)}</code> добавлен!\n"
+                    f"• Рубрика: <b>{html.escape(t_name)}</b>\n"
+                    f"• Регион: <b>{html.escape(r_name)}</b>",
+                    message_thread_id=thread_id,
+                )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
+            return
+
+        if text.startswith("/del_source"):
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2:
+                await send_message(session, chat_id, "Формат: <code>/del_source @канал</code>", message_thread_id=thread_id)
+                return
+            ok, res_msg = await aggregator.sb_delete_source(session, parts[1])
+            msg_out = (
+                f"🗑 Источник <code>@{html.escape(res_msg)}</code> удалён."
+                if ok
+                else f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>"
+            )
+            await send_message(session, chat_id, msg_out, message_thread_id=thread_id)
+            return
+
+        if text.startswith("/sources"):
+            srcs = await aggregator.sb_list_sources(session, active_only=False)
+            if not srcs:
+                await send_message(
+                    session,
+                    chat_id,
+                    "📡 <b>Источников пока нет.</b>\nДобавь первый командой:\n<code>/add_source @канал рубрика [регион]</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            lines = ["📡 <b>Каналы-источники агрегатора:</b>\n"]
+            for s in srcs:
+                em, t_title = TOPIC_META.get(s["topic"], ("📰", s["topic"]))
+                reg = s.get("region") or "all"
+                reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
+                lines.append(
+                    f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} "
+                    f"({html.escape(reg_lbl)}, пост #{s.get('last_post_id', 0)})"
+                )
+            lines.append("\n<i>Добавить: /add_source @канал рубрика [регион]\nУдалить: /del_source @канал</i>")
+            await send_message(session, chat_id, "\n".join(lines), message_thread_id=thread_id)
+            return
+
+        if text.startswith("/collect"):
+            await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
+            await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+            return
+
     if text.startswith("/digest"):
         await sb_ensure_subscriber(session, user)
         if user_id == ADMIN_ID:
@@ -2430,6 +2599,91 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             },
         )
         return
+    elif user_id == ADMIN_ID and data == "ag_collect":
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Запускаю сбор…"})
+        await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
+        await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+        return
+    elif user_id == ADMIN_ID and data == "ag_sources":
+        srcs = await aggregator.sb_list_sources(session, active_only=False)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        if not srcs:
+            txt_s = (
+                "📡 <b>Источников пока нет.</b>\n\n"
+                "Добавь первый публичный Telegram-канал командой:\n"
+                "<code>/add_source @канал рубрика [регион]</code>"
+            )
+        else:
+            lines = ["📡 <b>Каналы-источники:</b>\n"]
+            for s in srcs:
+                em, t_title = TOPIC_META.get(s["topic"], ("📰", s["topic"]))
+                reg = s.get("region") or "all"
+                reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
+                lines.append(f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
+            lines.append("\n<i>Добавить: /add_source @канал рубрика [регион]\nУдалить: /del_source @канал</i>")
+            txt_s = "\n".join(lines)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            txt_s,
+            {
+                "inline_keyboard": [
+                    [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+                    [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_pub_sched:"):
+        draft_id = int(data.split(":", 1)[1])
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        row, err = await sb_save_digest(session, draft["topic"], draft["content"], region=draft.get("region") or "all")
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:100]}", "show_alert": True})
+            return
+        await aggregator.sb_update_draft_status(session, draft_id, "approved")
+        await sb_cleanup_old_digests(session)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"✅ <b>Черновик #{draft_id} опубликован в расписание!</b>\n"
+            f"Выпуск #<code>{row['id']}</code> доставится подписчикам в их выбранный час по МСК.",
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Поставлено в расписание!"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_pub_now:"):
+        draft_id = int(data.split(":", 1)[1])
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        row, err = await sb_save_digest(session, draft["topic"], draft["content"], region=draft.get("region") or "all")
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:100]}", "show_alert": True})
+            return
+        await aggregator.sb_update_draft_status(session, draft_id, "approved")
+        await sb_cleanup_old_digests(session)
+        await edit_message(session, chat_id, msg_id, f"⏳ Отправляю выпуск #{row['id']} подписчикам…")
+        sent, blocked = await deliver_digest_batch(session, draft["topic"], row, max_hour=None)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🚀 <b>Выпуск #{row['id']} отправлен!</b>\n• Доставлено: <b>{sent}</b>\n• Заблокировали бота: <b>{blocked}</b>",
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправлено!"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_skip:"):
+        draft_id = int(data.split(":", 1)[1])
+        await aggregator.sb_update_draft_status(session, draft_id, "rejected")
+        await edit_message(session, chat_id, msg_id, f"🗑 <b>Черновик #{draft_id} пропущен.</b>")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Пропущено"})
+        return
     elif user_id == ADMIN_ID and data == "dg_adm_start":
         PENDING_INPUT[user_id] = {"mode": "upload_digest"}
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду текст дайджеста"})
@@ -2763,11 +3017,12 @@ async def healthcheck(request: web.Request):
 async def on_startup(app: web.Application):
     app["data_task"] = asyncio.create_task(data_sync_loop())
     app["digest_task"] = asyncio.create_task(digest_scheduler_loop())
+    app["aggregator_task"] = asyncio.create_task(aggregator_scheduler_loop())
     app["polling_task"] = asyncio.create_task(polling_loop(app))
 
 
 async def on_cleanup(app: web.Application):
-    for task_name in ["data_task", "digest_task", "polling_task"]:
+    for task_name in ["data_task", "digest_task", "aggregator_task", "polling_task"]:
         task = app.get(task_name)
         if task:
             task.cancel()
