@@ -46,6 +46,28 @@ THUMB_ICON_URL = f"{MINIAPP_URL}/Klubnie-compressed.jpeg"
 ENABLE_CHANNEL_POST = False  # Включить публикацию дайджеста в ветку/канал при необходимости
 DIGEST_HOURS = [8, 10, 12, 18, 21]
 DIGEST_RETENTION_DAYS = 4
+
+DIGEST_TOPICS: List[Tuple[str, str, str]] = [
+    ("road", "🛣️", "Веломир: Шоссе"),
+    ("gravel", "🪨", "Веломир: Гравел"),
+    ("local_clubs", "📍", "Клубы региона"),
+    ("nutrition", "🥗", "Питание и восстановление"),
+    ("tech", "⚙️", "Железо и тесты"),
+    ("photo", "📸", "Фото и эстетика"),
+    ("deals", "🏷️", "Акции и скидки"),
+]
+VALID_TOPIC_KEYS = {k for k, _, _ in DIGEST_TOPICS}
+TOPIC_META = {k: (em, title) for k, em, title in DIGEST_TOPICS}
+REGIONAL_TOPICS = {"local_clubs", "deals"}
+
+DIGEST_REGIONS: List[Tuple[str, str]] = [
+    ("sochi_abhazia", "🌴 Абхазия / Сочи"),
+    ("msk", "🏙 Москва и МО"),
+    ("spb", "⚓ Санкт-Петербург"),
+    ("krasnodar", "☀️ Краснодар / Юг"),
+    ("other", "🌍 Другой регион"),
+]
+REGION_LABELS = {k: label for k, label in DIGEST_REGIONS}
 MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 PENDING_DIGEST: Dict[int, str] = {}
 PENDING_BROADCAST: Dict[int, str] = {}
@@ -508,15 +530,28 @@ async def supabase_revoke_slot(session: ClientSession, telegram_id: int, slot_id
 # ==================== SUPABASE: ДАЙДЖЕСТЫ И ПОДПИСЧИКИ ====================
 def _parse_topics(raw_topics: Any) -> List[str]:
     if isinstance(raw_topics, list):
-        return [t for t in raw_topics if t in ("road", "gravel")]
+        return [t for t in raw_topics if t in VALID_TOPIC_KEYS]
     if isinstance(raw_topics, str):
         try:
             parsed = json.loads(raw_topics)
             if isinstance(parsed, list):
-                return [t for t in parsed if t in ("road", "gravel")]
+                return [t for t in parsed if t in VALID_TOPIC_KEYS]
         except Exception:
             pass
     return ["road", "gravel"]
+
+
+def _parse_last_sent_ids(raw_ids: Any) -> Dict[str, int]:
+    if isinstance(raw_ids, dict):
+        return {str(k): int(v) for k, v in raw_ids.items() if str(v).isdigit()}
+    if isinstance(raw_ids, str):
+        try:
+            parsed = json.loads(raw_ids)
+            if isinstance(parsed, dict):
+                return {str(k): int(v) for k, v in parsed.items() if str(v).isdigit()}
+        except Exception:
+            pass
+    return {}
 
 
 async def sb_ensure_subscriber(session: ClientSession, user: dict) -> Optional[dict]:
@@ -571,11 +606,16 @@ async def sb_update_subscriber(session: ClientSession, user_id: int, fields: Dic
         return False
 
 
-async def sb_save_digest(session: ClientSession, topic: str, content: str) -> Tuple[Optional[dict], str]:
+async def sb_save_digest(
+    session: ClientSession,
+    topic: str,
+    content: str,
+    region: str = "all",
+) -> Tuple[Optional[dict], str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
     url = f"{SUPABASE_URL}/rest/v1/digests"
-    payload = {"topic": topic, "content": content}
+    payload = {"topic": topic, "content": content, "region": region or "all"}
     try:
         async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
             if resp.status in (200, 201):
@@ -588,10 +628,16 @@ async def sb_save_digest(session: ClientSession, topic: str, content: str) -> Tu
         return None, str(exc)
 
 
-async def sb_get_latest_digest(session: ClientSession, topic: str) -> Optional[dict]:
+async def sb_get_latest_digest(
+    session: ClientSession,
+    topic: str,
+    region: Optional[str] = None,
+) -> Optional[dict]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return None
     url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&order=id.desc&limit=1"
+    if region and topic in REGIONAL_TOPICS:
+        url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&region=in.(all,{urllib.parse.quote(region)})&order=id.desc&limit=1"
     try:
         async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
             if resp.status == 200:
@@ -621,7 +667,7 @@ async def sb_cleanup_old_digests(session: ClientSession):
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=DIGEST_RETENTION_DAYS)).isoformat()
-    for topic in ("road", "gravel"):
+    for topic, _, _ in DIGEST_TOPICS:
         latest = await sb_get_latest_digest(session, topic)
         if not latest:
             continue
@@ -643,15 +689,15 @@ async def sb_get_pending_subscribers(
     topic: str,
     digest_id: int,
     max_hour: Optional[int] = None,
+    digest_region: str = "all",
 ) -> List[dict]:
-    """Возвращает подписчиков, которым пора доставить выпуск digest_id по теме topic."""
+    """Возвращает подписчиков, которым пора доставить выпуск digest_id по теме topic (с учётом региона)."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return []
-    sent_col = "last_sent_road_id" if topic == "road" else "last_sent_gravel_id"
     url = (
         f"{SUPABASE_URL}/rest/v1/subscribers"
-        f"?digest_enabled=eq.true&is_blocked=eq.false&{sent_col}=lt.{int(digest_id)}"
-        f"&select=user_id,digest_topics,digest_hour,{sent_col}"
+        f"?digest_enabled=eq.true&is_blocked=eq.false"
+        f"&select=user_id,digest_topics,digest_hour,region,last_sent_road_id,last_sent_gravel_id,last_sent_ids"
     )
     if max_hour is not None:
         url += f"&digest_hour=lte.{int(max_hour)}"
@@ -661,7 +707,22 @@ async def sb_get_pending_subscribers(
                 rows = await resp.json()
                 if not isinstance(rows, list):
                     return []
-                return [r for r in rows if topic in _parse_topics(r.get("digest_topics"))]
+                matched: List[dict] = []
+                for r in rows:
+                    if topic not in _parse_topics(r.get("digest_topics")):
+                        continue
+                    if topic in REGIONAL_TOPICS and digest_region and digest_region != "all":
+                        if (r.get("region") or "sochi_abhazia") != digest_region:
+                            continue
+                    sent_map = _parse_last_sent_ids(r.get("last_sent_ids"))
+                    last_id = sent_map.get(topic, 0)
+                    if topic == "road":
+                        last_id = max(last_id, int(r.get("last_sent_road_id") or 0))
+                    elif topic == "gravel":
+                        last_id = max(last_id, int(r.get("last_sent_gravel_id") or 0))
+                    if last_id < int(digest_id):
+                        matched.append(r)
+                return matched
     except Exception as exc:
         logging.warning(f"sb_get_pending_subscribers error: {exc}")
     return []
@@ -894,24 +955,20 @@ def format_digest_text(
     raw_content: str,
     published_at: Optional[datetime.datetime] = None,
 ) -> str:
-    header = (
-        "🛣️ <b>Велодайджест Abhaz Band • Шоссе</b>"
-        if topic == "road"
-        else "🪨 <b>Велодайджест Abhaz Band • Гравел</b>"
-    )
+    em, title = TOPIC_META.get(topic, ("📰", "Велодайджест"))
+    header = f"{em} <b>Велодайджест Abhaz Band • {html.escape(title)}</b>"
     date_label = _format_msk_date_label(published_at)
     pretty_body = _beautify_digest_body(raw_content, topic)
     return (
         f"{header}\n"
         f"📅 <i>{html.escape(date_label)} • МСК</i>\n\n"
         f"{pretty_body}\n\n"
-        "<i>⚙️ Темы (Шоссе / Гравел) и удобное время доставки можно переключить кнопкой ниже.</i>"
+        "<i>⚙️ Рубрики, регион и удобное время доставки можно переключить кнопкой ниже.</i>"
     )
 
 
 def _build_digest_share_url(topic: str, raw_content: str) -> str:
-    topic_label = "Шоссе" if topic == "road" else "Гравел"
-    emoji = "🛣️" if topic == "road" else "🪨"
+    emoji, topic_label = TOPIC_META.get(topic, ("📰", "Велодайджест"))
     # Берём 1–2 первых заголовка как тизер (коротко, чтобы URL гарантированно уложился в лимит Telegram)
     lines = [ln.strip() for ln in (raw_content or "").splitlines() if ln.strip()]
     teasers: List[str] = []
@@ -1014,8 +1071,10 @@ async def deliver_digest_batch(
     """Рассылает выпуск подходящим подписчикам. Возвращает (sent_count, blocked_count)."""
     digest_id = int(digest_row["id"])
     content = digest_row["content"]
-    sent_col = "last_sent_road_id" if topic == "road" else "last_sent_gravel_id"
-    users = await sb_get_pending_subscribers(session, topic, digest_id, max_hour=max_hour)
+    digest_region = digest_row.get("region") or "all"
+    users = await sb_get_pending_subscribers(
+        session, topic, digest_id, max_hour=max_hour, digest_region=digest_region
+    )
     sent = 0
     blocked = 0
     for u in users:
@@ -1023,7 +1082,14 @@ async def deliver_digest_batch(
         pub_dt = _parse_iso_dt(digest_row.get("created_at"))
         ok, is_blk = await send_digest_to_user(session, uid, topic, content, published_at=pub_dt)
         if ok:
-            await sb_update_subscriber(session, uid, {sent_col: digest_id})
+            sent_map = _parse_last_sent_ids(u.get("last_sent_ids"))
+            sent_map[topic] = digest_id
+            upd: Dict[str, Any] = {"last_sent_ids": sent_map}
+            if topic == "road":
+                upd["last_sent_road_id"] = digest_id
+            elif topic == "gravel":
+                upd["last_sent_gravel_id"] = digest_id
+            await sb_update_subscriber(session, uid, upd)
             sent += 1
         elif is_blk:
             await sb_update_subscriber(session, uid, {"is_blocked": True})
@@ -1126,7 +1192,7 @@ async def digest_scheduler_loop():
         try:
             now_msk = datetime.datetime.now(MSK_TZ)
             async with ClientSession() as session:
-                for topic in ("road", "gravel"):
+                for topic, _, _ in DIGEST_TOPICS:
                     latest = await sb_get_latest_digest(session, topic)
                     if not latest:
                         continue
@@ -1224,46 +1290,120 @@ def get_overview_ui():
     return text, markup
 
 
+def _build_topics_rows(selected: List[str], cb_prefix: str) -> List[List[Dict[str, Any]]]:
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for key, em, title in DIGEST_TOPICS:
+        mark = "✅" if key in selected else "⬜"
+        short_title = title.replace("Веломир: ", "")
+        buf.append({"text": f"{mark} {em} {short_title}", "callback_data": f"{cb_prefix}:{key}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    return rows
+
+
 def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     enabled = True if not sub else bool(sub.get("digest_enabled", True))
     topics = _parse_topics(sub.get("digest_topics") if sub else None)
     hour = int(sub.get("digest_hour", 10)) if sub else 10
+    region = (sub.get("region") if sub else None) or "sochi_abhazia"
+    region_label = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
 
-    has_road = "road" in topics
-    has_gravel = "gravel" in topics
     status_str = "🔔 Включён" if enabled else "🔕 Отключён"
-    topics_list = []
-    if has_road:
-        topics_list.append("Шоссе")
-    if has_gravel:
-        topics_list.append("Гравел")
+    topics_list = [TOPIC_META[t][1] for t in topics if t in TOPIC_META]
     topics_str = ", ".join(topics_list) if topics_list else "не выбраны"
 
     text = (
-        "📰 <b>Велодайджест Abhaz Band</b>\n\n"
+        "📰 <b>Персональный дайджест Abhaz Band</b>\n\n"
         f"• Статус: <b>{status_str}</b>\n"
-        f"• Темы: <b>{topics_str}</b>\n"
+        f"• Регион: <b>{html.escape(region_label)}</b>\n"
+        f"• Рубрики: <b>{html.escape(topics_str)}</b>\n"
         f"• Время доставки: <b>{hour:02d}:00 МСК</b>\n\n"
-        "<i>Переключай дисциплины и время в один тап или запроси последний выпуск прямо сейчас:</i>"
+        "<i>Переключай рубрики, регион и время в один тап или запроси свежий выпуск прямо сейчас:</i>"
     )
-    markup = {
-        "inline_keyboard": [
-            [
-                {"text": f"{'✅' if has_road else '⬜'} 🛣️ Шоссе", "callback_data": "dg_toggle:road"},
-                {"text": f"{'✅' if has_gravel else '⬜'} 🪨 Гравел", "callback_data": "dg_toggle:gravel"},
-            ],
-            [{"text": f"⏰ Время доставки: {hour:02d}:00 МСК", "callback_data": "dg_hours"}],
-            [{"text": "📰 Получить последний дайджест", "callback_data": "dg_latest"}],
-            [
-                {
-                    "text": "🔕 Отключить дайджест" if enabled else "🔔 Включить дайджест",
-                    "callback_data": "dg_toggle_en",
-                }
-            ],
-            [{"text": "🏠 В главное меню", "callback_data": "nav_overview"}],
+    kb_rows = _build_topics_rows(topics, "dg_toggle")
+    kb_rows.extend([
+        [
+            {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
+            {"text": f"⏰ {hour:02d}:00 МСК", "callback_data": "dg_hours"},
+        ],
+        [{"text": "📰 Получить свежий выпуск", "callback_data": "dg_latest"}],
+        [
+            {
+                "text": "🔕 Отключить дайджест" if enabled else "🔔 Включить дайджест",
+                "callback_data": "dg_toggle_en",
+            }
+        ],
+        [{"text": "🏠 В главное меню", "callback_data": "nav_overview"}],
+    ])
+    return text, {"inline_keyboard": kb_rows}
+
+
+def get_digest_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "📍 <b>Выбор региона</b>\n\n"
+        "От региона зависят рубрики <b>«Клубы региона»</b> и <b>«Акции и скидки»</b> от локальных партнёров:"
+    )
+    rows = [
+        [
+            {
+                "text": f"{'✅ ' if key == current_region else ''}{label}",
+                "callback_data": f"dg_set_reg:{key}",
+            }
         ]
-    }
-    return text, markup
+        for key, label in DIGEST_REGIONS
+    ]
+    rows.append([{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}])
+    return text, {"inline_keyboard": rows}
+
+
+def get_onboarding_step1_ui() -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "👋 <b>Привет! Я твой личный вело-помощник Abhaz Band.</b>\n"
+        "Помогу следить за новостями веломира, находить выезды и кэмпы, "
+        "ловить скидки от партнёров и подбирать железо — лично для тебя.\n\n"
+        "Давай настроим всё под тебя за 10 секунд. <b>Где ты чаще катаешь?</b>"
+    )
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {"text": DIGEST_REGIONS[0][1], "callback_data": f"ob_reg:{DIGEST_REGIONS[0][0]}"},
+            {"text": DIGEST_REGIONS[1][1], "callback_data": f"ob_reg:{DIGEST_REGIONS[1][0]}"},
+        ],
+        [
+            {"text": DIGEST_REGIONS[2][1], "callback_data": f"ob_reg:{DIGEST_REGIONS[2][0]}"},
+            {"text": DIGEST_REGIONS[3][1], "callback_data": f"ob_reg:{DIGEST_REGIONS[3][0]}"},
+        ],
+        [{"text": DIGEST_REGIONS[4][1], "callback_data": f"ob_reg:{DIGEST_REGIONS[4][0]}"}],
+        [{"text": "⏭ Пропустить и сразу в меню", "callback_data": "ob_skip"}],
+    ]
+    return text, {"inline_keyboard": rows}
+
+
+def get_onboarding_step2_ui(selected_topics: List[str]) -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "📰 <b>Шаг 2 из 3 — Что тебе присылать?</b>\n\n"
+        "Выбери интересные рубрики (можно несколько) и нажми <b>«Далее»</b>:"
+    )
+    rows = _build_topics_rows(selected_topics, "ob_top")
+    rows.append([{"text": "Далее →", "callback_data": "ob_step3"}])
+    return text, {"inline_keyboard": rows}
+
+
+def get_onboarding_step3_ui() -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "⏰ <b>Шаг 3 из 3 — Удобное время доставки (МСК)</b>\n\n"
+        "В какой час тебе удобно получать персональную сводку?"
+    )
+    h_btns = [{"text": f"{h:02d}:00", "callback_data": f"ob_hour:{h}"} for h in DIGEST_HOURS]
+    rows = [
+        h_btns[:3],
+        h_btns[3:],
+        [{"text": "🔕 Без рассылки (только меню)", "callback_data": "ob_hour:off"}],
+    ]
+    return text, {"inline_keyboard": rows}
 
 
 def get_digest_hours_ui(current_hour: int) -> Tuple[str, Dict[str, Any]]:
@@ -1637,16 +1777,19 @@ async def handle_text(session: ClientSession, message: dict):
             if mode == "upload_digest":
                 PENDING_DIGEST[user_id] = text
                 preview_snip = html.escape(text[:600]) + ("…" if len(text) > 600 else "")
-                kb = {
-                    "inline_keyboard": [
-                        [
-                            {"text": "🛣️ Сохранить как Шоссе", "callback_data": "dg_save:road"},
-                            {"text": "🪨 Сохранить как Гравел", "callback_data": "dg_save:gravel"},
-                        ],
-                        [{"text": "📣 Разослать всем (общее)", "callback_data": "dg_as_bc"}],
-                        [{"text": "❌ Отмена", "callback_data": "dg_cancel"}],
-                    ]
-                }
+                save_rows: List[List[Dict[str, Any]]] = []
+                buf_s: List[Dict[str, Any]] = []
+                for t_key, t_em, t_title in DIGEST_TOPICS:
+                    short_t = t_title.replace("Веломир: ", "")
+                    buf_s.append({"text": f"{t_em} {short_t}", "callback_data": f"dg_save:{t_key}"})
+                    if len(buf_s) == 2:
+                        save_rows.append(buf_s)
+                        buf_s = []
+                if buf_s:
+                    save_rows.append(buf_s)
+                save_rows.append([{"text": "📣 Разослать всем (общее)", "callback_data": "dg_as_bc"}])
+                save_rows.append([{"text": "❌ Отмена", "callback_data": "dg_cancel"}])
+                kb = {"inline_keyboard": save_rows}
                 await send_message(
                     session,
                     chat_id,
@@ -1828,6 +1971,12 @@ async def handle_text(session: ClientSession, message: dict):
         await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
         return
 
+    if text.startswith("/onboarding"):
+        await sb_ensure_subscriber(session, user)
+        t_ob, m_ob = get_onboarding_step1_ui()
+        await send_message(session, chat_id, t_ob, reply_markup=m_ob, message_thread_id=thread_id)
+        return
+
     if text.startswith("/start") or text.startswith("/widget") or text.startswith("/test"):
         await sb_ensure_subscriber(session, user)
         parts = text.split(maxsplit=1)
@@ -1874,6 +2023,12 @@ async def handle_text(session: ClientSession, message: dict):
                 t_ui, m_ui = get_digest_settings_ui(sub)
                 await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
             return
+        if text.startswith("/start") and not payload:
+            sub_now = await sb_get_subscriber(session, user_id)
+            if sub_now and not sub_now.get("onboarding_done", False):
+                t_ob, m_ob = get_onboarding_step1_ui()
+                await send_message(session, chat_id, t_ob, reply_markup=m_ob, message_thread_id=thread_id)
+                return
         text_ui, markup = get_overview_ui()
         await send_message(session, chat_id, text_ui, reply_markup=markup, message_thread_id=thread_id)
 
@@ -2172,20 +2327,94 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Время: {new_h:02d}:00 МСК"})
         return
+    elif data == "dg_reg_menu":
+        sub = await sb_get_subscriber(session, user_id)
+        cur_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
+        t_ui, m_ui = get_digest_region_ui(cur_reg)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("dg_set_reg:"):
+        new_reg = data.split(":", 1)[1]
+        if new_reg in REGION_LABELS:
+            await sb_ensure_subscriber(session, user)
+            await sb_update_subscriber(session, user_id, {"region": new_reg})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_digest_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Регион: {REGION_LABELS.get(new_reg, new_reg)}"})
+        return
+    elif data == "ob_skip":
+        await sb_ensure_subscriber(session, user)
+        await sb_update_subscriber(session, user_id, {"onboarding_done": True})
+        t_ov, m_ov = get_overview_ui()
+        await edit_message(session, chat_id, msg_id, t_ov, m_ov)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ob_reg:"):
+        chosen_reg = data.split(":", 1)[1]
+        await sb_ensure_subscriber(session, user)
+        if chosen_reg in REGION_LABELS:
+            await sb_update_subscriber(session, user_id, {"region": chosen_reg})
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        t_ui, m_ui = get_onboarding_step2_ui(topics)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ob_top:"):
+        topic = data.split(":", 1)[1]
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        if topic in topics:
+            topics = [t for t in topics if t != topic]
+        elif topic in VALID_TOPIC_KEYS:
+            topics.append(topic)
+        await sb_update_subscriber(session, user_id, {"digest_topics": topics})
+        t_ui, m_ui = get_onboarding_step2_ui(topics)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "ob_step3":
+        t_ui, m_ui = get_onboarding_step3_ui()
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ob_hour:"):
+        choice = data.split(":", 1)[1]
+        await sb_ensure_subscriber(session, user)
+        if choice == "off":
+            await sb_update_subscriber(session, user_id, {"digest_enabled": False, "onboarding_done": True})
+        elif choice.isdigit() and int(choice) in DIGEST_HOURS:
+            await sb_update_subscriber(session, user_id, {"digest_enabled": True, "digest_hour": int(choice), "onboarding_done": True})
+        else:
+            await sb_update_subscriber(session, user_id, {"onboarding_done": True})
+        t_ov, m_ov = get_overview_ui()
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"✅ <b>Готово, всё настроено под тебя!</b>\n\n{t_ov}",
+            m_ov,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Настройки сохранены!"})
+        return
     elif data == "dg_latest":
         await sb_ensure_subscriber(session, user)
         sub = await sb_get_subscriber(session, user_id)
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        user_region = (sub.get("region") if sub else None) or "sochi_abhazia"
         if not topics:
             await tg_request(
                 session,
                 "answerCallbackQuery",
-                {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну тему (Шоссе или Гравел).", "show_alert": True},
+                {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну рубрику.", "show_alert": True},
             )
             return
         sent_any = False
         for topic in topics:
-            latest = await sb_get_latest_digest(session, topic)
+            latest = await sb_get_latest_digest(session, topic, region=user_region)
             if latest:
                 pub_dt = _parse_iso_dt(latest.get("created_at"))
                 ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt)
@@ -2229,7 +2458,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
         await sb_cleanup_old_digests(session)
         d_id = int(row["id"])
-        t_label = "Шоссе" if topic == "road" else "Гравел"
+        t_label = TOPIC_META.get(topic, ("📰", topic))[1]
         kb = {
             "inline_keyboard": [
                 [{"text": "⏰ Доставить по расписанию пользователей", "callback_data": "dg_mode_sched"}],
@@ -2269,7 +2498,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         _, topic, d_id_s = data.split(":", 2)
         d_id = int(d_id_s)
         users = await sb_get_pending_subscribers(session, topic, d_id, max_hour=None)
-        t_label = "Шоссе" if topic == "road" else "Гравел"
+        t_label = TOPIC_META.get(topic, ("📰", topic))[1]
         kb = {
             "inline_keyboard": [
                 [
