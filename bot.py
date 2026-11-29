@@ -52,6 +52,7 @@ DIGEST_TOPICS: List[Tuple[str, str, str]] = [
     ("road", "🛣️", "Веломир: Шоссе"),
     ("gravel", "🪨", "Веломир: Гравел"),
     ("local_clubs", "📍", "Клубы региона"),
+    ("online", "💻", "Станок и Онлайн"),
     ("nutrition", "🥗", "Питание и восстановление"),
     ("tech", "⚙️", "Железо и тесты"),
     ("photo", "📸", "Фото и эстетика"),
@@ -955,7 +956,7 @@ def _pick_digest_emoji(line_text: str, topic: str) -> str:
     for keywords, emoji in _DIGEST_EMOJI_RULES:
         if any(kw in low for kw in keywords):
             return emoji
-    return "🚴" if topic == "road" else "🧭"
+    return "💻" if topic == "online" else ("🚴" if topic == "road" else "🧭")
 
 
 def _beautify_digest_body(raw_content: str, topic: str) -> str:
