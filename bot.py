@@ -2048,12 +2048,12 @@ async def handle_text(session: ClientSession, message: dict):
             ch_raw = parts[1]
             topic_arg = parts[2].strip().lower()
             region_arg = parts[3].strip().lower() if len(parts) >= 4 else "all"
-            if topic_arg not in VALID_TOPIC_KEYS:
+            if topic_arg != "auto" and topic_arg not in VALID_TOPIC_KEYS:
                 await send_message(
                     session,
                     chat_id,
                     f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.\n"
-                    f"Доступны: {', '.join(VALID_TOPIC_KEYS)}",
+                    f"Доступны: auto, {', '.join(VALID_TOPIC_KEYS)}",
                     message_thread_id=thread_id,
                 )
                 return
@@ -2068,7 +2068,7 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             ok, res_msg = await aggregator.sb_add_source(session, ch_raw, topic_arg, region_arg)
             if ok:
-                t_name = TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+                t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
                 r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
                 await send_message(
                     session,
@@ -2108,7 +2108,7 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             lines = ["📡 <b>Каналы-источники агрегатора:</b>\n"]
             for s in srcs:
-                em, t_title = TOPIC_META.get(s["topic"], ("📰", s["topic"]))
+                em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
                 lines.append(
@@ -2607,7 +2607,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif user_id == ADMIN_ID and data == "ag_sources":
         srcs = await aggregator.sb_list_sources(session, active_only=False)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
-        topics_cheat = "\n".join(f"• <code>{k}</code> — {em} {html.escape(t)}" for k, em, t in DIGEST_TOPICS)
+        topics_cheat = "• <code>auto</code> — 🤖 Авто-распределение (ИИ сам разложит по рубрикам)\n" + "\n".join(
+            f"• <code>{k}</code> — {em} {html.escape(t)}" for k, em, t in DIGEST_TOPICS
+        )
         regions_cheat = "• <code>all</code> — Все регионы\n" + "\n".join(
             f"• <code>{k}</code> — {html.escape(lbl)}" for k, lbl in DIGEST_REGIONS
         )
@@ -2623,7 +2625,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         else:
             lines = ["📡 <b>Каналы-источники:</b>\n"]
             for s in srcs:
-                em, t_title = TOPIC_META.get(s["topic"], ("📰", s["topic"]))
+                em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
                 lines.append(f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
