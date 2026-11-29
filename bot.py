@@ -2607,12 +2607,19 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif user_id == ADMIN_ID and data == "ag_sources":
         srcs = await aggregator.sb_list_sources(session, active_only=False)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        topics_cheat = "\n".join(f"• <code>{k}</code> — {em} {html.escape(t)}" for k, em, t in DIGEST_TOPICS)
+        regions_cheat = "• <code>all</code> — Все регионы\n" + "\n".join(
+            f"• <code>{k}</code> — {html.escape(lbl)}" for k, lbl in DIGEST_REGIONS
+        )
+        cheatsheet = (
+            "\n\n📌 <b>Памятка добавления:</b>\n"
+            "<code>/add_source канал рубрика [регион]</code>\n"
+            "<i>(можно @канал или ссылку https://t.me/канал без @)</i>\n\n"
+            f"<b>Рубрики:</b>\n{topics_cheat}\n\n"
+            f"<b>Регионы:</b>\n{regions_cheat}"
+        )
         if not srcs:
-            txt_s = (
-                "📡 <b>Источников пока нет.</b>\n\n"
-                "Добавь первый публичный Telegram-канал командой:\n"
-                "<code>/add_source @канал рубрика [регион]</code>"
-            )
+            txt_s = "📡 <b>Источников пока нет.</b>" + cheatsheet
         else:
             lines = ["📡 <b>Каналы-источники:</b>\n"]
             for s in srcs:
@@ -2620,8 +2627,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
                 lines.append(f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
-            lines.append("\n<i>Добавить: /add_source @канал рубрика [регион]\nУдалить: /del_source @канал</i>")
-            txt_s = "\n".join(lines)
+            lines.append("\n<i>Удалить: /del_source @канал</i>")
+            txt_s = "\n".join(lines) + cheatsheet
         await edit_message(
             session,
             chat_id,
