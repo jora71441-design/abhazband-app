@@ -823,16 +823,19 @@ async def sb_get_pending_subscribers(
     digest_id: int,
     max_hour: Optional[int] = None,
     digest_region: str = "all",
+    instant_only: bool = False,
 ) -> List[dict]:
-    """Возвращает подписчиков, которым пора доставить выпуск digest_id по теме topic (с учётом региона)."""
+    """Возвращает подписчиков, которым пора доставить выпуск digest_id по теме topic (с учётом региона и deals_instant)."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return []
     url = (
         f"{SUPABASE_URL}/rest/v1/subscribers"
         f"?digest_enabled=eq.true&is_blocked=eq.false"
-        f"&select=user_id,digest_topics,digest_hour,region,riding_profiles,last_sent_road_id,last_sent_gravel_id,last_sent_ids"
+        f"&select=user_id,digest_topics,digest_hour,region,riding_profiles,deals_instant,last_sent_road_id,last_sent_gravel_id,last_sent_ids"
     )
-    if max_hour is not None:
+    if instant_only:
+        url += "&deals_instant=eq.true"
+    elif max_hour is not None and topic != "deals":
         url += f"&digest_hour=lte.{int(max_hour)}"
     try:
         async with session.get(url, headers=_sb_headers(), timeout=20) as resp:
@@ -846,6 +849,14 @@ async def sb_get_pending_subscribers(
                         continue
                     if topic in REGIONAL_TOPICS and digest_region and digest_region != "all":
                         if (r.get("region") or "sochi_abhazia") != digest_region:
+                            continue
+                    if not instant_only and max_hour is not None and topic == "deals":
+                        is_inst = bool(r.get("deals_instant", False))
+                        user_h = int(r.get("digest_hour") or 10)
+                        if is_inst:
+                            if not (9 <= int(max_hour) < 22):
+                                continue
+                        elif user_h > int(max_hour):
                             continue
                     sent_map = _parse_last_sent_ids(r.get("last_sent_ids"))
                     last_id = sent_map.get(topic, 0)
@@ -1225,13 +1236,19 @@ async def deliver_digest_batch(
     topic: str,
     digest_row: dict,
     max_hour: Optional[int] = None,
+    instant_only: bool = False,
 ) -> Tuple[int, int]:
     """Рассылает выпуск подходящим подписчикам. Возвращает (sent_count, blocked_count)."""
     digest_id = int(digest_row["id"])
     content = digest_row["content"]
     digest_region = digest_row.get("region") or "all"
     users = await sb_get_pending_subscribers(
-        session, topic, digest_id, max_hour=max_hour, digest_region=digest_region
+        session,
+        topic,
+        digest_id,
+        max_hour=max_hour,
+        digest_region=digest_region,
+        instant_only=instant_only,
     )
     sent = 0
     blocked = 0
@@ -1565,12 +1582,19 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     topics_list = [TOPIC_META[t][1] for t in topics if t in TOPIC_META]
     topics_str = ", ".join(topics_list) if topics_list else "не выбраны"
     clubs_prof_line = f"• Клубы региона (формат): <b>{html.escape(profiles_str)}</b>\n" if "local_clubs" in topics else ""
+    deals_inst = bool(sub.get("deals_instant", False)) if sub else False
+    deals_mode_line = (
+        f"• Акции и скидки: <b>{'⚡ Мгновенно' if deals_inst else '⏰ По расписанию'}</b>\n"
+        if "deals" in topics
+        else ""
+    )
 
     text = (
         "📰 <b>Персональный дайджест Abhaz Band</b>\n\n"
         f"• Статус: <b>{status_str}</b>\n"
         f"• Регион: <b>{html.escape(region_label)}</b>\n"
         f"{clubs_prof_line}"
+        f"{deals_mode_line}"
         f"• Рубрики: <b>{html.escape(topics_str)}</b>\n"
         f"• Время доставки: <b>{hour:02d}:00 МСК</b>\n\n"
         "<i>Переключай рубрики, регион и время в один тап (настройка формата выездов — внутри «📍 Клубы региона»):</i>"
@@ -1642,6 +1666,37 @@ def get_nutrition_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]
             }
         ],
         [{"text": "⚡ Калькулятор питания на заезд / кэмп", "callback_data": "nt_start"}],
+        [{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}],
+    ]
+    return text, {"inline_keyboard": rows}
+
+
+def get_deals_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
+    topics = _parse_topics(sub.get("digest_topics") if sub else None)
+    is_on = "deals" in topics
+    is_inst = bool(sub.get("deals_instant", False)) if sub else False
+    status_lbl = "🔔 Включена" if is_on else "🔕 Отключена"
+    mode_lbl = "⚡ Мгновенно (09:00–22:00 МСК)" if is_inst else "⏰ Вместе с дайджестом по расписанию"
+    text = (
+        "🏷️ <b>Акции и скидки</b>\n\n"
+        f"• Рубрика: <b>{status_lbl}</b>\n"
+        f"• Режим доставки: <b>{mode_lbl}</b>\n\n"
+        "Горячие скидки и промокоды часто действуют всего 1–2 дня. "
+        "Включи <b>«⚡ Мгновенно»</b>, чтобы получать их сразу после выхода (ночью бот не беспокоит — с 22:00 до 09:00 МСК тихий режим):"
+    )
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {
+                "text": "✅ Рубрика «Акции и скидки» включена" if is_on else "⬜ Включить «Акции и скидки»",
+                "callback_data": "dg_deals_toggle",
+            }
+        ],
+        [
+            {
+                "text": "⚡ Режим: Мгновенно (переключить на расписание)" if is_inst else "⏰ Режим: По расписанию (включить ⚡ Мгновенно)",
+                "callback_data": "dg_deals_inst",
+            }
+        ],
         [{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}],
     ]
     return text, {"inline_keyboard": rows}
@@ -3016,6 +3071,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await edit_message(session, chat_id, msg_id, t_ui, m_ui)
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
             return
+        if topic == "deals":
+            t_ui, m_ui = get_deals_settings_ui(sub)
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         if topic in topics:
             topics = [t for t in topics if t != topic]
@@ -3042,6 +3102,44 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_ui, m_ui = get_nutrition_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast})
+        return
+    elif data == "dg_deals_toggle":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        if "deals" in topics:
+            topics = [t for t in topics if t != "deals"]
+            toast = "Рубрика «Акции и скидки» отключена"
+        else:
+            topics.append("deals")
+            toast = "Рубрика «Акции и скидки» включена"
+        await sb_update_subscriber(session, user_id, {"digest_topics": topics})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_deals_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast})
+        return
+    elif data == "dg_deals_inst":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        cur_inst = bool(sub.get("deals_instant", False)) if sub else False
+        new_inst = not cur_inst
+        upd: Dict[str, Any] = {"deals_instant": new_inst}
+        # Если включают мгновенный режим — автоматически включаем и саму рубрику deals
+        if new_inst:
+            topics = _parse_topics(sub.get("digest_topics") if sub else None)
+            if "deals" not in topics:
+                topics.append("deals")
+                upd["digest_topics"] = topics
+        await sb_update_subscriber(session, user_id, upd)
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_deals_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "⚡ Включены мгновенные акции!" if new_inst else "⏰ Акции переведены на расписание"},
+        )
         return
     elif data == "dg_lc_toggle":
         await sb_ensure_subscriber(session, user)
@@ -3513,12 +3611,20 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
         await aggregator.sb_update_draft_status(session, draft_id, "approved")
         await sb_cleanup_old_digests(session)
+        extra_inst_note = ""
+        if draft.get("topic") == "deals":
+            now_h = datetime.datetime.now(MSK_TZ).hour
+            if 9 <= now_h < 22:
+                i_sent, i_blk = await deliver_digest_batch(session, "deals", row, max_hour=None, instant_only=True)
+                extra_inst_note = f"\n⚡ Мгновенно доставлено (тумблер «Мгновенно»): <b>{i_sent}</b>"
+            else:
+                extra_inst_note = "\n🌙 Тихий час (22:00–09:00 МСК): подписчики с «⚡ Мгновенно» получат выпуск в 09:00."
         await edit_message(
             session,
             chat_id,
             msg_id,
             f"✅ <b>Черновик #{draft_id} опубликован в расписание!</b>\n"
-            f"Выпуск #<code>{row['id']}</code> доставится подписчикам в их выбранный час по МСК.",
+            f"Выпуск #<code>{row['id']}</code> доставится подписчикам в их выбранный час по МСК.{extra_inst_note}",
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Поставлено в расписание!"})
         return
