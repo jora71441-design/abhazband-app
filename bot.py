@@ -498,14 +498,17 @@ def admin_panel_keyboard() -> Dict[str, Any]:
             ],
             [
                 {"text": "🔄 Собрать черновики", "callback_data": "ag_collect"},
+                {"text": "📝 Черновики", "callback_data": "ag_drafts"},
+            ],
+            [
                 {"text": "📡 Источники", "callback_data": "ag_sources"},
-            ],
-            [
                 {"text": "📰 Загрузить вручную", "callback_data": "dg_adm_start"},
-                {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
             ],
             [
+                {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
                 {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
+            ],
+            [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -554,6 +557,7 @@ def build_admin_commands_text() -> str:
         "• <code>/del_source @канал</code> — удалить канал\n"
         "• <code>/sources</code> — список каналов-источников\n"
         "• <code>/collect</code> — собрать черновики через Gemini прямо сейчас\n"
+        "• <code>/drafts</code> — список ожидающих черновиков (редактировать / опубликовать)\n"
         "• <code>/digest</code> — загрузить дайджест вручную\n"
         "• <code>/onboarding</code> — тест онбординга\n"
         "• <code>/group_menu</code> — отправить виджет в групповой чат\n"
@@ -2107,6 +2111,43 @@ def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
     return {"inline_keyboard": kb_rows}
 
 
+def _build_pending_drafts_ui(drafts: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    if not drafts:
+        return (
+            "📝 <b>Ожидающих черновиков нет.</b>\n\n"
+            "Нажми <b>«🔄 Собрать черновики»</b>, чтобы просканировать каналы и чаты.",
+            {
+                "inline_keyboard": [
+                    [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+                    [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for d in drafts:
+        d_id = int(d["id"])
+        em, t_title = TOPIC_META.get(d.get("topic", ""), ("📰", d.get("topic", "")))
+        short_t = t_title.replace("Веломир: ", "")
+        reg = d.get("region") or "all"
+        reg_short = "Все" if reg == "all" else REGION_LABELS.get(reg, reg).split()[-1]
+        kb_rows.append([
+            {
+                "text": f"#{d_id} • {em} {short_t} ({reg_short})",
+                "callback_data": f"ag_open_draft:{d_id}",
+            }
+        ])
+    kb_rows.append([
+        {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
+        {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+    ])
+    text = (
+        f"📝 <b>Ожидающие черновики ({len(drafts)} шт.)</b>\n\n"
+        "Выбери черновик, чтобы открыть его с кнопками <b>«✏️ Редактировать»</b>, "
+        "<b>«✅ В расписание»</b> и <b>«🚀 Отправить сейчас»</b>:"
+    )
+    return text, {"inline_keyboard": kb_rows}
+
+
 async def handle_text(session: ClientSession, message: dict):
     global LEADS_TOPIC_ID
     chat_id = message["chat"]["id"]
@@ -2586,6 +2627,12 @@ async def handle_text(session: ClientSession, message: dict):
         if text.startswith("/collect"):
             await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
             await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+            return
+
+        if text.startswith("/drafts"):
+            drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
+            d_txt, d_kb = _build_pending_drafts_ui(drafts)
+            await send_message(session, chat_id, d_txt, reply_markup=d_kb, message_thread_id=thread_id)
             return
 
         if text.startswith("/set_partner_tg"):
@@ -3361,6 +3408,54 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Запускаю сбор…"})
         await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
         await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+        return
+    elif user_id == ADMIN_ID and data == "ag_drafts":
+        drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
+        d_txt, d_kb = _build_pending_drafts_ui(drafts)
+        await edit_message(session, chat_id, msg_id, d_txt, d_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_open_draft:"):
+        draft_id = int(data.split(":", 1)[1])
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        topic = draft["topic"]
+        reg = draft.get("region") or "all"
+        reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+        formatted = format_digest_text(topic, draft.get("content") or "")
+        header = (
+            f"🤖 <b>Черновик дайджеста #{draft_id}</b>\n"
+            f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
+        )
+        kb = aggregator.draft_review_keyboard(draft_id)
+        kb["inline_keyboard"].append([{"text": "⬅️ К списку черновиков", "callback_data": "ag_drafts"}])
+        await edit_message(session, chat_id, msg_id, header + formatted, kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_skip_all_ask":
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "⚠️ <b>Пропустить все ожидающие черновики?</b>\nОни будут отмечены как отклонённые и исчезнут из списка.",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Да, очистить все", "callback_data": "ag_skip_all_go"},
+                        {"text": "❌ Отмена", "callback_data": "ag_drafts"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_skip_all_go":
+        await aggregator.sb_reject_all_pending_drafts(session)
+        d_txt, d_kb = _build_pending_drafts_ui([])
+        await edit_message(session, chat_id, msg_id, "🗑 <b>Все ожидающие черновики очищены.</b>\n\n" + d_txt, d_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Очищено!"})
         return
     elif user_id == ADMIN_ID and data == "ag_sources":
         srcs = await aggregator.sb_list_sources(session, active_only=False)
