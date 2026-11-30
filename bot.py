@@ -14,6 +14,7 @@ from github_uploader import process_uploaded_file, get_uploader_status
 import moderation
 import chat_assistant
 import aggregator
+import nutrition
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -448,7 +449,10 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
             ],
             [
+                {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
+            ],
+            [
                 {"text": "🏠 Виджет событий", "callback_data": "nav_overview"},
             ],
         ]
@@ -496,6 +500,7 @@ def build_admin_commands_text() -> str:
         "• <code>/digest</code> — загрузить дайджест вручную\n"
         "• <code>/onboarding</code> — тест онбординга\n"
         "• <code>/group_menu</code> — отправить виджет в групповой чат\n"
+        "• <code>/set_partner_tg код ID</code> — привязать TG продавца питания (0 = сброс)\n"
         "• <code>/start</code> — открыть пользовательский виджет"
     )
 
@@ -1064,15 +1069,15 @@ def _build_digest_share_url(topic: str, raw_content: str) -> str:
 
 def digest_footer_keyboard(topic: str = "road", raw_content: str = "") -> Dict[str, Any]:
     share_url = _build_digest_share_url(topic, raw_content)
-    return {
-        "inline_keyboard": [
-            [{"text": "📤 Поделиться дайджестом", "url": share_url}],
-            [
-                {"text": "⚙️ Настроить темы и время", "callback_data": "dg_menu"},
-                {"text": "🚀 Abhaz Band Hub", "web_app": {"url": f"{MINIAPP_URL}/"}},
-            ],
-        ]
-    }
+    rows: List[List[Dict[str, Any]]] = []
+    if topic == "nutrition":
+        rows.append([{"text": "⚡ Рассчитать питание на заезд / кэмп", "callback_data": "nt_start"}])
+    rows.append([{"text": "📤 Поделиться дайджестом", "url": share_url}])
+    rows.append([
+        {"text": "⚙️ Настроить темы и время", "callback_data": "dg_menu"},
+        {"text": "🚀 Abhaz Band Hub", "web_app": {"url": f"{MINIAPP_URL}/"}},
+    ])
+    return {"inline_keyboard": rows}
 
 
 def _split_text_chunks(text: str, max_len: int = 3900) -> List[str]:
@@ -1504,6 +1509,29 @@ def get_local_clubs_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any
     ]
     rows.append(prof_row)
     rows.append([{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}])
+    return text, {"inline_keyboard": rows}
+
+
+def get_nutrition_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
+    topics = _parse_topics(sub.get("digest_topics") if sub else None)
+    is_on = "nutrition" in topics
+    status_lbl = "🔔 Включена" if is_on else "🔕 Отключена"
+    text = (
+        "🥗 <b>Питание и восстановление</b>\n\n"
+        f"• Рубрика дайджеста: <b>{status_lbl}</b>\n\n"
+        "В этой рубрике — разборы протоколов углеводов в час, гидратация, электролиты и восстановление.\n\n"
+        "<i>Также ты можешь за 15 секунд рассчитать набор питания на заезд или кэмп:</i>"
+    )
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {
+                "text": "✅ Рубрика «Питание» включена" if is_on else "⬜ Включить «Питание»",
+                "callback_data": "dg_nut_toggle",
+            }
+        ],
+        [{"text": "⚡ Калькулятор питания на заезд / кэмп", "callback_data": "nt_start"}],
+        [{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}],
+    ]
     return text, {"inline_keyboard": rows}
 
 
@@ -2284,6 +2312,38 @@ async def handle_text(session: ClientSession, message: dict):
             await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
             return
 
+        if text.startswith("/set_partner_tg"):
+            parts = text.split()
+            if len(parts) < 3:
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/set_partner_tg &lt;код_партнёра&gt; &lt;telegram_id&gt;</code>\n"
+                    "Пример: <code>/set_partner_tg ugli 123456789</code>\n"
+                    "<i>Передай 0 вместо ID, чтобы вернуть заявки себе.</i>",
+                    message_thread_id=thread_id,
+                )
+                return
+            p_code = parts[1].strip().lower()
+            try:
+                tg_val = int(parts[2].strip())
+            except ValueError:
+                await send_message(session, chat_id, "⚠️ telegram_id должен быть числом.", message_thread_id=thread_id)
+                return
+            seller_id = tg_val if tg_val > 0 else None
+            ok, res_msg = await nutrition.sb_set_partner_tg(session, p_code, seller_id)
+            if ok:
+                target_lbl = f"<code>{seller_id}</code>" if seller_id else "сброшен (заявки идут админу)"
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ Партнёр <code>{html.escape(res_msg)}</code> обновлён: продавец → {target_lbl}.",
+                    message_thread_id=thread_id,
+                )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
+            return
+
     if text.startswith("/digest"):
         await sb_ensure_subscriber(session, user)
         if user_id == ADMIN_ID:
@@ -2623,6 +2683,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await edit_message(session, chat_id, msg_id, t_ui, m_ui)
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
             return
+        if topic == "nutrition":
+            t_ui, m_ui = get_nutrition_settings_ui(sub)
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         if topic in topics:
             topics = [t for t in topics if t != topic]
@@ -2633,6 +2698,22 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_ui, m_ui = get_digest_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Темы обновлены"})
+        return
+    elif data == "dg_nut_toggle":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        if "nutrition" in topics:
+            topics = [t for t in topics if t != "nutrition"]
+            toast = "Рубрика «Питание» отключена"
+        else:
+            topics.append("nutrition")
+            toast = "Рубрика «Питание» включена"
+        await sb_update_subscriber(session, user_id, {"digest_topics": topics})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_nutrition_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast})
         return
     elif data == "dg_lc_toggle":
         await sb_ensure_subscriber(session, user)
@@ -2800,6 +2881,200 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 "show_alert": not sent_any,
             },
         )
+        return
+    elif data == "nt_start":
+        await sb_ensure_subscriber(session, user)
+        nutrition.CALC_STATE[user_id] = {}
+        t_ui, m_ui = nutrition.get_step1_format_ui()
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("nt_fmt:"):
+        fmt_key = data.split(":", 1)[1]
+        if fmt_key not in nutrition.RIDE_FORMATS:
+            fmt_key = "med"
+        st = nutrition.CALC_STATE.setdefault(user_id, {})
+        st["fmt"] = fmt_key
+        t_ui, m_ui = nutrition.get_step2_extra_ui(fmt_key)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("nt_extra:"):
+        raw_g = data.split(":", 1)[1]
+        extra_g = int(raw_g) if raw_g.isdigit() else 0
+        st = nutrition.CALC_STATE.setdefault(user_id, {})
+        fmt_key = st.get("fmt") or "med"
+        st["fmt"] = fmt_key
+        st["extra"] = extra_g
+        sub = await sb_get_subscriber(session, user_id)
+        user_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
+        st["region"] = user_reg
+        reg_lbl = REGION_LABELS.get(user_reg, REGION_LABELS["sochi_abhazia"])
+        t_ui, m_ui = nutrition.get_step3_delivery_ui(fmt_key, extra_g, reg_lbl)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("nt_mode:"):
+        mode = data.split(":", 1)[1]
+        if mode not in ("local", "delivery"):
+            mode = "delivery"
+        st = nutrition.CALC_STATE.setdefault(user_id, {})
+        fmt_key = st.get("fmt") or "med"
+        extra_g = int(st.get("extra", 0))
+        sub = await sb_get_subscriber(session, user_id)
+        user_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
+        st["region"] = user_reg
+        st["mode"] = mode
+        partners = await nutrition.sb_get_partners(session)
+        products = await nutrition.sb_get_products(session)
+        matched, fb_delivery = nutrition.filter_relevant_products(partners, products, user_reg, mode)
+        st["eff_mode"] = "delivery" if fb_delivery else mode
+        reg_lbl = REGION_LABELS.get(user_reg, REGION_LABELS["sochi_abhazia"])
+        t_ui, m_ui = nutrition.get_step4_products_ui(fmt_key, extra_g, mode, reg_lbl, matched, fb_delivery)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("nt_prod:") or data == "nt_caff_toggle":
+        st = nutrition.CALC_STATE.setdefault(user_id, {})
+        if data.startswith("nt_prod:"):
+            st["prod_code"] = data.split(":", 1)[1]
+            st["with_caff"] = False
+        else:
+            st["with_caff"] = not bool(st.get("with_caff", False))
+        prod_code = st.get("prod_code")
+        fmt_key = st.get("fmt") or "med"
+        extra_g = int(st.get("extra", 0))
+        user_reg = st.get("region") or "sochi_abhazia"
+        eff_mode = st.get("eff_mode") or st.get("mode") or "delivery"
+
+        partners = await nutrition.sb_get_partners(session)
+        products = await nutrition.sb_get_products(session)
+        partner_map = {p["partner_code"]: p for p in partners}
+        prod = next((p for p in products if p.get("code") == prod_code), None)
+        if not prod:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Позиция не найдена, пересчитай заново.", "show_alert": True})
+            return
+        partner = partner_map.get(prod["partner_code"]) or {"partner_code": prod["partner_code"], "title": prod["partner_code"]}
+        caff_candidates = [p for p in products if p.get("texture") == "caffeine" and p.get("partner_code") == prod["partner_code"]]
+        if not caff_candidates:
+            caff_candidates = [p for p in products if p.get("texture") == "caffeine"]
+        caff_prod = caff_candidates[0] if (st.get("with_caff") and caff_candidates) else None
+
+        plan = nutrition.calculate_plan(fmt_key, extra_g, prod, caffeine_product=caff_prod)
+        reg_lbl = REGION_LABELS.get(user_reg, REGION_LABELS["sochi_abhazia"])
+        t_ui, m_ui = nutrition.get_result_ui(
+            plan=plan,
+            product=prod,
+            partner=partner,
+            region=user_reg,
+            region_label=reg_lbl,
+            delivery_mode=eff_mode,
+            caffeine_product=caff_prod,
+            has_caffeine_option=bool(caff_candidates),
+        )
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "nt_order":
+        st = nutrition.CALC_STATE.get(user_id)
+        if not st or not st.get("prod_code"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия расчёта истекла, нажми «Заново».", "show_alert": True})
+            return
+        fmt_key = st.get("fmt") or "med"
+        extra_g = int(st.get("extra", 0))
+        user_reg = st.get("region") or "sochi_abhazia"
+        eff_mode = st.get("eff_mode") or st.get("mode") or "delivery"
+        prod_code = st["prod_code"]
+
+        partners = await nutrition.sb_get_partners(session)
+        products = await nutrition.sb_get_products(session)
+        partner_map = {p["partner_code"]: p for p in partners}
+        prod = next((p for p in products if p.get("code") == prod_code), None)
+        if not prod:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Товар не найден.", "show_alert": True})
+            return
+        partner = partner_map.get(prod["partner_code"]) or {"partner_code": prod["partner_code"], "title": prod["partner_code"]}
+        caff_candidates = [p for p in products if p.get("texture") == "caffeine" and p.get("partner_code") == prod["partner_code"]]
+        if not caff_candidates:
+            caff_candidates = [p for p in products if p.get("texture") == "caffeine"]
+        caff_prod = caff_candidates[0] if (st.get("with_caff") and caff_candidates) else None
+
+        plan = nutrition.calculate_plan(fmt_key, extra_g, prod, caffeine_product=caff_prod)
+        reg_lbl = REGION_LABELS.get(user_reg, REGION_LABELS["sochi_abhazia"])
+        mode_lbl = "Локальная выдача / на месте" if eff_mode == "local" else "Доставка"
+        uname = f"@{user['username']}" if user.get("username") else html.escape(user.get("first_name", "Райдер"))
+
+        caff_title_esc = html.escape(caff_prod["title"]) if caff_prod else ""
+        caff_txt = f"\n• Буст: 1 пач. × {caff_title_esc} ({caff_prod['price_rub']} ₽)" if caff_prod else ""
+        lead_text = (
+            f"⚡ <b>Заявка на питание из Abhaz Band Hub</b>\n\n"
+            f"• Партнёр: <b>{html.escape(partner.get('title', ''))}</b>\n"
+            f"• Райдер: {uname} (ID: <code>{user_id}</code>)\n"
+            f"• Регион: <b>{html.escape(reg_lbl)}</b>\n"
+            f"• Получение: <b>{mode_lbl}</b>\n"
+            f"• Формат: {html.escape(plan['fmt']['label'])} ({plan['target_g_h']} г/ч)\n\n"
+            f"<b>Состав подбора:</b>\n"
+            f"• База: {html.escape(prod['title'])} — {plan['packs_needed']} пач. ({html.escape(prod.get('format_label', ''))}){caff_txt}\n"
+            f"💰 <b>Ориентировочно: {plan['est_sum']} ₽</b>"
+        )
+
+        target_tg_id, is_admin_route = nutrition.resolve_lead_recipient(partner, user_reg, eff_mode, ADMIN_ID)
+        if not is_admin_route:
+            res_send = await send_message(session, target_tg_id, lead_text)
+            if not res_send.get("ok"):
+                target_tg_id = ADMIN_ID
+                is_admin_route = True
+                lead_text += "\n\n<i>⚠️ Не удалось доставить напрямую продавцу (он не запускал бота) — переслано админу.</i>"
+                await send_message(session, ADMIN_ID, lead_text, message_thread_id=LEADS_TOPIC_ID)
+        else:
+            if partner.get("partner_code") != "abhaz_gel" and not (eff_mode == "local" and user_reg == "sochi_abhazia") and not partner.get("seller_telegram_id"):
+                lead_text += f"\n\n<i>ℹ️ Продавец <code>{html.escape(partner.get('partner_code', ''))}</code> пока не привязан — подключи через /set_partner_tg.</i>"
+            await send_message(session, ADMIN_ID, lead_text, message_thread_id=LEADS_TOPIC_ID)
+
+        await nutrition.sb_save_lead(
+            session=session,
+            partner_code=partner.get("partner_code", ""),
+            user_id=user_id,
+            username=user.get("username") or "",
+            region=user_reg,
+            delivery_mode=eff_mode,
+            summary_text=f"{prod['title']} x{plan['packs_needed']}" + (f" + {caff_prod['title']}" if caff_prod else ""),
+            est_sum_rub=plan["est_sum"],
+            sent_to_tg_id=target_tg_id,
+        )
+
+        confirm_rows: List[List[Dict[str, Any]]] = []
+        shop_url = (partner.get("shop_url") or "").strip()
+        if shop_url:
+            confirm_rows.append([{"text": f"🛒 Перейти на сайт {partner.get('title', '')}", "url": shop_url}])
+        confirm_rows.append([{"text": "🔄 Новый расчёт", "callback_data": "nt_start"}])
+        confirm_rows.append([{"text": "⬅️ В меню дайджеста", "callback_data": "dg_menu"}])
+
+        caff_confirm = f" + {caff_title_esc}" if caff_prod else ""
+        delivery_word = "выдачи" if eff_mode == "local" else "доставки"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"✅ <b>Заявка на питание отправлена!</b>\n\n"
+            f"• Набор: <b>{html.escape(prod['title'])}</b> ({plan['packs_needed']} пач.){caff_confirm}\n"
+            f"• Ориентировочно: <b>{plan['est_sum']} ₽</b>\n\n"
+            f"Продавец свяжется с тобой в Telegram для подтверждения наличия и {delivery_word}.",
+            {"inline_keyboard": confirm_rows},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заявка отправлена!"})
+        return
+    elif user_id == ADMIN_ID and data == "nt_admin_leads":
+        partners, leads = await nutrition.sb_get_leads_stats(session)
+        rep = nutrition.build_admin_leads_report(partners, leads)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            rep,
+            {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "ag_collect":
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Запускаю сбор…"})
