@@ -62,6 +62,43 @@ DIGEST_TOPICS: List[Tuple[str, str, str]] = [
 VALID_TOPIC_KEYS = {k for k, _, _ in DIGEST_TOPICS}
 TOPIC_META = {k: (em, title) for k, em, title in DIGEST_TOPICS}
 REGIONAL_TOPICS = {"local_clubs", "deals"}
+DIGEST_COVER_VERSION = os.getenv("DIGEST_COVER_VERSION", "1").strip() or "1"
+DIGEST_COVER_FILES: Dict[str, str] = {
+    "road": "road.jpg",
+    "gravel": "gravel.jpg",
+    "local_clubs": "local_clubs.jpg",
+    "online": "online.jpg",
+    "nutrition": "nutrition.jpg",
+    "tech": "tech.jpg",
+    "photo": "photo.jpg",
+    "deals": "deals.jpg",
+}
+ALLOWED_COVER_UPLOAD_NAMES = set(DIGEST_COVER_FILES.values()) | {
+    "local_road.jpg",
+    "local_gravel.jpg",
+    "local_mtb.jpg",
+}
+COVER_RUNTIME_VERSIONS: Dict[str, str] = {}
+
+
+def get_digest_cover_url(topic: str) -> Optional[str]:
+    fname = DIGEST_COVER_FILES.get(topic)
+    if not fname:
+        return None
+    ver = COVER_RUNTIME_VERSIONS.get(fname, DIGEST_COVER_VERSION)
+    return f"{PAGES_BASE_URL}/assets/covers/{fname}?v={urllib.parse.quote(str(ver))}"
+
+
+def build_digest_cover_preview(topic: str) -> Optional[Dict[str, Any]]:
+    cover_url = get_digest_cover_url(topic)
+    if not cover_url:
+        return None
+    return {
+        "is_disabled": False,
+        "url": cover_url,
+        "prefer_large_media": True,
+        "show_above_text": True,
+    }
 
 DIGEST_REGIONS: List[Tuple[str, str]] = [
     ("sochi_abhazia", "🌴 Абхазия / Сочи"),
@@ -899,12 +936,13 @@ async def send_message(
     text: str,
     reply_markup: dict | None = None,
     message_thread_id: int | None = None,
+    link_preview_options: dict | None = None,
 ) -> dict:
-    payload = {
+    payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
-        "disable_web_page_preview": True,
+        "link_preview_options": link_preview_options if link_preview_options is not None else {"is_disabled": True},
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
@@ -935,8 +973,21 @@ async def send_photo(
     return await tg_request(session, "sendPhoto", payload)
 
 
-async def edit_message(session: ClientSession, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> dict:
-    payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+async def edit_message(
+    session: ClientSession,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    reply_markup: dict | None = None,
+    link_preview_options: dict | None = None,
+) -> dict:
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": link_preview_options if link_preview_options is not None else {"is_disabled": True},
+    }
     if reply_markup:
         payload["reply_markup"] = reply_markup
     return await tg_request(session, "editMessageText", payload)
@@ -1006,19 +1057,41 @@ async def send_message_to_user_topic(
     kind: str,
     text: str,
     reply_markup: dict | None = None,
+    link_preview_options: dict | None = None,
 ) -> dict:
     """Отправляет сообщение в принудительную ветку пользователя с автопересозданием и фоллбэком в общий чат."""
     tid = await ensure_user_topic(session, user_id, kind, force_recreate=False)
-    res = await send_message(session, user_id, text, reply_markup=reply_markup, message_thread_id=tid)
+    res = await send_message(
+        session,
+        user_id,
+        text,
+        reply_markup=reply_markup,
+        message_thread_id=tid,
+        link_preview_options=link_preview_options,
+    )
     if res.get("ok") or res.get("error_code") == 403:
         return res
     if tid and _is_thread_missing_error(res):
         new_tid = await ensure_user_topic(session, user_id, kind, force_recreate=True)
         if new_tid:
-            res2 = await send_message(session, user_id, text, reply_markup=reply_markup, message_thread_id=new_tid)
+            res2 = await send_message(
+                session,
+                user_id,
+                text,
+                reply_markup=reply_markup,
+                message_thread_id=new_tid,
+                link_preview_options=link_preview_options,
+            )
             if res2.get("ok") or res2.get("error_code") == 403:
                 return res2
-        return await send_message(session, user_id, text, reply_markup=reply_markup, message_thread_id=None)
+        return await send_message(
+            session,
+            user_id,
+            text,
+            reply_markup=reply_markup,
+            message_thread_id=None,
+            link_preview_options=link_preview_options,
+        )
     return res
 
 
@@ -1218,9 +1291,18 @@ async def send_digest_to_user(
     full_text = format_digest_text(topic, filtered_content, published_at=published_at)
     chunks = _split_text_chunks(full_text)
     kb = digest_footer_keyboard(topic=topic, raw_content=raw_content)
+    cover_preview = build_digest_cover_preview(topic)
     for idx, chunk in enumerate(chunks):
         markup = kb if idx == len(chunks) - 1 else None
-        res = await send_message_to_user_topic(session, chat_id, "digest", chunk, reply_markup=markup)
+        preview_opts = cover_preview if idx == 0 else None
+        res = await send_message_to_user_topic(
+            session,
+            chat_id,
+            "digest",
+            chunk,
+            reply_markup=markup,
+            link_preview_options=preview_opts,
+        )
         if not res.get("ok"):
             err_code = res.get("error_code")
             desc_low = str(res.get("description") or "").lower()
@@ -1437,6 +1519,7 @@ async def run_aggregator_and_notify(
             header + formatted,
             reply_markup=aggregator.draft_review_keyboard(int(d["id"])),
             message_thread_id=thread_id,
+            link_preview_options=build_digest_cover_preview(topic),
         )
 
     if not silent_if_empty or drafts or stats.get("errors"):
@@ -2072,6 +2155,34 @@ async def handle_document(session: ClientSession, message: dict):
         await send_message(session, chat_id, msg, reply_markup=preview_controls_keyboard(target_branch), message_thread_id=thread_id)
         return
 
+    lower_name = os.path.basename(file_name).strip().lower()
+    if lower_name in ALLOWED_COVER_UPLOAD_NAMES:
+        cover_path = f"assets/covers/{lower_name}"
+        ok_cov, cov_msg = await upsert_file_in_branch(
+            session,
+            MAIN_BRANCH,
+            cover_path,
+            raw_bytes,
+            f"Upload digest cover {lower_name}",
+        )
+        if ok_cov:
+            new_ver = str(int(datetime.datetime.now(datetime.timezone.utc).timestamp()))
+            COVER_RUNTIME_VERSIONS[lower_name] = new_ver
+            cov_url = f"{PAGES_BASE_URL}/{cover_path}?v={new_ver}"
+            await send_message(
+                session,
+                chat_id,
+                f"🖼 <b>Обложка загружена!</b>\n"
+                f"• Путь: <code>{html.escape(cover_path)}</code>\n"
+                f"• Версия кэша обновлена (<code>?v={new_ver}</code>)\n"
+                f"• URL: <code>{html.escape(cov_url)}</code>\n\n"
+                "<i>GitHub Pages опубликует файл через ~30–60 сек.</i>",
+                message_thread_id=thread_id,
+            )
+        else:
+            await send_message(session, chat_id, f"⚠️ {cov_msg}", message_thread_id=thread_id)
+        return
+
     report_text = await process_uploaded_file(session, file_name, raw_bytes, message.get("caption", ""))
     await send_message(session, chat_id, report_text, message_thread_id=thread_id)
 
@@ -2382,6 +2493,7 @@ async def handle_text(session: ClientSession, message: dict):
                     header + formatted,
                     reply_markup=aggregator.draft_review_keyboard(draft_id),
                     message_thread_id=thread_id,
+                    link_preview_options=build_digest_cover_preview(topic),
                 )
                 return
 
@@ -3529,7 +3641,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         kb = aggregator.draft_review_keyboard(draft_id)
         kb["inline_keyboard"].append([{"text": "⬅️ К списку черновиков", "callback_data": "ag_drafts"}])
-        await edit_message(session, chat_id, msg_id, header + formatted, kb)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            header + formatted,
+            kb,
+            link_preview_options=build_digest_cover_preview(topic),
+        )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "ag_skip_all_ask":
