@@ -2250,6 +2250,44 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
+            if mode == "edit_draft":
+                draft_id = int(pending.get("draft_id") or 0)
+                orig_chat_id = pending.get("orig_chat_id")
+                orig_msg_id = pending.get("orig_msg_id")
+                draft = await aggregator.sb_get_draft(session, draft_id)
+                if not draft:
+                    await send_message(session, chat_id, f"⚠️ Черновик #{draft_id} не найден.", message_thread_id=thread_id)
+                    return
+                ok_upd = await aggregator.sb_update_draft_content(session, draft_id, text)
+                if not ok_upd:
+                    await send_message(session, chat_id, f"⚠️ Не удалось сохранить правки черновика #{draft_id} в Supabase.", message_thread_id=thread_id)
+                    return
+                if orig_chat_id and orig_msg_id:
+                    try:
+                        await edit_message(
+                            session,
+                            int(orig_chat_id),
+                            int(orig_msg_id),
+                            f"✏️ <b>Черновик #{draft_id} отредактирован</b> — актуальная версия ниже.",
+                        )
+                    except Exception:
+                        pass
+                topic = draft["topic"]
+                reg = draft.get("region") or "all"
+                reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+                formatted = format_digest_text(topic, text)
+                header = (
+                    f"🤖 <b>Черновик дайджеста #{draft_id} (обновлён)</b>\n"
+                    f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
+                )
+                await send_message(
+                    session,
+                    chat_id,
+                    header + formatted,
+                    reply_markup=aggregator.draft_review_keyboard(draft_id),
+                    message_thread_id=thread_id,
+                )
+                return
 
         if text.startswith("/test_105"):
             set_res = await setup_bot_settings(session)
@@ -3561,6 +3599,35 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 _build_del_sources_keyboard(srcs_left),
             )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"@{res_msg} удалён"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_edit:"):
+        draft_id = int(data.split(":", 1)[1])
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        PENDING_INPUT[user_id] = {
+            "mode": "edit_draft",
+            "draft_id": draft_id,
+            "orig_chat_id": chat_id,
+            "orig_msg_id": msg_id,
+        }
+        raw_body = (draft.get("content") or "").strip()
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду отредактированный текст"})
+        await send_message(
+            session,
+            chat_id,
+            f"✏️ <b>Редактирование черновика #{draft_id}</b>\n\n"
+            f"Нажми на блок ниже, чтобы скопировать текст, внеси правки (можно добавить вводную или убрать лишнее) и отправь следующим сообщением:\n\n"
+            f"<pre>{html.escape(raw_body[:3200])}</pre>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена редактирования", "callback_data": "ag_edit_cancel"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data == "ag_edit_cancel":
+        PENDING_INPUT.pop(user_id, None)
+        await edit_message(session, chat_id, msg_id, "❌ Редактирование черновика отменено.")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data.startswith("ag_skip:"):
         draft_id = int(data.split(":", 1)[1])
