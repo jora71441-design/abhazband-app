@@ -138,6 +138,147 @@ MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 PENDING_DIGEST: Dict[int, str] = {}
 PENDING_BROADCAST: Dict[int, Dict[str, Any]] = {}
 
+# ==================== УМНЫЙ ФОРМАТИРОВЩИК ОБЩЕЙ РАССЫЛКИ ====================
+def _entities_to_html(raw_text: str, entities: Optional[List[Dict[str, Any]]]) -> str:
+    """Конвертирует Telegram MessageEntity (смещения в UTF-16) в безопасный HTML."""
+    if not raw_text:
+        return ""
+    if not entities:
+        return html.escape(raw_text)
+
+    utf16_bytes = raw_text.encode("utf-16-le")
+    u16_len = len(utf16_bytes) // 2
+
+    def u16_to_py_idx(u16_pos: int) -> int:
+        clamped = max(0, min(u16_pos, u16_len))
+        return len(utf16_bytes[: clamped * 2].decode("utf-16-le", errors="ignore"))
+
+    tag_map: Dict[str, Tuple[str, str]] = {
+        "bold": ("<b>", "</b>"),
+        "italic": ("<i>", "</i>"),
+        "underline": ("<u>", "</u>"),
+        "strikethrough": ("<s>", "</s>"),
+        "code": ("<code>", "</code>"),
+        "pre": ("<pre>", "</pre>"),
+        "blockquote": ("<blockquote>", "</blockquote>"),
+        "expandable_blockquote": ("<blockquote expandable>", "</blockquote>"),
+    }
+
+    spans: List[Tuple[int, int, str, str]] = []
+    for ent in entities:
+        etype = ent.get("type")
+        if etype in tag_map:
+            o_tag, c_tag = tag_map[etype]
+        elif etype == "text_link" and ent.get("url"):
+            safe_url = html.escape(str(ent["url"]), quote=True)
+            if safe_url.startswith(("https://", "http://", "tg://")):
+                o_tag, c_tag = f'<a href="{safe_url}">', "</a>"
+            else:
+                continue
+        else:
+            continue
+        py_start = u16_to_py_idx(int(ent.get("offset", 0)))
+        py_end = u16_to_py_idx(int(ent.get("offset", 0)) + int(ent.get("length", 0)))
+        if py_end > py_start:
+            spans.append((py_start, py_end, o_tag, c_tag))
+
+    if not spans:
+        return html.escape(raw_text)
+
+    opens: Dict[int, List[str]] = {}
+    closes: Dict[int, List[str]] = {}
+    for idx, (s, e, o_t, c_t) in enumerate(spans):
+        opens.setdefault(s, []).append(f"{idx}:O:{o_t}")
+        closes.setdefault(e, []).append(f"{idx}:C:{c_t}")
+
+    out: List[str] = []
+    for i, ch in enumerate(raw_text):
+        for item in closes.get(i, []):
+            out.append(item.split(":", 2)[2])
+        for item in opens.get(i, []):
+            out.append(item.split(":", 2)[2])
+        out.append(html.escape(ch))
+    for item in closes.get(len(raw_text), []):
+        out.append(item.split(":", 2)[2])
+    return "".join(out)
+
+
+def _strip_html_tags(s: str) -> str:
+    return re.sub(r"<[^>]+>", "", s or "")
+
+
+def format_broadcast_html(raw_text: str, entities: Optional[List[Dict[str, Any]]] = None) -> str:
+    """Форматирует текст общей рассылки: сохраняет entities, **bold**, расставляет отступы между абзацами."""
+    cleaned = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return ""
+
+    # Если прилетели entities из Telegram — конвертируем их; иначе поддерживаем **жирный**
+    if entities:
+        html_body = _entities_to_html(cleaned, entities)
+    else:
+        # Защищаем **текст** перед экранированием
+        placeholders: List[Tuple[str, str]] = []
+
+        def _repl_bold(m: re.Match) -> str:
+            token = f"@@BPLACEHOLDER{len(placeholders)}@@"
+            placeholders.append((token, f"<b>{html.escape(m.group(1))}</b>"))
+            return token
+
+        protected = re.sub(r"\*\*([^\n*]+?)\*\*", _repl_bold, cleaned)
+        escaped = html.escape(protected)
+        for token, b_html in placeholders:
+            escaped = escaped.replace(token, b_html)
+        html_body = escaped
+
+    # Расставляем воздух между абзацами, если пользователь скопировал текст со слипшимися одиночными \n
+    lines = [ln.strip() for ln in html_body.split("\n")]
+    is_bullet = lambda ln: bool(re.match(r"^(?:[•▪▫\-—*]\s+|👇)", ln))
+    has_any_bold = "<b>" in html_body
+
+    blocks: List[str] = []
+    cur_group: List[str] = []
+    cur_is_list = False
+
+    for idx_ln, ln in enumerate(lines):
+        if not ln:
+            if cur_group:
+                blocks.append("\n".join(cur_group))
+                cur_group = []
+                cur_is_list = False
+            continue
+
+        # Если текст совсем без выделений и первая строка короткая — делаем её заголовком
+        if idx_ln == 0 and not has_any_bold and not is_bullet(ln) and len(_strip_html_tags(ln)) <= 115:
+            blocks.append(f"<b>{ln}</b>")
+            continue
+
+        # Строку с 👇 всегда выносим отдельным финальным абзацем
+        if ln.startswith("👇"):
+            if cur_group:
+                blocks.append("\n".join(cur_group))
+                cur_group = []
+                cur_is_list = False
+            blocks.append(ln)
+            continue
+
+        line_is_bullet = is_bullet(ln)
+        if not cur_group:
+            cur_group = [ln]
+            cur_is_list = line_is_bullet
+        elif line_is_bullet and cur_is_list:
+            cur_group.append(ln)
+        else:
+            blocks.append("\n".join(cur_group))
+            cur_group = [ln]
+            cur_is_list = line_is_bullet
+
+    if cur_group:
+        blocks.append("\n".join(cur_group))
+
+    return "\n\n".join(blocks)
+
+
 MONTH_NAMES = [
     "",
     "Январь",
@@ -1405,13 +1546,15 @@ async def send_general_broadcast_to_user(
     chat_id: int,
     raw_text: str,
     photo_file_id: Optional[str] = None,
+    entities: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[bool, bool]:
     """Отправляет общее сообщение (с фото 16:9 или текстом) с разбивкой на части. Возвращает (ok, is_blocked)."""
-    safe_text = html.escape(raw_text.strip())
+    formatted_html = format_broadcast_html(raw_text, entities=entities)
+    visible_len = len(_strip_html_tags(formatted_html))
     kb = general_broadcast_keyboard()
     if photo_file_id:
-        if len(safe_text) <= 1000:
-            res = await send_photo(session, chat_id, photo_file_id, caption=safe_text, reply_markup=kb)
+        if visible_len <= 1000:
+            res = await send_photo(session, chat_id, photo_file_id, caption=formatted_html, reply_markup=kb)
             if not res.get("ok"):
                 err_code = res.get("error_code")
                 desc_low = str(res.get("description") or "").lower()
@@ -1420,7 +1563,7 @@ async def send_general_broadcast_to_user(
                 logging.warning(f"Ошибка фото-рассылки {chat_id}: {res}")
                 return False, False
             return True, False
-        # Если текст длиннее 1000 символов — отправляем фото первым сообщением, а весь текст с кнопками следом
+        # Если видимый текст длиннее 1000 символов — отправляем фото первым сообщением, а весь текст с кнопками следом
         res_p = await send_photo(session, chat_id, photo_file_id)
         if not res_p.get("ok"):
             err_code = res_p.get("error_code")
@@ -1430,7 +1573,7 @@ async def send_general_broadcast_to_user(
             logging.warning(f"Ошибка фото в рассылке {chat_id}: {res_p}")
             return False, False
 
-    chunks = _split_text_chunks(safe_text)
+    chunks = _split_text_chunks(formatted_html)
     for idx, chunk in enumerate(chunks):
         markup = kb if idx == len(chunks) - 1 else None
         res = await send_message(session, chat_id, chunk, reply_markup=markup)
@@ -1448,13 +1591,20 @@ async def broadcast_general_all(
     session: ClientSession,
     raw_text: str,
     photo_file_id: Optional[str] = None,
+    entities: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[int, int]:
     users = await sb_get_all_active_subscribers(session)
     sent = 0
     blocked = 0
     for u in users:
         uid = int(u["user_id"])
-        ok, is_blk = await send_general_broadcast_to_user(session, uid, raw_text, photo_file_id=photo_file_id)
+        ok, is_blk = await send_general_broadcast_to_user(
+            session,
+            uid,
+            raw_text,
+            photo_file_id=photo_file_id,
+            entities=entities,
+        )
         if ok:
             sent += 1
         elif is_blk:
@@ -2231,13 +2381,19 @@ async def handle_photo(session: ClientSession, message: dict):
         return
     best_photo = max(photos, key=lambda p: int(p.get("file_size") or 0) or (int(p.get("width", 0)) * int(p.get("height", 0))))
     photo_file_id = best_photo.get("file_id")
-    caption = (message.get("caption") or "").strip()
+    raw_caption = message.get("caption") or ""
+    caption = raw_caption.strip()
+    cap_entities = message.get("caption_entities") if raw_caption == caption else None
 
     pending = PENDING_INPUT.get(user_id)
     if pending and pending.get("mode") == "broadcast_general":
         if caption:
             PENDING_INPUT.pop(user_id, None)
-            PENDING_BROADCAST[user_id] = {"text": caption, "photo_file_id": photo_file_id}
+            PENDING_BROADCAST[user_id] = {
+                "text": caption,
+                "photo_file_id": photo_file_id,
+                "entities": cap_entities,
+            }
             users = await sb_get_all_active_subscribers(session)
             preview_snip = html.escape(caption[:600]) + ("…" if len(caption) > 600 else "")
             len_note = "" if len(caption) <= 1000 else "\n<i>ℹ️ Текст >1000 симв.: фото уйдёт первым сообщением, текст с кнопками — следом.</i>"
@@ -2270,6 +2426,7 @@ async def handle_photo(session: ClientSession, message: dict):
         bc_draft["photo_file_id"] = photo_file_id
         if caption:
             bc_draft["text"] = caption
+            bc_draft["entities"] = cap_entities
         users = await sb_get_all_active_subscribers(session)
         cur_txt = bc_draft.get("text", "")
         preview_snip = html.escape(cur_txt[:600]) + ("…" if len(cur_txt) > 600 else "")
@@ -2465,7 +2622,13 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             if mode == "broadcast_general":
                 photo_fid = pending.get("photo_file_id")
-                PENDING_BROADCAST[user_id] = {"text": text, "photo_file_id": photo_fid}
+                raw_msg_text = message.get("text") or ""
+                msg_entities = message.get("entities") if raw_msg_text.strip() == text else None
+                PENDING_BROADCAST[user_id] = {
+                    "text": text,
+                    "photo_file_id": photo_fid,
+                    "entities": msg_entities,
+                }
                 users = await sb_get_all_active_subscribers(session)
                 preview_snip = html.escape(text[:600]) + ("…" if len(text) > 600 else "")
                 pic_badge = " + 🖼 фото" if photo_fid else ""
@@ -4154,10 +4317,17 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         bc_item = PENDING_BROADCAST.get(user_id)
         raw_text = bc_item.get("text") if isinstance(bc_item, dict) else bc_item
         photo_fid = bc_item.get("photo_file_id") if isinstance(bc_item, dict) else None
+        bc_ents = bc_item.get("entities") if isinstance(bc_item, dict) else None
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден.", "show_alert": True})
             return
-        ok, _ = await send_general_broadcast_to_user(session, ADMIN_ID, raw_text, photo_file_id=photo_fid)
+        ok, _ = await send_general_broadcast_to_user(
+            session,
+            ADMIN_ID,
+            raw_text,
+            photo_file_id=photo_fid,
+            entities=bc_ents,
+        )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Тест отправлен!" if ok else "Ошибка отправки"})
         return
     elif user_id == ADMIN_ID and data == "bc_send_ask":
@@ -4188,11 +4358,17 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         bc_item = PENDING_BROADCAST.pop(user_id, None)
         raw_text = bc_item.get("text") if isinstance(bc_item, dict) else bc_item
         photo_fid = bc_item.get("photo_file_id") if isinstance(bc_item, dict) else None
+        bc_ents = bc_item.get("entities") if isinstance(bc_item, dict) else None
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден.", "show_alert": True})
             return
         await edit_message(session, chat_id, msg_id, "⏳ Запускаю общую рассылку…")
-        sent, blocked = await broadcast_general_all(session, raw_text, photo_file_id=photo_fid)
+        sent, blocked = await broadcast_general_all(
+            session,
+            raw_text,
+            photo_file_id=photo_fid,
+            entities=bc_ents,
+        )
         await edit_message(
             session,
             chat_id,
