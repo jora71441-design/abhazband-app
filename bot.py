@@ -87,7 +87,7 @@ PROFILE_TAG_MAP = {
 }
 MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 PENDING_DIGEST: Dict[int, str] = {}
-PENDING_BROADCAST: Dict[int, str] = {}
+PENDING_BROADCAST: Dict[int, Dict[str, Any]] = {}
 
 MONTH_NAMES = [
     "",
@@ -898,6 +898,28 @@ async def send_message(
     return await tg_request(session, "sendMessage", payload)
 
 
+async def send_photo(
+    session: ClientSession,
+    chat_id: int,
+    photo_file_id: str,
+    caption: str = "",
+    reply_markup: dict | None = None,
+    message_thread_id: int | None = None,
+) -> dict:
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "photo": photo_file_id,
+        "parse_mode": "HTML",
+    }
+    if caption:
+        payload["caption"] = caption
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    if message_thread_id:
+        payload["message_thread_id"] = message_thread_id
+    return await tg_request(session, "sendPhoto", payload)
+
+
 async def edit_message(session: ClientSession, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> dict:
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     if reply_markup:
@@ -1186,7 +1208,8 @@ async def send_digest_to_user(
         res = await send_message_to_user_topic(session, chat_id, "digest", chunk, reply_markup=markup)
         if not res.get("ok"):
             err_code = res.get("error_code")
-            if err_code == 403:
+            desc_low = str(res.get("description") or "").lower()
+            if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
                 return False, True
             logging.warning(f"Ошибка отправки дайджеста {chat_id}: {res}")
             return False, False
@@ -1266,29 +1289,57 @@ async def send_general_broadcast_to_user(
     session: ClientSession,
     chat_id: int,
     raw_text: str,
+    photo_file_id: Optional[str] = None,
 ) -> Tuple[bool, bool]:
-    """Отправляет общее сообщение пользователю с разбивкой на части. Возвращает (ok, is_blocked)."""
+    """Отправляет общее сообщение (с фото 16:9 или текстом) с разбивкой на части. Возвращает (ok, is_blocked)."""
     safe_text = html.escape(raw_text.strip())
-    chunks = _split_text_chunks(safe_text)
     kb = general_broadcast_keyboard()
+    if photo_file_id:
+        if len(safe_text) <= 1000:
+            res = await send_photo(session, chat_id, photo_file_id, caption=safe_text, reply_markup=kb)
+            if not res.get("ok"):
+                err_code = res.get("error_code")
+                desc_low = str(res.get("description") or "").lower()
+                if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
+                    return False, True
+                logging.warning(f"Ошибка фото-рассылки {chat_id}: {res}")
+                return False, False
+            return True, False
+        # Если текст длиннее 1000 символов — отправляем фото первым сообщением, а весь текст с кнопками следом
+        res_p = await send_photo(session, chat_id, photo_file_id)
+        if not res_p.get("ok"):
+            err_code = res_p.get("error_code")
+            desc_low = str(res_p.get("description") or "").lower()
+            if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
+                return False, True
+            logging.warning(f"Ошибка фото в рассылке {chat_id}: {res_p}")
+            return False, False
+
+    chunks = _split_text_chunks(safe_text)
     for idx, chunk in enumerate(chunks):
         markup = kb if idx == len(chunks) - 1 else None
         res = await send_message(session, chat_id, chunk, reply_markup=markup)
         if not res.get("ok"):
-            if res.get("error_code") == 403:
+            err_code = res.get("error_code")
+            desc_low = str(res.get("description") or "").lower()
+            if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
                 return False, True
             logging.warning(f"Ошибка общей рассылки {chat_id}: {res}")
             return False, False
     return True, False
 
 
-async def broadcast_general_all(session: ClientSession, raw_text: str) -> Tuple[int, int]:
+async def broadcast_general_all(
+    session: ClientSession,
+    raw_text: str,
+    photo_file_id: Optional[str] = None,
+) -> Tuple[int, int]:
     users = await sb_get_all_active_subscribers(session)
     sent = 0
     blocked = 0
     for u in users:
         uid = int(u["user_id"])
-        ok, is_blk = await send_general_broadcast_to_user(session, uid, raw_text)
+        ok, is_blk = await send_general_broadcast_to_user(session, uid, raw_text, photo_file_id=photo_file_id)
         if ok:
             sent += 1
         elif is_blk:
@@ -1966,6 +2017,76 @@ async def handle_document(session: ClientSession, message: dict):
     await send_message(session, chat_id, report_text, message_thread_id=thread_id)
 
 
+async def handle_photo(session: ClientSession, message: dict):
+    chat_id = message["chat"]["id"]
+    thread_id = message.get("message_thread_id")
+    user_id = message.get("from", {}).get("id")
+    if user_id != ADMIN_ID or message.get("chat", {}).get("type") != "private":
+        return
+
+    photos = message.get("photo") or []
+    if not photos:
+        return
+    best_photo = max(photos, key=lambda p: int(p.get("file_size") or 0) or (int(p.get("width", 0)) * int(p.get("height", 0))))
+    photo_file_id = best_photo.get("file_id")
+    caption = (message.get("caption") or "").strip()
+
+    pending = PENDING_INPUT.get(user_id)
+    if pending and pending.get("mode") == "broadcast_general":
+        if caption:
+            PENDING_INPUT.pop(user_id, None)
+            PENDING_BROADCAST[user_id] = {"text": caption, "photo_file_id": photo_file_id}
+            users = await sb_get_all_active_subscribers(session)
+            preview_snip = html.escape(caption[:600]) + ("…" if len(caption) > 600 else "")
+            len_note = "" if len(caption) <= 1000 else "\n<i>ℹ️ Текст >1000 симв.: фото уйдёт первым сообщением, текст с кнопками — следом.</i>"
+            kb = {
+                "inline_keyboard": [
+                    [{"text": "🧪 Тест себе (Админу)", "callback_data": "bc_test"}],
+                    [{"text": f"🚀 Отправить всем ({len(users)} чел.)", "callback_data": "bc_send_ask"}],
+                    [{"text": "❌ Отмена", "callback_data": "bc_cancel"}],
+                ]
+            }
+            await send_message(
+                session,
+                chat_id,
+                f"📣 <b>Предпросмотр общей рассылки с фото</b> ({len(caption)} симв.)\n\n{preview_snip}{len_note}\n\n<i>Выбери действие:</i>",
+                reply_markup=kb,
+                message_thread_id=thread_id,
+            )
+            return
+        pending["photo_file_id"] = photo_file_id
+        await send_message(
+            session,
+            chat_id,
+            "🖼 <b>Картинка прикреплена!</b>\nТеперь отправь текст рассылки следующим сообщением:",
+            message_thread_id=thread_id,
+        )
+        return
+
+    bc_draft = PENDING_BROADCAST.get(user_id)
+    if bc_draft and isinstance(bc_draft, dict):
+        bc_draft["photo_file_id"] = photo_file_id
+        if caption:
+            bc_draft["text"] = caption
+        users = await sb_get_all_active_subscribers(session)
+        cur_txt = bc_draft.get("text", "")
+        preview_snip = html.escape(cur_txt[:600]) + ("…" if len(cur_txt) > 600 else "")
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🧪 Тест себе (Админу)", "callback_data": "bc_test"}],
+                [{"text": f"🚀 Отправить всем ({len(users)} чел.)", "callback_data": "bc_send_ask"}],
+                [{"text": "❌ Отмена", "callback_data": "bc_cancel"}],
+            ]
+        }
+        await send_message(
+            session,
+            chat_id,
+            f"🖼 <b>Фото добавлено к рассылке!</b> ({len(cur_txt)} симв.)\n\n{preview_snip}\n\n<i>Выбери действие:</i>",
+            reply_markup=kb,
+            message_thread_id=thread_id,
+        )
+
+
 def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
     kb_rows: List[List[Dict[str, Any]]] = []
     for s in srcs:
@@ -2104,9 +2225,16 @@ async def handle_text(session: ClientSession, message: dict):
                 )
                 return
             if mode == "broadcast_general":
-                PENDING_BROADCAST[user_id] = text
+                photo_fid = pending.get("photo_file_id")
+                PENDING_BROADCAST[user_id] = {"text": text, "photo_file_id": photo_fid}
                 users = await sb_get_all_active_subscribers(session)
                 preview_snip = html.escape(text[:600]) + ("…" if len(text) > 600 else "")
+                pic_badge = " + 🖼 фото" if photo_fid else ""
+                len_note = (
+                    "\n<i>ℹ️ Текст >1000 симв.: фото уйдёт первым сообщением, текст с кнопками — следом.</i>"
+                    if (photo_fid and len(text) > 1000)
+                    else ""
+                )
                 kb = {
                     "inline_keyboard": [
                         [{"text": "🧪 Тест себе (Админу)", "callback_data": "bc_test"}],
@@ -2117,7 +2245,7 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(
                     session,
                     chat_id,
-                    f"📣 <b>Предпросмотр общей рассылки</b> ({len(text)} симв.)\n\n{preview_snip}\n\n<i>Выбери действие:</i>",
+                    f"📣 <b>Предпросмотр общей рассылки{pic_badge}</b> ({len(text)} симв.)\n\n{preview_snip}{len_note}\n\n<i>Выбери действие:</i>",
                     reply_markup=kb,
                     message_thread_id=thread_id,
                 )
@@ -3567,7 +3695,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
             return
-        PENDING_BROADCAST[user_id] = raw_text
+        PENDING_BROADCAST[user_id] = {"text": raw_text, "photo_file_id": None}
         users = await sb_get_all_active_subscribers(session)
         preview_snip = html.escape(raw_text[:600]) + ("…" if len(raw_text) > 600 else "")
         kb = {
@@ -3588,11 +3716,13 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif user_id == ADMIN_ID and data == "bc_start":
         PENDING_INPUT[user_id] = {"mode": "broadcast_general"}
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду текст рассылки"})
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду текст или фото"})
         await send_message(
             session,
             chat_id,
-            "📣 <b>Общая рассылка пользователям бота</b>\n\nОтправь текст сообщения следующим сообщением:",
+            "📣 <b>Общая рассылка пользователям бота</b>\n\n"
+            "Отправь <b>текст</b> или <b>картинку 16:9 с подписью</b> следующим сообщением "
+            "(можно также сначала отправить картинку без подписи, а затем текст):",
             message_thread_id=thread_id,
         )
         return
@@ -3602,15 +3732,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "bc_test":
-        raw_text = PENDING_BROADCAST.get(user_id)
+        bc_item = PENDING_BROADCAST.get(user_id)
+        raw_text = bc_item.get("text") if isinstance(bc_item, dict) else bc_item
+        photo_fid = bc_item.get("photo_file_id") if isinstance(bc_item, dict) else None
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден.", "show_alert": True})
             return
-        ok, _ = await send_general_broadcast_to_user(session, ADMIN_ID, raw_text)
+        ok, _ = await send_general_broadcast_to_user(session, ADMIN_ID, raw_text, photo_file_id=photo_fid)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Тест отправлен!" if ok else "Ошибка отправки"})
         return
     elif user_id == ADMIN_ID and data == "bc_send_ask":
-        raw_text = PENDING_BROADCAST.get(user_id)
+        bc_item = PENDING_BROADCAST.get(user_id)
+        raw_text = bc_item.get("text") if isinstance(bc_item, dict) else bc_item
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден.", "show_alert": True})
             return
@@ -3633,12 +3766,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "bc_send_go":
-        raw_text = PENDING_BROADCAST.pop(user_id, None)
+        bc_item = PENDING_BROADCAST.pop(user_id, None)
+        raw_text = bc_item.get("text") if isinstance(bc_item, dict) else bc_item
+        photo_fid = bc_item.get("photo_file_id") if isinstance(bc_item, dict) else None
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден.", "show_alert": True})
             return
         await edit_message(session, chat_id, msg_id, "⏳ Запускаю общую рассылку…")
-        sent, blocked = await broadcast_general_all(session, raw_text)
+        sent, blocked = await broadcast_general_all(session, raw_text, photo_file_id=photo_fid)
         await edit_message(
             session,
             chat_id,
@@ -3758,6 +3893,8 @@ async def polling_loop(app: web.Application):
                                 asyncio.create_task(handle_write_access(session, msg))
                             elif "document" in msg:
                                 asyncio.create_task(handle_document(session, msg))
+                            elif "photo" in msg:
+                                asyncio.create_task(handle_photo(session, msg))
                             elif "text" in msg:
                                 asyncio.create_task(handle_text(session, msg))
                         elif "inline_query" in update:
