@@ -379,6 +379,14 @@ def filter_relevant_products(
     return enriched, fallback
 
 
+def _short_product_name(title: str) -> str:
+    s = (title or "").replace("«", "").replace("»", "")
+    s = s.replace("Классический", "Классика")
+    s = s.replace("63 мл", "").replace("58 мл", "").replace("116 мл", "")
+    s = s.replace("(500 мл)", "500мл")
+    return " ".join(s.split()).strip()
+
+
 def calculate_plan(
     fmt_key: str,
     extra_g_h: int,
@@ -397,29 +405,40 @@ def calculate_plan(
     servings_per_unit = float(product.get("servings_per_unit") or 1.0)
     pack_qty = max(1, int(product.get("pack_qty") or 1))
     price_rub = int(product.get("price_rub") or 0)
+    unit_price = int(round(price_rub / pack_qty))
+    pack_carbs_total = int(round(carbs_per_unit * pack_qty))
     texture = product.get("texture") or "liquid"
 
     total_carbs_needed = int(round(need_g_h * hours))
-    total_carbs_with_reserve = total_carbs_needed + int(round(serving_carbs_g * reserve_servings))
 
     if texture == "flask" or servings_per_unit > 1.5:
-        # Для мягкой фляги (500 мл / 300 г угл.) не накручиваем лишнюю флягу из-за перевеса в 5–15 г
         effective_carbs = int(round(total_carbs_needed * 1.1))
+        units_for_ride = max(1, math.ceil(total_carbs_needed / carbs_per_unit))
         units_needed = max(1, math.ceil(effective_carbs / carbs_per_unit))
         packs_needed = max(1, math.ceil(units_needed / pack_qty))
+        leftover_units = max(0, packs_needed * pack_qty - units_needed)
         ml_per_hour = int(round((need_g_h / carbs_per_unit) * 500))
         per_hour_line = f"~{ml_per_hour} мл/ч (~{need_g_h} г угл./ч)"
-        qty_line = f"{units_needed} шт. ({packs_needed} упак. × {product.get('format_label', '')})"
+        need_line = f"{units_needed} шт. ({int(round(units_needed * carbs_per_unit))} г угл.)"
+        qty_line = f"<b>{packs_needed} шт.</b> ({product.get('format_label', '')})"
         actual_g_h = need_g_h
         surplus_g_h = 0
     else:
-        gels_per_hour = max(1, math.ceil(need_g_h / serving_carbs_g))
-        actual_g_h = int(round(gels_per_hour * serving_carbs_g))
-        surplus_g_h = max(0, actual_g_h - need_g_h)
-        units_needed = int(math.ceil(gels_per_hour * hours)) + reserve_servings
+        units_for_ride = max(1, math.ceil(total_carbs_needed / serving_carbs_g))
+        units_needed = units_for_ride + reserve_servings
         packs_needed = max(1, math.ceil(units_needed / pack_qty))
-        per_hour_line = f"{gels_per_hour} гел./ч ({actual_g_h} г угл./ч)"
-        qty_line = f"{units_needed} гелей (с запасом +{reserve_servings}) → <b>{packs_needed} пач.</b> ({product.get('format_label', '')})"
+        total_in_packs = packs_needed * pack_qty
+        leftover_units = max(0, total_in_packs - units_needed)
+        gels_per_hour = need_g_h / serving_carbs_g
+        interval_min = max(15, int(round(60.0 / gels_per_hour)))
+        per_hour_line = f"1 гель каждые ~{interval_min} мин (~{gels_per_hour:.1f} шт./ч)"
+        need_line = f"{units_for_ride} шт. + {reserve_servings} в запас = <b>{units_needed} шт.</b>"
+        leftover_note = f", {leftover_units} шт. останется про запас" if leftover_units > 0 else ""
+        qty_line = (
+            f"<b>{packs_needed} пач.</b> ({total_in_packs} шт. = {total_in_packs * int(serving_carbs_g)} г угл.{leftover_note})"
+        )
+        actual_g_h = need_g_h
+        surplus_g_h = 0
 
     est_sum = packs_needed * price_rub
     caff_sum = 0
@@ -437,9 +456,15 @@ def calculate_plan(
         "actual_g_h": actual_g_h,
         "surplus_g_h": surplus_g_h,
         "total_carbs_needed": total_carbs_needed,
+        "units_for_ride": units_for_ride,
         "units_needed": units_needed,
         "packs_needed": packs_needed,
+        "pack_qty": pack_qty,
+        "unit_price": unit_price,
+        "pack_carbs_total": pack_carbs_total,
+        "leftover_units": leftover_units,
         "per_hour_line": per_hour_line,
+        "need_line": need_line,
         "qty_line": qty_line,
         "est_sum": est_sum,
         "caff_sum": caff_sum,
@@ -540,29 +565,50 @@ def get_step4_products_ui(
 ) -> Tuple[str, Dict[str, Any]]:
     fmt = RIDE_FORMATS.get(fmt_key, RIDE_FORMATS["med"])
     need_g_h = max(15, int(fmt["target_g_h"]) - int(extra_g_h))
+    total_carbs = int(round(need_g_h * float(fmt["hours"])))
     mode_lbl = "📍 На месте" if (delivery_mode == "local" and not fallback_to_delivery) else "📦 Доставка"
     fb_note = (
         "\n<i>ℹ️ В твоём регионе пока нет локальной точки выдачи — показываю варианты с быстрой доставкой.</i>\n"
         if fallback_to_delivery
         else ""
     )
-    text = (
-        f"⚡ <b>Калькулятор питания</b>\n"
-        f"• Цель на гели: <b>~{need_g_h} г угл./ч</b> • Способ: <b>{mode_lbl}</b> ({html.escape(region_label)})\n"
-        f"{fb_note}\n"
-        "<b>Шаг 4 из 4 — Выбери базовый гель для расчёта набора:</b>"
-    )
+
+    desc_lines: List[str] = []
     rows: List[List[Dict[str, Any]]] = []
     for p in products:
         em = "🖤" if p.get("is_club_brand") else ("💧" if p.get("texture") == "liquid" else "🔥")
         el_mark = " +соли" if p.get("has_electrolytes") else ""
-        c_lbl = f"{int(p['carbs_g'])} г" if p.get("texture") == "flask" else f"{int(p['serving_carbs_g'])} г/шт"
-        rows.append([
-            {
-                "text": f"{em} {p['title']} ({c_lbl}{el_mark}) — {p['price_rub']} ₽",
-                "callback_data": f"nt_prod:{p['code']}",
-            }
-        ])
+        pack_qty = max(1, int(p.get("pack_qty") or 1))
+        price_rub = int(p.get("price_rub") or 0)
+        unit_price = int(round(price_rub / pack_qty))
+        short_name = _short_product_name(p["title"])
+
+        if p.get("texture") == "flask" or pack_qty == 1:
+            carbs_tot = int(p["carbs_g"])
+            desc_lines.append(
+                f"• {em} <b>{html.escape(p['title'])}</b> — {carbs_tot} г угл.{el_mark} • <b>{price_rub} ₽</b>"
+            )
+            btn_text = f"{em} {short_name} ({carbs_tot}г) — {price_rub}₽"
+        else:
+            carbs_unit = int(p["serving_carbs_g"])
+            carbs_pack = carbs_unit * pack_qty
+            desc_lines.append(
+                f"• {em} <b>{html.escape(p['title'])}</b> — {carbs_unit} г/шт{el_mark} • "
+                f"<b>~{unit_price} ₽/шт</b> (пачка {pack_qty} шт. = {carbs_pack} г — {price_rub} ₽)"
+            )
+            btn_text = f"{em} {short_name} ({carbs_unit}г) — ~{unit_price}₽/шт"
+
+        rows.append([{"text": btn_text, "callback_data": f"nt_prod:{p['code']}"}])
+
+    catalog_block = "\n".join(desc_lines)
+    text = (
+        f"⚡ <b>Калькулятор питания</b>\n"
+        f"• Нужно гелями: <b>~{need_g_h} г/ч</b> (всего <b>~{total_carbs} г</b> на заезд)\n"
+        f"• Способ: <b>{mode_lbl}</b> ({html.escape(region_label)})\n"
+        f"{fb_note}\n"
+        f"{catalog_block}\n\n"
+        "<b>Шаг 4 из 4 — Выбери базовый гель для расчёта набора:</b>"
+    )
     rows.append([{"text": "⬅️ Назад", "callback_data": f"nt_extra:{extra_g_h}"}])
     return text, {"inline_keyboard": rows}
 
@@ -585,11 +631,7 @@ def get_result_ui(
     )
 
     extra_line = f"+ {plan['extra_g_h']} г/ч из напитка/еды" if plan["extra_g_h"] > 0 else "только вода"
-    surplus_note = (
-        f"\n<i>• Округление до целого геля даёт +{plan['surplus_g_h']} г/ч сверх цели.</i>"
-        if plan["surplus_g_h"] > 0
-        else ""
-    )
+    hours_str = f"{plan['hours']:g}".replace(".", ",")
 
     caff_block = ""
     if caffeine_product:
@@ -605,6 +647,10 @@ def get_result_ui(
             f"\n<i>⚡ Кофеин{caff_warn}</i>"
         )
 
+    local_single_note = ""
+    if delivery_mode == "local" and region == "sochi_abhazia" and plan["pack_qty"] > 1:
+        local_single_note = f"\n<i>ℹ️ На старте/в Гагре можно уточнить поштучную выдачу (~{plan['unit_price']} ₽/шт).</i>"
+
     water_tip = (
         "Запивай 2–3 глотками воды (концентрированный гель)."
         if product.get("texture") in ("dense", "flask")
@@ -614,12 +660,14 @@ def get_result_ui(
     text = (
         f"⚡ <b>Твой план питания • {html.escape(fmt['label'])}</b>\n\n"
         f"• Цель: <b>{plan['target_g_h']} г угл./ч</b> ({extra_line})\n"
-        f"• Схема приёма: <b>{plan['per_hour_line']}</b>{surplus_note}\n\n"
-        f"<b>Рекомендуемый набор ({html.escape(partner.get('title', ''))}):</b>\n"
-        f"• База: <b>{html.escape(product['title'])}</b> — {plan['qty_line']} "
-        f"(<b>{plan['packs_needed'] * int(product['price_rub'])} ₽</b>)"
-        f"{caff_block}\n\n"
-        f"💰 <b>Ориентировочно: {plan['est_sum']} ₽</b>\n"
+        f"• Всего гелями за {hours_str} ч: <b>~{plan['total_carbs_needed']} г угл.</b>\n"
+        f"• Схема приёма: <b>{plan['per_hour_line']}</b>\n"
+        f"• Потребность: {plan['need_line']}\n\n"
+        f"<b>К заказу ({html.escape(partner.get('title', ''))}):</b>\n"
+        f"• База: <b>{html.escape(product['title'])}</b> — {plan['qty_line']} • "
+        f"<b>{plan['packs_needed'] * int(product['price_rub'])} ₽</b>"
+        f"{caff_block}{local_single_note}\n\n"
+        f"💰 <b>Итого за набор: {plan['est_sum']} ₽</b>\n"
         f"🚚 <b>Получение ({html.escape(region_label)}):</b> {mode_text}\n\n"
         f"<i>💡 Первое питание на 30–40-й минуте. {water_tip} "
         f"Новый формат обязательно проверь на тренировке до старта.</i>"
