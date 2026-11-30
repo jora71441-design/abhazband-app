@@ -246,6 +246,32 @@ async def sb_update_draft_content(session: ClientSession, draft_id: int, content
         return False
 
 
+async def sb_list_pending_drafts(session: ClientSession, limit: int = 15) -> List[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts?status=eq.pending&order=id.desc&limit={int(limit)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_pending_drafts error: {exc}")
+    return []
+
+
+async def sb_reject_all_pending_drafts(session: ClientSession) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts?status=eq.pending"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": "rejected"}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_reject_all_pending_drafts error: {exc}")
+        return False
+
+
 # ==================== ПАРТНЁРСКИЕ ЧАТЫ (ТИХИЙ БУФЕР) ====================
 async def sb_list_partner_chats(session: ClientSession) -> Tuple[set, set]:
     """Возвращает (множество username в нижнем регистре, множество chat_id) для всех источников с source_type='chat'."""
