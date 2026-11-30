@@ -108,6 +108,8 @@ MONTH_NAMES = [
 # Глобальные переменные (обновляются парсером)
 RIDES_DATA = {}
 CAMPS_DATA = []
+PARTNER_CHAT_USERNAMES: set = {"craftgel"}
+PARTNER_CHAT_IDS: set = set()
 
 # Состояние ожидающих действий владельца
 PENDING_INPUT: Dict[Any, Dict[str, Any]] = {}
@@ -240,8 +242,62 @@ async def load_remote_data():
                     if r:
                         RIDES_DATA = r
                     logging.info("✅ Синхронизация: Данные календаря обновлены из GitHub")
+            await refresh_partner_chats(session)
     except Exception as e:
         logging.error(f"Ошибка загрузки data.js: {e}")
+
+
+async def refresh_partner_chats(session: ClientSession):
+    global PARTNER_CHAT_USERNAMES, PARTNER_CHAT_IDS
+    try:
+        u_set, id_set = await aggregator.sb_list_partner_chats(session)
+        u_set.add("craftgel")
+        PARTNER_CHAT_USERNAMES = u_set
+        PARTNER_CHAT_IDS = id_set
+    except Exception as exc:
+        logging.warning(f"refresh_partner_chats error: {exc}")
+
+
+def is_partner_chat(chat: dict) -> bool:
+    if not isinstance(chat, dict):
+        return False
+    cid = chat.get("id")
+    if cid and cid in PARTNER_CHAT_IDS:
+        return True
+    uname = (chat.get("username") or "").strip().lower().lstrip("@")
+    return bool(uname and uname in PARTNER_CHAT_USERNAMES)
+
+
+async def handle_partner_chat_message(session: ClientSession, message: dict):
+    """Тихо сохраняет информативные сообщения из партнёрских чатов в буфер chat_posts (без капчи и ответов)."""
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    chat_username = (chat.get("username") or "").strip().lower().lstrip("@")
+    if not chat_username:
+        return
+    raw_text = (message.get("text") or message.get("caption") or "").strip()
+    if not raw_text or raw_text.startswith("/"):
+        return
+    has_photo = bool(message.get("photo"))
+    is_channel_post = bool(message.get("sender_chat"))
+    # Отсекаем короткую болтовню ("привет", "спасибо"), берём посты от 60+ символов или от имени канала/чата
+    if len(raw_text) < 60 and not is_channel_post:
+        return
+    sender = message.get("from") or {}
+    author = (
+        f"@{sender['username']}"
+        if sender.get("username")
+        else (sender.get("first_name") or (message.get("sender_chat") or {}).get("title") or "admin")
+    )
+    await aggregator.sb_save_chat_post(
+        session=session,
+        chat_username=chat_username,
+        chat_id=int(chat_id),
+        message_id=int(message.get("message_id") or 0),
+        author_name=author,
+        text=raw_text,
+        has_photo=has_photo,
+    )
 
 
 async def data_sync_loop():
@@ -494,6 +550,7 @@ def build_admin_commands_text() -> str:
         "• <code>/revoke ID slot_id</code> — отозвать доступ к слоту\n\n"
         "<b>Агрегатор и дайджест:</b>\n"
         "• <code>/add_source @канал рубрика [регион]</code> — добавить канал\n"
+        "• <code>/add_chat @чат рубрика [регион]</code> — добавить партнёрский чат (тихий сбор)\n"
         "• <code>/del_source @канал</code> — удалить канал\n"
         "• <code>/sources</code> — список каналов-источников\n"
         "• <code>/collect</code> — собрать черновики через Gemini прямо сейчас\n"
@@ -1945,6 +2002,8 @@ async def handle_text(session: ClientSession, message: dict):
         return
 
     if chat_type in ("group", "supergroup"):
+        if is_partner_chat(message.get("chat") or {}):
+            return
         await chat_assistant.handle_group_message(
             tg_request,
             session,
@@ -2255,6 +2314,56 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
             return
 
+        if text.startswith("/add_chat"):
+            parts = text.split()
+            if len(parts) < 3:
+                topics_help = ", ".join(f"<code>{k}</code>" for k, _, _ in DIGEST_TOPICS)
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/add_chat @чат рубрика [регион]</code>\n\n"
+                    f"<b>Рубрики:</b> <code>auto</code>, {topics_help}\n"
+                    "Пример: <code>/add_chat @craftgel auto all</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            ch_raw = parts[1]
+            topic_arg = parts[2].strip().lower()
+            region_arg = parts[3].strip().lower() if len(parts) >= 4 else "all"
+            if topic_arg != "auto" and topic_arg not in VALID_TOPIC_KEYS:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.",
+                    message_thread_id=thread_id,
+                )
+                return
+            if region_arg != "all" and region_arg not in REGION_LABELS:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Неизвестный регион <code>{html.escape(region_arg)}</code>.",
+                    message_thread_id=thread_id,
+                )
+                return
+            ok, res_msg = await aggregator.sb_add_source(session, ch_raw, topic_arg, region_arg, source_type="chat")
+            if ok:
+                await refresh_partner_chats(session)
+                t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+                r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ Партнёрский чат <code>@{html.escape(res_msg)}</code> добавлен в тихий режим!\n"
+                    f"• Рубрика: <b>{html.escape(t_name)}</b>\n"
+                    f"• Регион: <b>{html.escape(r_name)}</b>\n"
+                    "<i>Капча и автоответчик в этом чате отключены.</i>",
+                    message_thread_id=thread_id,
+                )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
+            return
+
         if text.startswith("/del_source"):
             parts = text.split(maxsplit=1)
             if len(parts) < 2 or not parts[1].strip():
@@ -2299,8 +2408,9 @@ async def handle_text(session: ClientSession, message: dict):
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
+                kind_tag = " [чат]" if s.get("source_type") == "chat" else ""
                 lines.append(
-                    f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} "
+                    f"• <code>@{html.escape(s['channel_username'])}</code>{kind_tag} — {em} {html.escape(t_title)} "
                     f"({html.escape(reg_lbl)}, пост #{s.get('last_post_id', 0)})"
                 )
             lines.append("\n<i>Добавить: /add_source @канал рубрика [регион]\nУдалить: /del_source @канал</i>")
@@ -2400,6 +2510,11 @@ async def handle_text(session: ClientSession, message: dict):
                 f"После подтверждения оплаты у @Piti4 откроется доступ во вкладку <b>«Мой кэмп»</b> с треками, таймингом и чек-листом.",
                 reply_markup=user_kb,
             )
+            return
+        if text.startswith("/start") and payload in ("calc", "nutrition"):
+            nutrition.CALC_STATE[user_id] = {}
+            t_calc, m_calc = nutrition.get_step1_format_ui()
+            await send_message(session, chat_id, t_calc, reply_markup=m_calc, message_thread_id=thread_id)
             return
         if text.startswith("/start") and payload in ("digest_road", "digest_gravel"):
             dg_topic = "road" if payload == "digest_road" else "gravel"
@@ -3105,7 +3220,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
-                lines.append(f"• <code>@{html.escape(s['channel_username'])}</code> — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
+                kind_tag = " [чат]" if s.get("source_type") == "chat" else ""
+                lines.append(f"• <code>@{html.escape(s['channel_username'])}</code>{kind_tag} — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
             lines.append("\n<i>Удалить: /del_source @канал</i>")
             txt_s = "\n".join(lines) + cheatsheet
         src_kb_rows: List[List[Dict[str, Any]]] = [
@@ -3626,7 +3742,11 @@ async def polling_loop(app: web.Application):
                         offset = update["update_id"] + 1
                         if "message" in update:
                             msg = update["message"]
-                            if "new_chat_members" in msg:
+                            msg_chat = msg.get("chat") or {}
+                            if msg_chat.get("type") in ("group", "supergroup") and is_partner_chat(msg_chat):
+                                if "text" in msg or "caption" in msg:
+                                    asyncio.create_task(handle_partner_chat_message(session, msg))
+                            elif "new_chat_members" in msg:
                                 asyncio.create_task(
                                     moderation.handle_new_chat_members(tg_request, send_message, session, msg)
                                 )
