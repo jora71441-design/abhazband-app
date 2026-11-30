@@ -14,6 +14,11 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals"}
+MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
+
+
+def _today_msk_str() -> str:
+    return datetime.datetime.now(MSK_TZ).strftime("%d.%m.%Y")
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -229,6 +234,18 @@ async def sb_update_draft_status(session: ClientSession, draft_id: int, status: 
         return False
 
 
+async def sb_update_draft_content(session: ClientSession, draft_id: int, content: str) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/digest_drafts?id=eq.{int(draft_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"content": content}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_draft_content error: {exc}")
+        return False
+
+
 # ==================== ПАРТНЁРСКИЕ ЧАТЫ (ТИХИЙ БУФЕР) ====================
 async def sb_list_partner_chats(session: ClientSession) -> Tuple[set, set]:
     """Возвращает (множество username в нижнем регистре, множество chat_id) для всех источников с source_type='chat'."""
@@ -431,9 +448,14 @@ async def generate_digest_with_gemini(
         posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
     posts_blob = "\n\n---\n\n".join(posts_blob_parts)
 
+    today_str = _today_msk_str()
     prompt = (
         "Ты главный редактор велоклуба Abhaz Band. Твоя задача — собрать из сырых постов Telegram-каналов "
         "лаконичный, полезный и живой дайджест на русском языке.\n\n"
+        f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n"
+        "ЖЁСТКИЙ ФИЛЬТР АКТУАЛЬНОСТИ ПО ДАТАМ: полностью отбрасывай любые акции, скидки, распродажи, "
+        "выезды, гонки и анонсы, даты проведения которых УЖЕ ПРОШЛИ до сегодняшней даты (например, акции, "
+        "закончившиеся вчера или ранее). Оставляй только действующие сегодня/в будущем предложения и актуальные новости.\n\n"
         f"{topic_guide}\n"
         f"{region_note}\n\n"
         "СТРОГИЕ ПРАВИЛА ФОРМАТА:\n"
@@ -496,10 +518,15 @@ async def generate_multi_topic_drafts_with_gemini(
         posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
     posts_blob = "\n\n---\n\n".join(posts_blob_parts)
 
+    today_str = _today_msk_str()
     prompt = (
         "Ты главный редактор велоклуба Abhaz Band. Тебе пришли свежие посты из Telegram-канала.\n"
         "Твоя задача — разложить полезные посты по подходящим рубрикам и для каждой найденной рубрики "
         "сформировать готовый текст дайджеста на русском языке.\n\n"
+        f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n"
+        "ЖЁСТКИЙ ФИЛЬТР АКТУАЛЬНОСТИ ПО ДАТАМ: полностью отбрасывай любые акции, скидки, распродажи, "
+        "выезды, гонки и анонсы, даты проведения которых УЖЕ ПРОШЛИ до сегодняшней даты (например, акции, "
+        "закончившиеся вчера или ранее). Оставляй только действующие сегодня/в будущем предложения и актуальные новости.\n\n"
         f"{region_note}\n\n"
         "ДОСТУПНЫЕ РУБРИКИ (ключи JSON):\n"
         f"{rubrics_desc}\n\n"
@@ -651,6 +678,9 @@ def draft_review_keyboard(draft_id: int) -> Dict[str, Any]:
         "inline_keyboard": [
             [{"text": "✅ В расписание (по часам юзеров)", "callback_data": f"ag_pub_sched:{draft_id}"}],
             [{"text": "🚀 Опубликовать и отправить сейчас", "callback_data": f"ag_pub_now:{draft_id}"}],
-            [{"text": "🗑 Пропустить", "callback_data": f"ag_skip:{draft_id}"}],
+            [
+                {"text": "✏️ Редактировать", "callback_data": f"ag_edit:{draft_id}"},
+                {"text": "🗑 Пропустить", "callback_data": f"ag_skip:{draft_id}"},
+            ],
         ]
     }
