@@ -103,6 +103,7 @@ async def sb_add_source(
     channel_username: str,
     topic: str,
     region: str = "all",
+    source_type: str = "channel",
 ) -> Tuple[bool, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
@@ -114,6 +115,7 @@ async def sb_add_source(
         "channel_username": ch,
         "topic": topic,
         "region": region or "all",
+        "source_type": source_type if source_type in ("channel", "chat") else "channel",
         "is_active": True,
     }
     try:
@@ -222,6 +224,97 @@ async def sb_update_draft_status(session: ClientSession, draft_id: int, status: 
     except Exception as exc:
         logging.warning(f"sb_update_draft_status error: {exc}")
         return False
+
+
+# ==================== ПАРТНЁРСКИЕ ЧАТЫ (ТИХИЙ БУФЕР) ====================
+async def sb_list_partner_chats(session: ClientSession) -> Tuple[set, set]:
+    """Возвращает (множество username в нижнем регистре, множество chat_id) для всех источников с source_type='chat'."""
+    sources = await sb_list_sources(session, active_only=True)
+    usernames = set()
+    chat_ids = set()
+    for s in sources:
+        if s.get("source_type") == "chat":
+            u = normalize_channel(s.get("channel_username") or "")
+            if u:
+                usernames.add(u)
+            cid = s.get("chat_id")
+            if cid:
+                try:
+                    chat_ids.add(int(cid))
+                except (TypeError, ValueError):
+                    pass
+    return usernames, chat_ids
+
+
+async def sb_save_chat_post(
+    session: ClientSession,
+    chat_username: str,
+    chat_id: int,
+    message_id: int,
+    author_name: str,
+    text: str,
+    has_photo: bool = False,
+) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    ch = normalize_channel(chat_username)
+    if not ch:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/chat_posts?on_conflict=chat_username,message_id"
+    payload = {
+        "chat_username": ch,
+        "chat_id": int(chat_id),
+        "message_id": int(message_id),
+        "author_name": (author_name or "")[:120],
+        "text": (text or "")[:1800],
+        "has_photo": bool(has_photo),
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            return resp.status in (200, 201)
+    except Exception as exc:
+        logging.warning(f"sb_save_chat_post error: {exc}")
+        return False
+
+
+async def sb_fetch_chat_posts(
+    session: ClientSession,
+    channel_username: str,
+    last_post_id: int,
+) -> Tuple[List[dict], int, Optional[str]]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return [], last_post_id, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    ch = normalize_channel(channel_username)
+    url = (
+        f"{SUPABASE_URL}/rest/v1/chat_posts"
+        f"?chat_username=eq.{urllib.parse.quote(ch)}"
+        f"&message_id=gt.{int(last_post_id)}"
+        f"&order=message_id.asc&limit=30"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status != 200:
+                txt = await resp.text()
+                return [], last_post_id, f"chat_posts HTTP {resp.status} для @{ch}: {txt[:120]}"
+            rows = await resp.json()
+            if not isinstance(rows, list) or not rows:
+                return [], last_post_id, None
+            posts: List[dict] = []
+            max_id = last_post_id
+            for r in rows:
+                mid = int(r.get("message_id") or 0)
+                if mid > max_id:
+                    max_id = mid
+                posts.append({
+                    "channel": ch,
+                    "post_id": mid,
+                    "url": f"https://t.me/{ch}/{mid}",
+                    "text": (r.get("text") or "")[:1200],
+                    "has_photo": bool(r.get("has_photo")),
+                })
+            return posts, max_id, None
+    except Exception as exc:
+        return [], last_post_id, f"Ошибка чтения chat_posts @{ch}: {exc}"
 
 
 # ==================== ПАРСЕР ПУБЛИЧНЫХ КАНАЛОВ (t.me/s/...) ====================
@@ -481,12 +574,19 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         updates_to_commit: List[Tuple[int, int]] = []
 
         for src in group_sources:
-            posts, max_id, err = await fetch_channel_posts(
-                session,
-                src["channel_username"],
-                int(src.get("last_post_id") or 0),
-                topic,
-            )
+            if src.get("source_type") == "chat":
+                posts, max_id, err = await sb_fetch_chat_posts(
+                    session,
+                    src["channel_username"],
+                    int(src.get("last_post_id") or 0),
+                )
+            else:
+                posts, max_id, err = await fetch_channel_posts(
+                    session,
+                    src["channel_username"],
+                    int(src.get("last_post_id") or 0),
+                    topic,
+                )
             if err:
                 stats["errors"].append(err)
                 continue
