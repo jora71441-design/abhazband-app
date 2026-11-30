@@ -48,6 +48,18 @@ THUMB_ICON_URL = f"{MINIAPP_URL}/Klubnie-compressed.jpeg"
 ENABLE_CHANNEL_POST = False  # Включить публикацию дайджеста в ветку/канал при необходимости
 DIGEST_HOURS = [8, 10, 12, 18, 21]
 DIGEST_RETENTION_DAYS = 4
+AGGREGATOR_HOURS = (10, 17)
+# Дни недели (0=Пн, 1=Вт, 2=Ср, 3=Чт, 4=Пт, 5=Сб, 6=Вс)
+DIGEST_WEEKDAYS: Dict[str, set] = {
+    "road": {0, 2, 4},         # Пн, Ср, Пт
+    "gravel": {1, 3, 5},       # Вт, Чт, Сб
+    "tech": {0},               # Пн
+    "nutrition": {1},          # Вт
+    "online": {2},             # Ср
+    "local_clubs": {2, 3},     # Ср–Чт (под выходные)
+    "deals": {4},              # Пт (для мгновенных — ежедневно 09:00–22:00 МСК)
+    "photo": {6},              # Вс
+}
 
 DIGEST_TOPICS: List[Tuple[str, str, str]] = [
     ("road", "🛣️", "Веломир: Шоссе"),
@@ -1470,14 +1482,19 @@ async def broadcast_digest_announce_all(session: ClientSession) -> Tuple[int, in
 
 
 async def digest_scheduler_loop():
-    """Фоновый цикл доставки дайджестов по выбранному часу МСК + автоочистка архива."""
+    """Фоновый цикл доставки дайджестов по сетке дней недели и выбранному часу МСК + автоочистка архива."""
     await asyncio.sleep(15)
     last_cleanup_day = None
     while True:
         try:
             now_msk = datetime.datetime.now(MSK_TZ)
+            today_wd = now_msk.weekday()
             async with ClientSession() as session:
                 for topic, _, _ in DIGEST_TOPICS:
+                    is_scheduled_day = today_wd in DIGEST_WEEKDAYS.get(topic, set())
+                    instant_fallback = (topic == "deals" and not is_scheduled_day and 9 <= now_msk.hour < 22)
+                    if not is_scheduled_day and not instant_fallback:
+                        continue
                     regions_to_check = ["all"] + ([r for r, _ in DIGEST_REGIONS] if topic in REGIONAL_TOPICS else [])
                     seen_ids = set()
                     for reg in regions_to_check:
@@ -1485,9 +1502,19 @@ async def digest_scheduler_loop():
                         if not latest or latest["id"] in seen_ids:
                             continue
                         seen_ids.add(latest["id"])
-                        sent, blocked = await deliver_digest_batch(session, topic, latest, max_hour=now_msk.hour)
+                        sent, blocked = await deliver_digest_batch(
+                            session,
+                            topic,
+                            latest,
+                            max_hour=None if instant_fallback else now_msk.hour,
+                            instant_only=instant_fallback,
+                        )
                         if sent or blocked:
-                            logging.info(f"📰 Дайджест ({topic}/{reg} #{latest['id']}): доставлено={sent}, заблокировали={blocked}")
+                            mode_tag = "instant" if instant_fallback else "sched"
+                            logging.info(
+                                f"📰 Дайджест ({topic}/{reg} #{latest['id']}, {mode_tag}): "
+                                f"доставлено={sent}, заблокировали={blocked}"
+                            )
                 if last_cleanup_day != now_msk.date():
                     await sb_cleanup_old_digests(session)
                     last_cleanup_day = now_msk.date()
@@ -1539,14 +1566,19 @@ async def run_aggregator_and_notify(
 
 
 async def aggregator_scheduler_loop():
-    """Автоматический ежедневный сбор черновиков в 08:00 МСК."""
+    """Автоматический сбор черновиков 2 раза в день: в 10:00 и 17:00 МСК."""
     await asyncio.sleep(45)
-    last_run_day = None
+    last_run_slot = None
     while True:
         try:
             now_msk = datetime.datetime.now(MSK_TZ)
-            if now_msk.hour == 8 and last_run_day != now_msk.date() and os.getenv("GEMINI_API_KEY", "").strip():
-                last_run_day = now_msk.date()
+            slot = (now_msk.date(), now_msk.hour)
+            if (
+                now_msk.hour in AGGREGATOR_HOURS
+                and last_run_slot != slot
+                and os.getenv("GEMINI_API_KEY", "").strip()
+            ):
+                last_run_slot = slot
                 async with ClientSession() as session:
                     await run_aggregator_and_notify(session, chat_id=ADMIN_ID, silent_if_empty=True)
         except Exception as exc:
