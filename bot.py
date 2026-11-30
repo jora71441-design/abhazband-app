@@ -75,7 +75,6 @@ RIDING_PROFILES: List[Tuple[str, str, str]] = [
     ("road", "🛣️", "Шоссе"),
     ("gravel", "🪨", "Гравел"),
     ("mtb", "🚵", "МТБ"),
-    ("online", "💻", "Онлайн (Zwift и др.)"),
 ]
 VALID_PROFILE_KEYS = {k for k, _, _ in RIDING_PROFILES}
 PROFILE_META = {k: (em, title) for k, em, title in RIDING_PROFILES}
@@ -84,8 +83,6 @@ PROFILE_TAG_MAP = {
     "гравел": "gravel",
     "мтб": "mtb",
     "mtb": "mtb",
-    "онлайн": "online",
-    "zwift": "online",
 }
 MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 PENDING_DIGEST: Dict[int, str] = {}
@@ -1450,15 +1447,16 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     status_str = "🔔 Включён" if enabled else "🔕 Отключён"
     topics_list = [TOPIC_META[t][1] for t in topics if t in TOPIC_META]
     topics_str = ", ".join(topics_list) if topics_list else "не выбраны"
+    clubs_prof_line = f"• Клубы региона (формат): <b>{html.escape(profiles_str)}</b>\n" if "local_clubs" in topics else ""
 
     text = (
         "📰 <b>Персональный дайджест Abhaz Band</b>\n\n"
         f"• Статус: <b>{status_str}</b>\n"
         f"• Регион: <b>{html.escape(region_label)}</b>\n"
-        f"• Профиль событий: <b>{html.escape(profiles_str)}</b>\n"
+        f"{clubs_prof_line}"
         f"• Рубрики: <b>{html.escape(topics_str)}</b>\n"
         f"• Время доставки: <b>{hour:02d}:00 МСК</b>\n\n"
-        "<i>Переключай рубрики, профиль, регион и время в один тап или запроси свежий выпуск прямо сейчас:</i>"
+        "<i>Переключай рубрики, регион и время в один тап (настройка формата выездов — внутри «📍 Клубы региона»):</i>"
     )
     kb_rows = _build_topics_rows(topics, "dg_toggle")
     kb_rows.extend([
@@ -1466,7 +1464,6 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
             {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
             {"text": f"⏰ {hour:02d}:00 МСК", "callback_data": "dg_hours"},
         ],
-        [{"text": "🚲 Профиль событий (Шоссе / Гравел / МТБ / Онлайн)", "callback_data": "dg_prof_menu"}],
         [{"text": "📰 Получить свежий выпуск", "callback_data": "dg_latest"}],
         [
             {
@@ -1479,22 +1476,34 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     return text, {"inline_keyboard": kb_rows}
 
 
-def get_digest_profiles_ui(selected_profiles: List[str]) -> Tuple[str, Dict[str, Any]]:
+def get_local_clubs_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
+    topics = _parse_topics(sub.get("digest_topics") if sub else None)
+    is_on = "local_clubs" in topics
+    selected_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    status_lbl = "🔔 Включена" if is_on else "🔕 Отключена"
     text = (
-        "🚲 <b>Профиль событий и выездов</b>\n\n"
-        "Выбери форматы, которые тебе интересны в региональном дайджесте и событиях "
-        "(события <b>Abhaz Band</b> и <b>Life Ride Life</b> всегда в приоритете):"
+        "📍 <b>Клубы региона — живые выезды и события</b>\n\n"
+        f"• Рубрика: <b>{status_lbl}</b>\n\n"
+        "Выбери интересные форматы живых выездов "
+        "(события <b>Abhaz Band</b> и <b>Life Ride Life</b> всегда в приоритете, "
+        "а виртуальные заезды на станке настраиваются в рубрике <b>«💻 Станок и Онлайн»</b>):"
     )
-    rows: List[List[Dict[str, Any]]] = []
-    buf: List[Dict[str, Any]] = []
-    for key, em, title in RIDING_PROFILES:
-        mark = "✅" if key in selected_profiles else "⬜"
-        buf.append({"text": f"{mark} {em} {title}", "callback_data": f"dg_prof_toggle:{key}"})
-        if len(buf) == 2:
-            rows.append(buf)
-            buf = []
-    if buf:
-        rows.append(buf)
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {
+                "text": "✅ Рубрика «Клубы региона» включена" if is_on else "⬜ Включить «Клубы региона»",
+                "callback_data": "dg_lc_toggle",
+            }
+        ]
+    ]
+    prof_row = [
+        {
+            "text": f"{'✅' if key in selected_profiles else '⬜'} {em} {title}",
+            "callback_data": f"dg_prof_toggle:{key}",
+        }
+        for key, em, title in RIDING_PROFILES
+    ]
+    rows.append(prof_row)
     rows.append([{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}])
     return text, {"inline_keyboard": rows}
 
@@ -2610,6 +2619,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         topic = data.split(":", 1)[1]
         await sb_ensure_subscriber(session, user)
         sub = await sb_get_subscriber(session, user_id)
+        if topic == "local_clubs":
+            t_ui, m_ui = get_local_clubs_settings_ui(sub)
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         if topic in topics:
             topics = [t for t in topics if t != topic]
@@ -2620,6 +2634,22 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_ui, m_ui = get_digest_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Темы обновлены"})
+        return
+    elif data == "dg_lc_toggle":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        if "local_clubs" in topics:
+            topics = [t for t in topics if t != "local_clubs"]
+            toast = "Клубы региона отключены"
+        else:
+            topics.append("local_clubs")
+            toast = "Клубы региона включены"
+        await sb_update_subscriber(session, user_id, {"digest_topics": topics})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_local_clubs_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast})
         return
     elif data == "dg_toggle_en":
         await sb_ensure_subscriber(session, user)
@@ -2650,8 +2680,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif data == "dg_prof_menu":
         sub = await sb_get_subscriber(session, user_id)
-        cur_profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
-        t_ui, m_ui = get_digest_profiles_ui(cur_profs)
+        t_ui, m_ui = get_local_clubs_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -2665,9 +2694,10 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         elif prof in VALID_PROFILE_KEYS and prof not in profs:
             profs.append(prof)
         await sb_update_subscriber(session, user_id, {"riding_profiles": profs})
-        t_ui, m_ui = get_digest_profiles_ui(profs)
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_local_clubs_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Профиль обновлён"})
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Формат обновлён"})
         return
     elif data == "dg_reg_menu":
         sub = await sb_get_subscriber(session, user_id)
