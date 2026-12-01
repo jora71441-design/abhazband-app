@@ -283,6 +283,31 @@ async def sb_save_draft(
     return None
 
 
+async def sb_find_pending_draft(
+    session: ClientSession,
+    topic: str,
+    region: str,
+) -> Optional[dict]:
+    """Ищет открытый (pending) черновик-копилку для пары (topic, region)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    eff_reg = region or "all"
+    url = (
+        f"{SUPABASE_URL}/rest/v1/digest_drafts"
+        f"?topic=eq.{urllib.parse.quote(topic)}"
+        f"&region=eq.{urllib.parse.quote(eff_reg)}"
+        f"&status=eq.pending&order=id.desc&limit=1"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_find_pending_draft error: {exc}")
+    return None
+
+
 async def sb_get_draft(session: ClientSession, draft_id: int) -> Optional[dict]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return None
@@ -808,6 +833,106 @@ async def generate_multi_topic_drafts_with_gemini(
         return {}, f"Ошибка разбора JSON от Gemini: {exc}"
 
 
+# ==================== РЕЖИМ КОПИЛКИ (ОБЪЕДИНЕНИЕ ЧЕРНОВИКОВ) ====================
+async def merge_drafts_with_gemini(
+    session: ClientSession,
+    topic: str,
+    region: str,
+    existing_text: str,
+    new_text: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Объединяет уже накопленный черновик с новыми пунктами, убирая дубли и устаревшие даты (до 5 пунктов)."""
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    if not api_key:
+        return None, "Не задан GEMINI_API_KEY."
+
+    today_str = _today_msk_str()
+    topic_guide = TOPIC_PROMPTS.get(topic, "Велодайджест Abhaz Band.")
+    prompt = (
+        "Ты главный редактор велоклуба Abhaz Band. Твоя задача — объединить уже накопленный черновик дайджеста "
+        "с новыми свежими пунктами в ОДИН цельный, чистый и актуальный выпуск на русском языке.\n\n"
+        f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n"
+        f"РУБРИКА: {topic} ({region}).\n"
+        f"ОРИЕНТИР РУБРИКИ: {topic_guide}\n\n"
+        "УЖЕ НАКОПЛЕННЫЙ ЧЕРНОВИК:\n"
+        f"{existing_text.strip()}\n\n"
+        "НОВЫЕ СВЕЖИЕ ПУНКТЫ:\n"
+        f"{new_text.strip()}\n\n"
+        "СТРОГИЕ ПРАВИЛА ОБЪЕДИНЕНИЯ:\n"
+        "1. Объедини оба блока в единый список из 3–5 самых сильных и свежих пунктов (максимум 5 пунктов, до ~2200 символов).\n"
+        "2. Убери дубли и повторы (если одна новость есть в обоих блоках — оставь более полную и свежую версию с цифрами).\n"
+        "3. Удали любые события, анонсы или акции, дата которых УЖЕ ПРОШЛА до сегодняшней даты.\n"
+        "4. Сохраняй безусловный приоритет событий Abhaz Band и лотов/подводок LifeRideLife.\n"
+        "5. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения.\n"
+        "6. НЕ используй Markdown (**, __, ##, * в начале строки) и HTML-теги — только чистый текст. Без вступлений и хэштегов."
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1400},
+    }
+    try:
+        async with session.post(url, json=payload, timeout=40) as resp:
+            if resp.status != 200:
+                err_txt = await resp.text()
+                return None, f"Gemini merge API {resp.status}: {err_txt[:200]}"
+            data = await resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                return None, "Gemini merge вернул пустой ответ."
+            parts = candidates[0].get("content", {}).get("parts") or []
+            out_text = "".join(p.get("text", "") for p in parts).strip()
+            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
+            if not out_text:
+                return None, "Gemini merge вернул пустой текст."
+            return out_text, None
+    except Exception as exc:
+        return None, f"Ошибка Gemini merge: {exc}"
+
+
+async def sb_upsert_or_merge_draft(
+    session: ClientSession,
+    topic: str,
+    region: str,
+    new_content: str,
+) -> Optional[dict]:
+    """
+    Режим копилки: если для (topic, region) уже есть открытый pending-черновик (кроме deals),
+    объединяет его с new_content через Gemini и обновляет тот же черновик вместо создания дубля.
+    """
+    eff_reg = region or "all"
+    if topic == "deals":
+        return await sb_save_draft(session, topic, eff_reg, new_content)
+
+    existing = await sb_find_pending_draft(session, topic, eff_reg)
+    if not existing:
+        return await sb_save_draft(session, topic, eff_reg, new_content)
+
+    draft_id = int(existing["id"])
+    old_text = (existing.get("content") or "").strip()
+    if not old_text:
+        ok = await sb_update_draft_content(session, draft_id, new_content)
+        if ok:
+            existing["content"] = new_content
+            return existing
+        return await sb_save_draft(session, topic, eff_reg, new_content)
+
+    merged_text, m_err = await merge_drafts_with_gemini(session, topic, eff_reg, old_text, new_content)
+    if m_err or not merged_text:
+        logging.warning(f"sb_upsert_or_merge_draft fallback ({topic}/{eff_reg}): {m_err}")
+        # Фоллбэк: аккуратно дописываем, обрезая до безопасной длины
+        merged_text = (old_text + "\n\n" + new_content.strip())[:3200]
+
+    ok = await sb_update_draft_content(session, draft_id, merged_text)
+    if ok:
+        existing["content"] = merged_text
+        existing["was_merged"] = True
+        return existing
+    return await sb_save_draft(session, topic, eff_reg, merged_text)
+
+
 # ==================== ОСНОВНОЙ КОНВЕЙЕР СБОРА ====================
 async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
     """Сканирует все активные sources, группирует по (topic, region), собирает черновики через Gemini."""
@@ -889,7 +1014,7 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                         created_drafts.append(blended)
                         stats["drafts_created"] += 1
                     else:
-                        saved = await sb_save_draft(session, "tech", t_prof, sub_text)
+                        saved = await sb_upsert_or_merge_draft(session, "tech", t_prof, sub_text)
                         if saved:
                             created_drafts.append(saved)
                             stats["drafts_created"] += 1
@@ -897,7 +1022,7 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                             stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
                     continue
                 eff_region = region if sub_topic in REGIONAL_TOPICS else "all"
-                saved = await sb_save_draft(session, sub_topic, eff_region, sub_text)
+                saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
                 if saved:
                     created_drafts.append(saved)
                     stats["drafts_created"] += 1
@@ -923,14 +1048,14 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                     created_drafts.append(blended)
                     stats["drafts_created"] += 1
                 else:
-                    saved = await sb_save_draft(session, topic, region, draft_text)
+                    saved = await sb_upsert_or_merge_draft(session, topic, region, draft_text)
                     if saved:
                         created_drafts.append(saved)
                         stats["drafts_created"] += 1
                     else:
                         stats["errors"].append(f"{topic}/{region}: {b_info.get('error') or 'ошибка сохранения черновика'}")
             else:
-                saved = await sb_save_draft(session, topic, region, draft_text)
+                saved = await sb_upsert_or_merge_draft(session, topic, region, draft_text)
                 if saved:
                     created_drafts.append(saved)
                     stats["drafts_created"] += 1
@@ -1054,7 +1179,7 @@ async def blend_tech_digest_with_liferidelife(
         info["error"] = f"Ошибка запроса к Gemini: {exc}"
         return None, info
 
-    saved = await sb_save_draft(session, "tech", eff_profile, out_text)
+    saved = await sb_upsert_or_merge_draft(session, "tech", eff_profile, out_text)
     if not saved:
         info["error"] = "Не удалось сохранить черновик в digest_drafts."
         return None, info
