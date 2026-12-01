@@ -1733,11 +1733,16 @@ async def run_aggregator_and_notify(
     for d in drafts:
         topic = d["topic"]
         reg = d.get("region") or "all"
-        reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
-        formatted = format_digest_text(topic, d["content"])
+        t_prof = reg if (topic == "tech" and reg in ("road", "gravel")) else None
+        if t_prof:
+            meta_line = f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
+        else:
+            reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+            meta_line = f"• Регион: <b>{html.escape(reg_label)}</b>"
+        formatted = format_digest_text(topic, d["content"], tech_profile=t_prof)
         header = (
             f"🤖 <b>Черновик дайджеста #{d['id']}</b>\n"
-            f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
+            f"{meta_line}\n\n"
         )
         await send_message(
             session,
@@ -3022,31 +3027,33 @@ async def handle_text(session: ClientSession, message: dict):
         if text.startswith("/add_rss"):
             parts = text.split()
             if len(parts) < 3:
-                topics_help = ", ".join(f"<code>{k}</code>" for k, _, _ in DIGEST_TOPICS)
+                topics_help = "<code>auto</code>, " + ", ".join(f"<code>{k}</code>" for k, _, _ in DIGEST_TOPICS)
                 await send_message(
                     session,
                     chat_id,
                     "Формат: <code>/add_rss URL рубрика [регион]</code>\n\n"
                     f"<b>Рубрики:</b> {topics_help}\n"
+                    "Для мультитематичных СМИ и YouTube (например, GCN) используй <code>auto all</code>.\n"
                     "Для <code>tech</code> можно указать профиль: <code>road</code> или <code>gravel</code>.\n"
-                    "Пример: <code>/add_rss https://www.bikeradar.com/feed tech road</code>",
+                    "Пример: <code>/add_rss https://www.youtube.com/feeds/videos.xml?channel_id=... auto all</code>",
                     message_thread_id=thread_id,
                 )
                 return
             rss_url = parts[1].strip()
             topic_arg = parts[2].strip().lower()
             region_arg = parts[3].strip().lower() if len(parts) >= 4 else "all"
-            if topic_arg not in VALID_TOPIC_KEYS:
+            if topic_arg != "auto" and topic_arg not in VALID_TOPIC_KEYS:
                 await send_message(
                     session,
                     chat_id,
-                    f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.",
+                    f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.\n"
+                    f"Доступны: auto, {', '.join(VALID_TOPIC_KEYS)}",
                     message_thread_id=thread_id,
                 )
                 return
             ok, res_msg = await aggregator.sb_add_source(session, rss_url, topic_arg, region_arg, source_type="rss")
             if ok:
-                t_name = TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+                t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
                 lbl = aggregator.format_source_label(res_msg, "rss")
                 await send_message(
                     session,
