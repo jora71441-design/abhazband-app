@@ -1285,3 +1285,439 @@ def draft_review_keyboard(draft_id: int) -> Dict[str, Any]:
             ],
         ]
     }
+# ==================== КОНСЬЕРЖ, ПАМЯТЬ И САМООБУЧЕНИЕ ====================
+_RU_WEEKDAYS_FULL = [
+    "понедельник",
+    "вторник",
+    "среда",
+    "четверг",
+    "пятница",
+    "суббота",
+    "воскресенье",
+]
+
+
+def _today_msk_full_str() -> str:
+    now = datetime.datetime.now(MSK_TZ)
+    wd = _RU_WEEKDAYS_FULL[now.weekday()]
+    return f"{wd}, {now.strftime('%d.%m.%Y')} (МСК)"
+
+
+def _infer_knowledge_title(content: str, explicit_title: str = "") -> str:
+    if explicit_title and explicit_title.strip():
+        return explicit_title.strip()[:120]
+    first_line = (content or "").strip().splitlines()[0].strip() if (content or "").strip() else "Заметка"
+    colon_idx = first_line.find(":")
+    if 0 < colon_idx <= 80:
+        return first_line[:colon_idx].strip()
+    return (first_line[:77] + "…") if len(first_line) > 80 else first_line
+
+
+async def sb_list_knowledge(
+    session: ClientSession,
+    active_only: bool = True,
+    limit: int = 40,
+) -> List[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/bot_knowledge?order=id.desc&limit={int(limit)}"
+    if active_only:
+        url += "&is_active=eq.true"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_knowledge error: {exc}")
+    return []
+
+
+async def sb_get_knowledge(session: ClientSession, item_id: int) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/bot_knowledge?id=eq.{int(item_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_knowledge error: {exc}")
+    return None
+
+
+async def sb_add_knowledge(
+    session: ClientSession,
+    content: str,
+    topic: str = "general",
+    region: str = "all",
+    title: str = "",
+) -> Tuple[Optional[dict], str]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    clean_body = (content or "").strip()[:2500]
+    if not clean_body:
+        return None, "Пустой текст заметки."
+    clean_title = _infer_knowledge_title(clean_body, title)
+    url = f"{SUPABASE_URL}/rest/v1/bot_knowledge"
+    payload = {
+        "topic": (topic or "general").strip()[:40],
+        "region": (region or "all").strip()[:80],
+        "title": clean_title,
+        "content": clean_body,
+        "is_active": True,
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return (data[0] if isinstance(data, list) and data else None), "OK"
+            txt = await resp.text()
+            return None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return None, str(exc)
+
+
+async def sb_update_knowledge(
+    session: ClientSession,
+    item_id: int,
+    content: str,
+    title: Optional[str] = None,
+) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    clean_body = (content or "").strip()[:2500]
+    if not clean_body:
+        return False
+    upd: Dict[str, Any] = {
+        "content": clean_body,
+        "title": _infer_knowledge_title(clean_body, title or ""),
+    }
+    url = f"{SUPABASE_URL}/rest/v1/bot_knowledge?id=eq.{int(item_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json=upd, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_knowledge error: {exc}")
+        return False
+
+
+async def sb_delete_knowledge(session: ClientSession, item_id: int) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/bot_knowledge?id=eq.{int(item_id)}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_delete_knowledge error: {exc}")
+        return False
+
+
+async def sb_list_gaps(
+    session: ClientSession,
+    status: str = "open",
+    limit: int = 20,
+) -> List[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/concierge_gaps?order=ask_count.desc,updated_at.desc&limit={int(limit)}"
+    if status:
+        url += f"&status=eq.{urllib.parse.quote(status)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_gaps error: {exc}")
+    return []
+
+
+async def sb_get_gap(session: ClientSession, gap_id: int) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/concierge_gaps?id=eq.{int(gap_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_gap error: {exc}")
+    return None
+
+
+def _norm_question_words(text: str) -> set:
+    words = re.findall(r"[a-zа-яё0-9]{3,}", (text or "").lower())
+    return set(words)
+
+
+async def sb_log_concierge_gap(
+    session: ClientSession,
+    user_id: int,
+    username: str,
+    region: str,
+    question: str,
+    reason_type: str = "knowledge",
+    reason_note: str = "",
+) -> Optional[dict]:
+    """Логирует незакрытый вопрос в concierge_gaps (склеивая похожие вопросы через ask_count)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    clean_q = (question or "").strip()[:500]
+    if not clean_q:
+        return None
+    eff_reg = (region or "all").strip().lower()[:60]
+    eff_type = reason_type if reason_type in ("source", "knowledge", "partner") else "knowledge"
+    clean_note = (reason_note or "").strip()[:400]
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    q_words = _norm_question_words(clean_q)
+    existing_gaps = await sb_list_gaps(session, status="open", limit=35)
+    for g in existing_gaps:
+        if (g.get("region") or "all").strip().lower() != eff_reg:
+            continue
+        g_q = (g.get("question") or "").strip()
+        if g_q.lower() == clean_q.lower():
+            matched = True
+        else:
+            g_words = _norm_question_words(g_q)
+            if q_words and g_words:
+                inter = len(q_words & g_words)
+                union = len(q_words | g_words)
+                matched = (inter / union) >= 0.55 if union else False
+            else:
+                matched = False
+        if matched:
+            gid = int(g["id"])
+            new_cnt = int(g.get("ask_count") or 1) + 1
+            url_p = f"{SUPABASE_URL}/rest/v1/concierge_gaps?id=eq.{gid}"
+            patch_body: Dict[str, Any] = {"ask_count": new_cnt, "updated_at": now_iso}
+            if clean_note and not g.get("reason_note"):
+                patch_body["reason_note"] = clean_note
+            try:
+                async with session.patch(url_p, headers=_sb_headers(), json=patch_body, timeout=15) as resp:
+                    if resp.status in (200, 204):
+                        g["ask_count"] = new_cnt
+                        return g
+            except Exception as exc:
+                logging.warning(f"sb_log_concierge_gap patch error: {exc}")
+            return g
+
+    url = f"{SUPABASE_URL}/rest/v1/concierge_gaps"
+    payload = {
+        "user_id": int(user_id) if user_id else None,
+        "username": (username or "")[:80],
+        "region": eff_reg,
+        "question": clean_q,
+        "reason_type": eff_type,
+        "reason_note": clean_note,
+        "ask_count": 1,
+        "status": "open",
+        "updated_at": now_iso,
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_log_concierge_gap insert error: {exc}")
+    return None
+
+
+async def sb_update_gap_status(session: ClientSession, gap_id: int, status: str) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    url = f"{SUPABASE_URL}/rest/v1/concierge_gaps?id=eq.{int(gap_id)}"
+    try:
+        async with session.patch(
+            url,
+            headers=_sb_headers(),
+            json={"status": status, "updated_at": now_iso},
+            timeout=15,
+        ) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_gap_status error: {exc}")
+        return False
+
+
+async def sb_list_digests_context(session: ClientSession, limit: int = 16) -> List[dict]:
+    """Возвращает последние опубликованные выпуски дайджестов для контекста консьержа."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/digests?order=id.desc&limit={int(limit)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_digests_context error: {exc}")
+    return []
+
+
+async def answer_concierge_question(
+    session: ClientSession,
+    user_question: str,
+    user_region: str,
+    user_region_label: str,
+    user_profiles: List[str],
+    knowledge_items: List[dict],
+    recent_digests: List[dict],
+    camps_data: List[dict],
+    rides_data: Dict[str, dict],
+) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
+    свежие выпуски digests и расписание Abhaz Band.
+    Возвращает (answer_text, suggested_action, gap_dict_or_none, err_str).
+    """
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    if not api_key:
+        return None, "none", None, "Не задан GEMINI_API_KEY."
+
+    today_full = _today_msk_full_str()
+    today_date = datetime.datetime.now(MSK_TZ).date()
+
+    # 1. Календарь Abhaz Band (ближайшие будущие события)
+    upcoming_rides: List[str] = []
+    seen_r = set()
+    for dk in sorted(rides_data.keys()):
+        try:
+            d_obj = datetime.date.fromisoformat(dk)
+            if d_obj < today_date:
+                continue
+        except Exception:
+            continue
+        r = rides_data[dk]
+        sig = (r.get("title"), r.get("date_display"))
+        if sig in seen_r:
+            continue
+        seen_r.add(sig)
+        upcoming_rides.append(f"- {r.get('date_display') or dk}: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}")
+        if len(upcoming_rides) >= 10:
+            break
+    rides_blob = "\n".join(upcoming_rides) if upcoming_rides else "Ближайших записей в календаре пока нет."
+
+    # 2. Кэмпы Abhaz Band
+    camps_lines = [
+        f"- {c.get('title')} ({c.get('dates')}): {(c.get('desc') or '')[:180]}"
+        for c in (camps_data or [])[:8]
+    ]
+    camps_blob = "\n".join(camps_lines) if camps_lines else "Список кэмпов загружается."
+
+    # 3. База знаний bot_knowledge
+    kb_lines: List[str] = []
+    for k in (knowledge_items or [])[:25]:
+        k_reg = k.get("region") or "all"
+        kb_lines.append(f"- [#{k.get('id')} | регион: {k_reg} | тема: {k.get('topic')}] {k.get('title')}: {(k.get('content') or '')[:420]}")
+    kb_blob = "\n".join(kb_lines) if kb_lines else "Дополнительных заметок в базе знаний пока нет."
+
+    # 4. Последние опубликованные дайджесты (берём по 1–2 свежих на рубрику, с учётом региона)
+    dg_lines: List[str] = []
+    seen_dg_keys: Dict[str, int] = {}
+    for d in (recent_digests or []):
+        t = d.get("topic") or ""
+        reg = (d.get("region") or "all").strip().lower()
+        if t in REGIONAL_TOPICS and reg != "all":
+            r_set = {p.strip() for p in reg.split(",") if p.strip()}
+            if user_region not in r_set and "all" not in r_set:
+                # Всё равно оставим 1 свежий, если юзер явно спрашивает про другой регион
+                pass
+        cnt_key = f"{t}:{reg}"
+        if seen_dg_keys.get(cnt_key, 0) >= 1:
+            continue
+        seen_dg_keys[cnt_key] = 1
+        created = str(d.get("created_at") or "")[:10]
+        dg_lines.append(f"[{t} | регион: {reg} | дата: {created}]\n{(d.get('content') or '')[:700]}")
+        if len(dg_lines) >= 10:
+            break
+    dg_blob = "\n\n---\n\n".join(dg_lines) if dg_lines else "Свежих выпусков дайджеста пока нет."
+
+    prof_names = {"road": "Шоссе", "gravel": "Гравел", "mtb": "МТБ"}
+    prof_str = ", ".join(prof_names.get(p, p) for p in (user_profiles or ["road", "gravel"]))
+
+    prompt = (
+        "Ты — живой онлайн-помощник и вело-консьерж клуба Abhaz Band (бот Abhaz Band Hub).\n"
+        "Твоя задача — дать конкретный, дружелюбный и честный ответ на вопрос райдера.\n\n"
+        f"СЕГОДНЯ: {today_full}.\n"
+        f"ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ:\n"
+        f"- Регион в настройках: {user_region_label} (код: {user_region})\n"
+        f"- Дисциплины: {prof_str}\n\n"
+        "ЖЁСТКИЕ ПРАВИЛА:\n"
+        "1. Всегда пиши название клуба с пробелом: Abhaz Band (никогда не AbhazBand в тексте). Проект по подбору и продаже велосипедов — LifeRideLife (@LifeRideLife).\n"
+        "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже (Календарь, Кэмпы, База знаний, Свежие дайджесты). НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
+        "3. Если вопрос касается локальных выездов, клубов, гонок или акций, ОБЯЗАТЕЛЬНО нативно подтверди регион пользователя в начале ответа "
+        "(например: «Смотрю по твоему региону — Москва и МО. Если нужен другой город, просто напиши его или смени кнопкой ниже.»).\n"
+        "4. Если пользователь спрашивает про подбор велосипеда/комплектующих — коротко дай полезный ориентир и нативно предложи подбор в LifeRideLife (@LifeRideLife).\n"
+        "5. Если пользователь просит помочь собрать/настроить дайджест под себя — посоветуй конкретные рубрики из доступных (Шоссе, Гравел, Клубы региона, Станок и Онлайн, Питание, Железо и тесты, Фото, Акции и скидки) и предложи открыть настройки кнопкой ниже.\n"
+        "6. ЕСЛИ В ДАННЫХ НИЖЕ НЕТ ТОЧНОГО ОТВЕТА (например, нет анонсов выездов на нужную субботу в регионе пользователя, нет факта о логистике/границе/провозе велосипеда, или спрашивают про локальную мастерскую/клуб, которого нет в базе):\n"
+        "   - Честно и тепло скажи, что именно этих данных в базе сейчас нет (если речь про субботу в середине недели — подскажи, что клубы обычно публикуют анонсы в чт–пт, и бот всё подхватит в дайджесте).\n"
+        "   - ОБЯЗАТЕЛЬНО заполни объект \"gap\" с needed=true, указав тип пробела:\n"
+        "     * \"source\" — не хватает канала/источника по региону или теме;\n"
+        "     * \"knowledge\" — не хватает заметки/FAQ/памятки в базе знаний;\n"
+        "     * \"partner\" — спрашивают про сервис/магазин/мастерскую/питание, где нужен партнёр.\n"
+        "   - Если данных хватило и ты ответил полноценно — ставь \"gap\": null.\n"
+        "7. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 900–1100 символов), с переносами строк между пунктами.\n"
+        "8. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
+        "   \"none\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
+        "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
+        "{\"answer\": \"...\", \"suggested_action\": \"...\", \"gap\": null | {\"needed\": true, \"reason_type\": \"source|knowledge|partner\", \"reason_note\": \"...\"}}\n\n"
+        "=== БАЗА ЗНАНИЙ (bot_knowledge) ===\n"
+        f"{kb_blob}\n\n"
+        "=== БЛИЖАЙШИЕ ЗАЕЗДЫ ABHAZ BAND ===\n"
+        f"{rides_blob}\n\n"
+        "=== КЭМПЫ ABHAZ BAND ===\n"
+        f"{camps_blob}\n\n"
+        "=== СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА ===\n"
+        f"{dg_blob}\n\n"
+        f"ВОПРОС РАЙДЕРА:\n{user_question.strip()}"
+    )
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.4,
+            "maxOutputTokens": 1200,
+            "responseMimeType": "application/json",
+        },
+    }
+    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini Concierge")
+    if err or not raw_json:
+        return None, "none", None, err or "Пустой ответ от помощника."
+
+    try:
+        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            return None, "none", None, "Некорректный JSON-ответ консьержа."
+        answer_text = str(parsed.get("answer") or "").strip()
+        answer_text = re.sub(r"\*\*(.*?)\*\*", r"\1", answer_text).replace("\\n", "\n").strip()
+        if not answer_text:
+            return None, "none", None, "Пустой текст ответа консьержа."
+        action = str(parsed.get("suggested_action") or "none").strip().lower()
+        if action not in ("none", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
+            action = "none"
+        gap_raw = parsed.get("gap")
+        gap_out: Optional[Dict[str, Any]] = None
+        if isinstance(gap_raw, dict) and gap_raw.get("needed"):
+            rtype = str(gap_raw.get("reason_type") or "knowledge").strip().lower()
+            if rtype not in ("source", "knowledge", "partner"):
+                rtype = "knowledge"
+            gap_out = {
+                "needed": True,
+                "reason_type": rtype,
+                "reason_note": str(gap_raw.get("reason_note") or "").strip()[:350],
+            }
+        return answer_text, action, gap_out, None
+    except Exception as exc:
+        logging.warning(f"answer_concierge_question JSON parse error: {exc}")
+        # Фоллбэк: если модель вернула обычный текст вместо JSON
+        fallback = re.sub(r"\*\*(.*?)\*\*", r"\1", raw_json).replace("\\n", "\n").strip()
+        return fallback[:1400], "none", None, None
