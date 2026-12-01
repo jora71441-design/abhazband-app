@@ -625,6 +625,10 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
 
     grouped: Dict[Tuple[str, str], List[dict]] = {}
     for src in sources:
+        ch_norm = normalize_channel(src.get("channel_username") or "")
+        # @liferidelife в рубрике tech используется только для нативной склейки с мировой тех-выжимкой
+        if ch_norm == "liferidelife" and src.get("topic") == "tech":
+            continue
         key = (src["topic"], src.get("region") or "all")
         grouped.setdefault(key, []).append(src)
 
@@ -708,56 +712,77 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
 async def blend_tech_digest_with_liferidelife(
     session: ClientSession,
     world_tech_text: str,
+    profile: str = "road",
 ) -> Tuple[Optional[dict], Dict[str, Any]]:
     """
     Объединяет мировую тех-выжимку (патенты, тесты, азиатский R&D) со свежими постами из @liferidelife
-    в единый нативный черновик рубрики tech (4–5 пунктов) и сохраняет его в digest_drafts.
+    строго под выбранный профиль (road или gravel) и сохраняет черновик в digest_drafts
+    с topic='tech' и region=profile ('road' | 'gravel').
     """
+    eff_profile = "gravel" if str(profile).strip().lower() == "gravel" else "road"
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
-    info: Dict[str, Any] = {"lrl_posts": 0, "error": None}
+    info: Dict[str, Any] = {"lrl_posts": 0, "profile": eff_profile, "error": None}
     if not api_key:
         info["error"] = "Не задан GEMINI_API_KEY в Environment Variables на Render."
         return None, info
 
-    # Ищем @liferidelife в sources, чтобы знать текущий курсор last_post_id
-    sources = await sb_list_sources(session, active_only=False)
-    lrl_src = next((s for s in sources if normalize_channel(s.get("channel_username") or "") == "liferidelife"), None)
-    last_id = int(lrl_src.get("last_post_id") or 0) if lrl_src else 0
-
-    lrl_posts, max_id, fetch_err = await fetch_channel_posts(session, "liferidelife", last_id, "tech")
+    # Берём свежую ленту @liferidelife (last_post_id=1 возвращает последние ~15–20 постов с веб-страницы,
+    # чтобы шоссейный выпуск не «сжигал» гравийные лоты и наоборот)
+    lrl_posts, _max_id, fetch_err = await fetch_channel_posts(session, "liferidelife", 1, "tech")
     if fetch_err:
         logging.warning(f"blend_tech_digest_with_liferidelife fetch @liferidelife: {fetch_err}")
         lrl_posts = []
-        max_id = last_id
 
     info["lrl_posts"] = len(lrl_posts)
 
+    if eff_profile == "gravel":
+        profile_title = "Гравел / Олл-роуд"
+        profile_filter = (
+            "Отбирай из @liferidelife ТОЛЬКО гравийные велосипеды, олл-роуд, циклокросс, "
+            "гравийные группсеты (GRX, Apex/Rival/Force XPLR), колёса и покрышки 38–50 мм. "
+            "Чистые шоссейники НЕ бери!"
+        )
+        fallback_hint = "подбору гравийника, геометрии или комплектующих для гравела"
+    else:
+        profile_title = "Шоссе"
+        profile_filter = (
+            "Отбирай из @liferidelife ТОЛЬКО шоссейные велосипеды (аэро, горняки, эндуранс), "
+            "шоссейные группсеты (105/Ultegra/Dura-Ace Di2, SRAM AXS, WheelTop/L-TWOO) и шоссейные колёса. "
+            "Гравийники и МТБ НЕ бери!"
+        )
+        fallback_hint = "подбору шоссейника, ростовки, геометрии или апгрейда на электронику"
+
     if lrl_posts:
         lrl_blob = "\n\n---\n\n".join(
-            f"Лот {i} ({p['url']}):\n{p['text']}" for i, p in enumerate(lrl_posts[-8:], 1)
+            f"Лот {i} ({p['url']}):\n{p['text']}" for i, p in enumerate(lrl_posts[-12:], 1)
         )
         lrl_instruction = (
-            "СВЕЖИЕ ПОСТЫ ИЗ КАНАЛА ПАРТНЁРА @liferidelife (используй максимум 1–2 самых подходящих лота):\n"
+            f"СВЕЖИЕ ПОСТЫ ИЗ КАНАЛА ПАРТНЁРА @liferidelife (профиль выпуска: {profile_title}):\n"
             f"{lrl_blob}\n\n"
-            "ЗАДАЧА ПО СВЯЗКЕ: в конце выпуска (пункты 4–5) нативно и органично вплети 1–2 наиболее интересных "
-            "байка/комплекта из @liferidelife. Свяжи их с темой выпуска или обыграй через класс байка, сценарий "
-            "катания и рост райдера (например: «К слову о входе в беспроводную электронику...», "
-            "«На рост 180–185 для горных кэмпов...»). СТРОГО избегай канцеляризмов («цена составляет», "
-            "«стоимость равна», «ознакомиться можно по ссылке»). Вплетай цену и ссылку на пост естественно."
+            f"ФИЛЬТР ПРОФИЛЯ: {profile_filter}\n"
+            "ЗАДАЧА ПО СВЯЗКЕ: если среди постов есть 1–2 подходящих лота под этот профиль, "
+            "нативно и органично вплети их в конце выпуска (пункты 4–5). Свяжи их с темой выпуска "
+            "или обыграй через класс байка, сценарий катания и рост райдера (например: "
+            "«К слову о входе в беспроводную электронику...», «На рост 180–185 для горных кэмпов...»). "
+            "СТРОГО избегай канцеляризмов («цена составляет», «стоимость равна», «ознакомиться можно по ссылке»). "
+            "Вплетай цену и ссылку на пост естественно.\n"
+            "Если среди постов НЕТ ни одного лота под нужный профиль — НЕ выдумывай велосипеды и НЕ подставляй "
+            f"байк другого класса; вместо этого дай 1 короткую практическую рекомендацию по {fallback_hint} "
+            "через LifeRideLife (https://t.me/liferidelife)."
         )
     else:
         lrl_instruction = (
-            "Свежих неиспользованных лотов в @liferidelife сейчас нет. "
+            "Свежих постов из @liferidelife сейчас не получено. "
             "НЕ выдумывай конкретные велосипеды или цены. Вместо этого в самом конце (последним коротким пунктом) "
-            "сделай 1 мягкую практическую рекомендацию по теме выпуска с нативной подводкой к подбору геометрии, "
-            "ростовки или комплектующих через LifeRideLife (https://t.me/liferidelife)."
+            f"сделай 1 мягкую практическую рекомендацию по {fallback_hint} "
+            "через LifeRideLife (https://t.me/liferidelife)."
         )
 
     today_str = _today_msk_str()
     prompt = (
-        "Ты главный редактор велоклуба Abhaz Band. Собери цельный экспертный выпуск рубрики "
-        "«Железо и тесты» на русском языке из двух частей: мировой тех-выжимки и нативной подводки к LifeRideLife.\n\n"
+        f"Ты главный редактор велоклуба Abhaz Band. Собери цельный экспертный выпуск рубрики "
+        f"«Железо и тесты • {profile_title}» на русском языке из двух частей: мировой тех-выжимки и нативной подводки к LifeRideLife.\n\n"
         f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n\n"
         "ЧАСТЬ 1 — МИРОВАЯ ТЕХ-ВЫЖИМКА (сохрани все ключевые цифры, модели, патенты и выводы, "
         "аккуратно оформи в 2–3 лаконичных пункта без воды):\n"
@@ -797,14 +822,10 @@ async def blend_tech_digest_with_liferidelife(
         info["error"] = f"Ошибка запроса к Gemini: {exc}"
         return None, info
 
-    saved = await sb_save_draft(session, "tech", "all", out_text)
+    saved = await sb_save_draft(session, "tech", eff_profile, out_text)
     if not saved:
         info["error"] = "Не удалось сохранить черновик в digest_drafts."
         return None, info
-
-    # Фиксируем last_post_id для @liferidelife только после успешного сохранения черновика
-    if lrl_src and max_id > last_id:
-        await sb_update_source_last_post(session, int(lrl_src["id"]), max_id)
 
     return saved, info
 
