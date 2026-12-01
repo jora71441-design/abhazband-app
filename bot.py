@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 from aiohttp import web, ClientSession
@@ -335,6 +336,98 @@ PARTNER_CHAT_IDS: set = set()
 # Состояние ожидающих действий владельца
 PENDING_INPUT: Dict[Any, Dict[str, Any]] = {}
 PENDING_ROLLBACK: Dict[int, str] = {}
+CONCIERGE_GUARD: Dict[int, Dict[str, Any]] = {}
+CONCIERGE_COOLDOWN_SEC = 12.0
+CONCIERGE_BURST_WINDOW_SEC = 600.0
+CONCIERGE_BURST_MAX = 6
+CONCIERGE_BURST_MUTE_SEC = 900.0
+
+
+def _norm_spam_text(raw: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-zа-яё0-9]+", " ", (raw or "").lower())).strip()
+
+
+def check_concierge_spam(user_id: int, raw_text: str) -> Tuple[bool, str, str]:
+    """Умный антиспам для свободных вопросов консьержа (без дневной квоты). Для ADMIN_ID отключён."""
+    if user_id == ADMIN_ID:
+        return True, "ok", ""
+    now = time.monotonic()
+    st = CONCIERGE_GUARD.setdefault(
+        user_id,
+        {"last_ai_ts": 0.0, "recent_ts": [], "last_norm": "", "last_norm_ts": 0.0, "mute_until": 0.0},
+    )
+
+    if now < st["mute_until"]:
+        left_min = max(1, int((st["mute_until"] - now + 59) // 60))
+        return (
+            False,
+            "muted",
+            f"⏳ <b>Слишком много запросов подряд</b> — сделаем небольшую паузу на ~{left_min} мин.\n\n"
+            "Пока можно спокойно пользоваться всеми разделами через кнопки меню ниже 👇",
+        )
+
+    cleaned = (raw_text or "").strip()
+    if len(cleaned) > 700:
+        return (
+            False,
+            "too_long",
+            "✂️ Сообщение слишком длинное. Сформулируй вопрос покороче (в 1–3 предложения) — так я отвечу быстрее и точнее.",
+        )
+
+    letters = re.findall(r"[a-zа-яё]", cleaned.lower())
+    unique_letters = set(letters)
+    if len(letters) < 3 or (len(letters) >= 6 and len(unique_letters) <= 2):
+        return (
+            False,
+            "noise",
+            "💬 Не совсем понял запрос. Напиши вопрос своими словами "
+            "(например: <i>«Какие выезды по шоссе в эту субботу?»</i> или <i>«Посчитай питание на 100 км»</i>) "
+            "или просто выбери нужный раздел кнопками ниже 👇",
+        )
+
+    norm = _norm_spam_text(cleaned)
+    if norm and norm == st["last_norm"] and (now - st["last_norm_ts"]) < 90.0:
+        return (
+            False,
+            "duplicate",
+            "👀 Этот же вопрос ты только что задавал чуть выше. Если нужно уточнить детали — напиши подробнее или нажми кнопку ниже 👇",
+        )
+
+    gap = now - st["last_ai_ts"]
+    if gap < CONCIERGE_COOLDOWN_SEC:
+        left_s = max(1, int(CONCIERGE_COOLDOWN_SEC - gap + 0.99))
+        return (
+            False,
+            "cooldown",
+            f"⏳ Дай мне ещё {left_s} сек. — и можно задавать следующий вопрос!",
+        )
+
+    recent = [ts for ts in st["recent_ts"] if (now - ts) < CONCIERGE_BURST_WINDOW_SEC]
+    st["recent_ts"] = recent
+    if len(recent) >= CONCIERGE_BURST_MAX:
+        st["mute_until"] = now + CONCIERGE_BURST_MUTE_SEC
+        return (
+            False,
+            "burst",
+            "⏳ Много вопросов за короткое время — сделаем паузу на 15 минут, чтобы не перегружать помощника.\n\n"
+            "Календарь, кэмпы, калькулятор питания и настройки дайджеста работают без пауз по кнопкам ниже 👇",
+        )
+
+    return True, "ok", ""
+
+
+def record_concierge_ai_call(user_id: int, raw_text: str) -> None:
+    if user_id == ADMIN_ID:
+        return
+    now = time.monotonic()
+    st = CONCIERGE_GUARD.setdefault(
+        user_id,
+        {"last_ai_ts": 0.0, "recent_ts": [], "last_norm": "", "last_norm_ts": 0.0, "mute_until": 0.0},
+    )
+    st["last_ai_ts"] = now
+    st["last_norm"] = _norm_spam_text(raw_text)
+    st["last_norm_ts"] = now
+    st["recent_ts"] = [ts for ts in st["recent_ts"] if (now - ts) < CONCIERGE_BURST_WINDOW_SEC] + [now]
 
 
 # ==================== ОКНО КАЛЕНДАРЯ (4 МЕСЯЦА ВПЕРЁД) ====================
@@ -730,7 +823,10 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
             ],
             [
+                {"text": "🧠 Память и обучение", "callback_data": "mem_home"},
                 {"text": "📚 Последние выпуски", "callback_data": "dg_sent_list"},
+            ],
+            [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -784,6 +880,11 @@ def build_admin_commands_text() -> str:
         "• <code>/onboarding</code> — тест онбординга\n"
         "• <code>/group_menu</code> — отправить виджет в групповой чат\n"
         "• <code>/set_partner_tg код ID</code> — привязать TG продавца питания (0 = сброс)\n"
+        "• <code>/last</code> — последние опубликованные выпуски\n"
+        "• <code>/set_brief @канал текст</code> — задать партнёрский бриф\n"
+        "• <code>/memory</code> — память бота, факты и пробелы спроса\n"
+        "• <code>/learn текст</code> — быстро добавить факт в память бота\n"
+        "• <code>/cancel</code> — сбросить активный режим ввода\n"
         "• <code>/start</code> — открыть пользовательский виджет"
     )
 
@@ -1425,7 +1526,7 @@ def format_digest_text(
         f"{header}\n"
         f"📅 <i>{html.escape(date_label)} • МСК</i>\n\n"
         f"{pretty_body}\n\n"
-        "<i>⚙️ Рубрики, регион и удобное время доставки можно переключить кнопкой ниже.</i>"
+        "<i>⚙️ Рубрики и время — кнопкой ниже. 💬 Есть вопрос по заездам или кэмпам? Просто напиши его сюда в чат!</i>"
     )
 
 
@@ -1903,16 +2004,20 @@ def get_overview_ui():
     cur_y, cur_m = get_allowed_months()[0]
     text = (
         "🏠 <b>Abhaz Band Hub — твой вело-помощник</b>\n\n"
+        "⚡ <b>Спросить помощника</b> — задай любой вопрос своими словами про выезды, кэмпы, станок или питание;\n"
         "📰 <b>Велодайджест</b> — новости шоссе и гравела, локальные выезды, станок, железо, питание и акции под твой регион;\n"
         "📅 <b>Календарь заездов</b> — расписание выездов и событий;\n"
         "🏕 <b>Ближайшие кэмпы</b> — даты и форматы сборов в Абхазии;\n"
         "🛠 <b>Полезные фичи</b> — онлайн bike-fit, расчёт давления и инструменты райдера;\n"
         "🚀 <b>Abhaz Band Hub</b> — полная экосистема клуба в одном окне;\n"
         "💬 <b>Вопрос организатору (@Piti4)</b> — прямая связь по слотам, кэмпам и вопросам.\n\n"
-        "<i>Выбери нужный раздел ниже:</i>"
+        "<i>💡 Со мной можно общаться как удобно: жми кнопки ниже или просто напиши свой вопрос прямо сюда в чат!</i>"
     )
     markup = {
         "inline_keyboard": [
+            [
+                {"text": "⚡ Спросить помощника", "callback_data": "ai_menu"},
+            ],
             [
                 {"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{cur_y}:{cur_m}"},
                 {"text": "🏕 Ближайшие кэмпы", "callback_data": "nav_camps:0"},
@@ -1931,6 +2036,285 @@ def get_overview_ui():
         ]
     }
     return text, markup
+
+
+def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
+    region = (sub.get("region") if sub else None) or "sochi_abhazia"
+    region_label = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
+    profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    profiles_str = ", ".join(PROFILE_META[p][1] for p in profiles if p in PROFILE_META)
+    text = (
+        "⚡ <b>Онлайн-помощник Abhaz Band</b>\n\n"
+        f"• Твой регион: <b>{html.escape(region_label)}</b>\n"
+        f"• Дисциплины: <b>{html.escape(profiles_str)}</b>\n\n"
+        "Я умею подбирать выезды под твой регион, находить ближайшие онлайн-гонки, "
+        "рассчитывать питание на заезд, подсказывать по кэмпам Abhaz Band и собирать дайджест под тебя.\n\n"
+        "💬 <b>Просто напиши любой вопрос прямо сюда в чат</b> "
+        "(например: <i>«Какие выезды по шоссе в эту субботу?»</i> или <i>«Помоги собрать дайджест под меня»</i>) "
+        "— или нажми готовый запрос ниже:"
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": "🛣️ Шоссе на эти выходные", "callback_data": "ai_q:weekend_road"}],
+            [{"text": "💻 Ближайшие онлайн-заезды", "callback_data": "ai_q:online"}],
+            [{"text": "⚡ Посчитать питание на заезд", "callback_data": "ai_q:nutrition"}],
+            [{"text": "🏕 Ближайшие кэмпы Abhaz Band", "callback_data": "ai_q:camps"}],
+            [
+                {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
+                {"text": "🏠 В меню", "callback_data": "nav_overview"},
+            ],
+        ]
+    }
+    return text, markup
+
+
+def _build_concierge_reply_keyboard(action: str, include_region_btn: bool = False) -> Dict[str, Any]:
+    cur_y, cur_m = get_allowed_months()[0]
+    rows: List[List[Dict[str, Any]]] = []
+    if action == "nutrition":
+        rows.append([{"text": "⚡ Открыть калькулятор питания", "callback_data": "nt_start"}])
+    elif action == "camps":
+        rows.append([{"text": "🏕 Ближайшие кэмпы Abhaz Band", "callback_data": "nav_camps:0"}])
+    elif action == "calendar":
+        rows.append([{"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{cur_y}:{cur_m}"}])
+    elif action == "digest":
+        rows.append([{"text": "📰 Настроить велодайджест", "callback_data": "dg_menu"}])
+    elif action == "region":
+        rows.append([{"text": "📍 Сменить регион", "callback_data": "dg_reg_menu"}])
+    elif action == "liferidelife":
+        rows.append([{"text": "🚲 Подбор в LifeRideLife", "url": "https://t.me/LifeRideLife"}])
+    elif action == "piti4":
+        rows.append([{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}])
+
+    if include_region_btn and action != "region":
+        rows.append([{"text": "📍 Сменить регион", "callback_data": "dg_reg_menu"}])
+
+    rows.append([
+        {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
+        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+    ])
+    return {"inline_keyboard": rows}
+
+
+async def handle_concierge_query(
+    session: ClientSession,
+    chat_id: int,
+    user: dict,
+    query_text: str,
+    thread_id: Optional[int] = None,
+) -> None:
+    """Гибкий маршрутизатор свободных вопросов райдера (0-токенный роутер + Gemini + самообучение)."""
+    user_id = int(user.get("id") or chat_id)
+    await sb_ensure_subscriber(session, user)
+    sub = await sb_get_subscriber(session, user_id)
+    user_region = (sub.get("region") if sub else None) or "sochi_abhazia"
+    user_region_label = REGION_LABELS.get(user_region, REGION_LABELS["sochi_abhazia"])
+    user_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+
+    low = (query_text or "").strip().lower()
+
+    # 1. Мгновенный слой (0 токенов Gemini) — прямые инструменты
+    has_nut_word = any(w in low for w in ("питани", "гел", "углевод", "изотоник"))
+    has_calc_word = any(w in low for w in ("посчита", "рассчита", "калькулятор", "на гонк", "на заезд", "на кэмп", "сколько"))
+    if has_nut_word and has_calc_word:
+        nutrition.CALC_STATE[user_id] = {}
+        t_calc, m_calc = nutrition.get_step1_format_ui()
+        await send_message(
+            session,
+            chat_id,
+            "⚡ Запускаю калькулятор питания — ответь на 3 коротких вопроса кнопками ниже:\n\n" + t_calc,
+            reply_markup=m_calc,
+            message_thread_id=thread_id,
+        )
+        return
+
+    if any(p in low for p in ("сменить регион", "поменять регион", "поменяй регион", "смени город", "поменять город")):
+        t_reg, m_reg = get_digest_region_ui(user_region)
+        await send_message(session, chat_id, t_reg, reply_markup=m_reg, message_thread_id=thread_id)
+        return
+
+    if any(p in low for p in ("настрой дайджест", "настроить дайджест", "изменить время доставки", "выбрать рубрики")):
+        t_dg, m_dg = get_digest_settings_ui(sub)
+        await send_message(session, chat_id, t_dg, reply_markup=m_dg, message_thread_id=thread_id)
+        return
+
+    # 2. Умный антиспам перед обращением к Gemini
+    allowed, _reason, deny_msg = check_concierge_spam(user_id, query_text)
+    if not allowed:
+        await send_message(
+            session,
+            chat_id,
+            deny_msg,
+            reply_markup=_build_concierge_reply_keyboard("none"),
+            message_thread_id=thread_id,
+        )
+        return
+
+    # Показываем статус «печатает…»
+    try:
+        await tg_request(session, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+    except Exception:
+        pass
+
+    if not RIDES_DATA and not CAMPS_DATA:
+        await load_remote_data()
+
+    knowledge_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
+    recent_digests = await aggregator.sb_list_digests_context(session, limit=16)
+
+    record_concierge_ai_call(user_id, query_text)
+    answer_text, action, gap_info, err = await aggregator.answer_concierge_question(
+        session=session,
+        user_question=query_text,
+        user_region=user_region,
+        user_region_label=user_region_label,
+        user_profiles=user_profiles,
+        knowledge_items=knowledge_items,
+        recent_digests=recent_digests,
+        camps_data=CAMPS_DATA,
+        rides_data=RIDES_DATA,
+    )
+
+    if err or not answer_text:
+        logging.warning(f"Concierge error for {user_id}: {err}")
+        await send_message(
+            session,
+            chat_id,
+            "⚠️ Помощник сейчас немного перегружен — попробуй повторить вопрос через минуту или открой нужный раздел кнопками ниже:",
+            reply_markup=_build_concierge_reply_keyboard("digest"),
+            message_thread_id=thread_id,
+        )
+        return
+
+    # 3. Петля самообучения: если помощнику не хватило данных — фиксируем пробел
+    if gap_info and gap_info.get("needed"):
+        await aggregator.sb_log_concierge_gap(
+            session=session,
+            user_id=user_id,
+            username=user.get("username") or "",
+            region=user_region,
+            question=query_text,
+            reason_type=gap_info.get("reason_type") or "knowledge",
+            reason_note=gap_info.get("reason_note") or "",
+        )
+
+    is_geo_q = any(
+        w in low
+        for w in ("выезд", "заезд", "суббот", "воскрес", "выходн", "клуб", "город", "регион", "акци", "скидк", "коферайд", "где кат")
+    )
+    footer = "\n\n<i>💬 Можешь уточнить вопрос текстом прямо сюда в чат или воспользоваться кнопками ниже.</i>"
+    full_reply = f"⚡ <b>Помощник Abhaz Band</b>\n\n{html.escape(answer_text)}{footer}"
+    await send_message(
+        session,
+        chat_id,
+        full_reply[:4050],
+        reply_markup=_build_concierge_reply_keyboard(action, include_region_btn=is_geo_q),
+        message_thread_id=thread_id,
+    )
+
+
+# ==================== АДМИН-ЭКРАНЫ ПАМЯТИ И ОБУЧЕНИЯ ====================
+_GAP_TYPE_LABELS = {
+    "source": "📡 Не хватает источника",
+    "knowledge": "📚 Не хватает заметки/FAQ",
+    "partner": "🛠 Нужен партнёр/сервис",
+}
+
+
+async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    kb_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=50)
+    gaps = await aggregator.sb_list_gaps(session, status="open", limit=30)
+    sources = await aggregator.sb_list_sources(session, active_only=True)
+    briefed_cnt = sum(1 for s in sources if (s.get("custom_prompt") or "").strip())
+
+    text = (
+        "🧠 <b>Память и самообучение Abhaz Band Hub</b>\n\n"
+        f"• 📚 <b>Заметки и факты (<code>bot_knowledge</code>):</b> {len(kb_items)}\n"
+        f"• ❓ <b>Пробелы спроса (<code>concierge_gaps</code>):</b> {len(gaps)} открытых\n"
+        f"• 📡 <b>Источники / партнёрские брифы:</b> {len(sources)} (с 💼 брифом: {briefed_cnt})\n\n"
+        "<i>Здесь видно всё, что бот запомнил для ответов райдерам, и какие вопросы он пока не смог закрыть:</i>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": f"📚 Что бот знает ({len(kb_items)})", "callback_data": "mem_kb_list"},
+                {"text": f"❓ Пробелы ({len(gaps)})", "callback_data": "mem_gaps"},
+            ],
+            [
+                {"text": f"📡 Источники и брифы ({briefed_cnt} 💼)", "callback_data": "mem_briefs"},
+            ],
+            [
+                {"text": "➕ Обучить факту", "callback_data": "mem_kb_add"},
+                {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+            ],
+        ]
+    }
+    return text, markup
+
+
+def _build_memory_kb_list_ui(items: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    if not items:
+        return (
+            "📚 <b>В базе знаний (<code>bot_knowledge</code>) пока пусто.</b>\n\n"
+            "Нажми <b>«➕ Обучить факту»</b> или отправь <code>/learn текст</code>, чтобы бот запомнил нужную информацию "
+            "(например, правила провоза вела, логистику, ответы по кэмпам или партнёрам).",
+            {
+                "inline_keyboard": [
+                    [{"text": "➕ Обучить факту", "callback_data": "mem_kb_add"}],
+                    [{"text": "⬅️ Назад в память", "callback_data": "mem_home"}],
+                ]
+            },
+        )
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for it in items[:15]:
+        iid = int(it["id"])
+        title = (it.get("title") or "Заметка").strip()
+        reg = it.get("region") or "all"
+        reg_tag = "Все" if reg == "all" else format_regions_label(reg).split(",")[0].split()[-1]
+        kb_rows.append([
+            {
+                "text": f"#{iid} [{reg_tag}] {title[:36]}",
+                "callback_data": f"mem_kb_view:{iid}",
+            }
+        ])
+    kb_rows.append([
+        {"text": "➕ Обучить факту", "callback_data": "mem_kb_add"},
+        {"text": "⬅️ Назад в память", "callback_data": "mem_home"},
+    ])
+    return (
+        f"📚 <b>Что бот знает ({len(items)} записей)</b>\n\n"
+        "Нажми на любую запись, чтобы посмотреть полный текст, отредактировать или удалить:",
+        {"inline_keyboard": kb_rows},
+    )
+
+
+def _build_memory_gaps_ui(gaps: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    if not gaps:
+        return (
+            "❓ <b>Открытых пробелов спроса сейчас нет!</b>\n\n"
+            "Как только райдеры зададут помощнику вопрос, на который в базе не окажется точных данных, "
+            "бот зафиксирует его здесь и подскажет, чего именно не хватило (источника, факта или партнёра).",
+            {"inline_keyboard": [[{"text": "⬅️ Назад в память", "callback_data": "mem_home"}]]},
+        )
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for g in gaps[:15]:
+        gid = int(g["id"])
+        cnt = int(g.get("ask_count") or 1)
+        rtype = g.get("reason_type") or "knowledge"
+        ico = "📡" if rtype == "source" else ("🛠" if rtype == "partner" else "📚")
+        q_short = (g.get("question") or "").strip().replace("\n", " ")[:34]
+        kb_rows.append([
+            {
+                "text": f"{ico} ×{cnt} • {q_short}",
+                "callback_data": f"mem_gap_view:{gid}",
+            }
+        ])
+    kb_rows.append([{"text": "⬅️ Назад в память", "callback_data": "mem_home"}])
+    return (
+        f"❓ <b>Чему бот просит его научить ({len(gaps)} пробелов)</b>\n\n"
+        "Отсортировано по частоте запросов райдеров. Нажми на пункт, чтобы обучить бота или добавить источник:",
+        {"inline_keyboard": kb_rows},
+    )
 
 
 def _build_topics_rows(selected: List[str], cb_prefix: str) -> List[List[Dict[str, Any]]]:
@@ -2877,6 +3261,56 @@ async def handle_text(session: ClientSession, message: dict):
                     link_preview_options=build_digest_cover_preview(topic),
                 )
                 return
+            if mode == "mem_add_kb":
+                gap_id = pending.get("gap_id")
+                kb_reg = pending.get("region") or "all"
+                saved_kb, kb_err = await aggregator.sb_add_knowledge(session, text, topic="general", region=kb_reg)
+                if not saved_kb:
+                    await send_message(session, chat_id, f"⚠️ Не удалось сохранить в память:\n<code>{html.escape(kb_err)}</code>", message_thread_id=thread_id)
+                    return
+                gap_note = ""
+                if gap_id:
+                    await aggregator.sb_update_gap_status(session, int(gap_id), "resolved")
+                    gap_note = f"\n• Пробел #{gap_id} отмечен как закрытый ✅"
+                await send_message(
+                    session,
+                    chat_id,
+                    f"🧠 <b>Запомнил новый факт (#{saved_kb['id']})!</b>\n"
+                    f"• Заголовок: <b>{html.escape(saved_kb.get('title') or '')}</b>\n"
+                    f"• Регион: <b>{html.escape(format_regions_label(kb_reg))}</b>{gap_note}\n\n"
+                    "Теперь помощник будет использовать эту информацию при ответах райдерам.",
+                    reply_markup={
+                        "inline_keyboard": [
+                            [
+                                {"text": "📚 Что бот знает", "callback_data": "mem_kb_list"},
+                                {"text": "🧠 В память", "callback_data": "mem_home"},
+                            ]
+                        ]
+                    },
+                    message_thread_id=thread_id,
+                )
+                return
+            if mode == "mem_edit_kb":
+                item_id = int(pending.get("item_id") or 0)
+                ok_upd = await aggregator.sb_update_knowledge(session, item_id, text)
+                if not ok_upd:
+                    await send_message(session, chat_id, f"⚠️ Не удалось обновить заметку #{item_id}.", message_thread_id=thread_id)
+                    return
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ <b>Заметка #{item_id} в памяти обновлена!</b>",
+                    reply_markup={
+                        "inline_keyboard": [
+                            [
+                                {"text": f"👁 Открыть #{item_id}", "callback_data": f"mem_kb_view:{item_id}"},
+                                {"text": "📚 Все заметки", "callback_data": "mem_kb_list"},
+                            ]
+                        ]
+                    },
+                    message_thread_id=thread_id,
+                )
+                return
 
         if text.startswith("/test_105"):
             set_res = await setup_bot_settings(session)
@@ -3299,6 +3733,44 @@ async def handle_text(session: ClientSession, message: dict):
             await send_message(session, chat_id, r_txt, reply_markup=r_kb, message_thread_id=thread_id)
             return
 
+        if text.startswith("/cancel"):
+            PENDING_INPUT.pop(user_id, None)
+            PENDING_DIGEST.pop(user_id, None)
+            PENDING_BROADCAST.pop(user_id, None)
+            await send_message(session, chat_id, "✅ Текущий режим ввода сброшен.", message_thread_id=thread_id)
+            return
+
+        if text.startswith("/memory"):
+            m_txt, m_kb = await build_memory_home_ui(session)
+            await send_message(session, chat_id, m_txt, reply_markup=m_kb, message_thread_id=thread_id)
+            return
+
+        if text.startswith("/learn"):
+            parts = text.split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                PENDING_INPUT[user_id] = {"mode": "mem_add_kb", "gap_id": None, "region": "all"}
+                await send_message(
+                    session,
+                    chat_id,
+                    "🧠 <b>Обучение бота новому факту</b>\n\n"
+                    "Отправь следующим сообщением текст заметки (можно в формате <code>Заголовок: суть</code>) — я сохраню её в память <code>bot_knowledge</code>:",
+                    reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
+                    message_thread_id=thread_id,
+                )
+                return
+            saved_kb, kb_err = await aggregator.sb_add_knowledge(session, parts[1].strip(), topic="general", region="all")
+            if saved_kb:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"🧠 <b>Запомнил факт #{saved_kb['id']}!</b>\n• <b>{html.escape(saved_kb.get('title') or '')}</b>",
+                    reply_markup={"inline_keyboard": [[{"text": "🧠 Открыть память", "callback_data": "mem_home"}]]},
+                    message_thread_id=thread_id,
+                )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(kb_err)}</code>", message_thread_id=thread_id)
+            return
+
         if text.startswith("/set_partner_tg"):
             parts = text.split()
             if len(parts) < 3:
@@ -3451,6 +3923,11 @@ async def handle_text(session: ClientSession, message: dict):
                 return
         text_ui, markup = get_overview_ui()
         await send_message(session, chat_id, text_ui, reply_markup=markup, message_thread_id=thread_id)
+        return
+
+    if text and not text.startswith("/"):
+        await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
+        return
 
 
 async def handle_callback_query(session: ClientSession, callback_query: dict):
@@ -3495,6 +3972,227 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif data == "nav_invite":
         t, m = get_invite_friend_ui()
         await edit_message(session, chat_id, msg_id, t, m)
+    elif data == "ai_menu":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        t_ai, m_ai = get_concierge_menu_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ai, m_ai)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ai_q:"):
+        q_key = data.split(":", 1)[1].strip()
+        await sb_ensure_subscriber(session, user)
+        if q_key == "nutrition":
+            nutrition.CALC_STATE[user_id] = {}
+            t_ui, m_ui = nutrition.get_step1_format_ui()
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        if q_key == "camps":
+            if not CAMPS_DATA:
+                await load_remote_data()
+            t_ui, m_ui = get_camps_ui(0)
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        quick_map = {
+            "weekend_road": "Какие выезды по шоссе планируются на эти выходные в моём регионе?",
+            "online": "Покажи ближайшие онлайн-заезды и гонки на велостанках.",
+        }
+        q_txt = quick_map.get(q_key)
+        if q_txt:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ищу ответ…"})
+            await handle_concierge_query(session, chat_id, user, q_txt, thread_id=thread_id)
+            return
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_home":
+        m_txt, m_kb = await build_memory_home_ui(session)
+        await edit_message(session, chat_id, msg_id, m_txt, m_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_kb_list":
+        items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
+        t_kb, m_kb = _build_memory_kb_list_ui(items)
+        await edit_message(session, chat_id, msg_id, t_kb, m_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_view:"):
+        iid_s = data.split(":", 1)[1].strip()
+        item = await aggregator.sb_get_knowledge(session, int(iid_s)) if iid_s.isdigit() else None
+        if not item:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
+            return
+        reg_lbl = format_regions_label(item.get("region") or "all")
+        body = html.escape((item.get("content") or "").strip()[:3000])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"📚 <b>Заметка #{item['id']}</b>\n"
+            f"• Заголовок: <b>{html.escape(item.get('title') or '')}</b>\n"
+            f"• Регион: <b>{html.escape(reg_lbl)}</b>\n\n"
+            f"{body}",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "✏️ Редактировать", "callback_data": f"mem_kb_edit:{item['id']}"},
+                        {"text": "🗑 Удалить", "callback_data": f"mem_kb_del:{item['id']}"},
+                    ],
+                    [{"text": "⬅️ К списку фактов", "callback_data": "mem_kb_list"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_kb_add":
+        PENDING_INPUT[user_id] = {"mode": "mem_add_kb", "gap_id": None, "region": "all"}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду текст заметки"})
+        await send_message(
+            session,
+            chat_id,
+            "🧠 <b>Добавить факт в память бота</b>\n\n"
+            "Отправь следующим сообщением текст заметки (лучше в формате <code>Заголовок: суть факта</code>):",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_edit:"):
+        iid_s = data.split(":", 1)[1].strip()
+        item = await aggregator.sb_get_knowledge(session, int(iid_s)) if iid_s.isdigit() else None
+        if not item:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
+            return
+        PENDING_INPUT[user_id] = {"mode": "mem_edit_kb", "item_id": int(iid_s)}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду обновлённый текст"})
+        await send_message(
+            session,
+            chat_id,
+            f"✏️ <b>Редактирование заметки #{iid_s}</b>\n\n"
+            f"Скопируй текст ниже, поправь и отправь следующим сообщением:\n\n"
+            f"<pre>{html.escape((item.get('content') or '')[:3000])}</pre>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_del:"):
+        iid_s = data.split(":", 1)[1].strip()
+        if iid_s.isdigit():
+            await aggregator.sb_delete_knowledge(session, int(iid_s))
+        items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
+        t_kb, m_kb = _build_memory_kb_list_ui(items)
+        await edit_message(session, chat_id, msg_id, "🗑 Заметка удалена.\n\n" + t_kb, m_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Удалено"})
+        return
+    elif user_id == ADMIN_ID and data == "mem_input_cancel":
+        PENDING_INPUT.pop(user_id, None)
+        await edit_message(session, chat_id, msg_id, "❌ Ввод в память отменён.")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_gaps":
+        gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps)
+        await edit_message(session, chat_id, msg_id, t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_view:"):
+        gid_s = data.split(":", 1)[1].strip()
+        gap = await aggregator.sb_get_gap(session, int(gid_s)) if gid_s.isdigit() else None
+        if not gap:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Пробел не найден", "show_alert": True})
+            return
+        rtype_lbl = _GAP_TYPE_LABELS.get(gap.get("reason_type") or "knowledge", "📚 Не хватает данных")
+        reg_lbl = format_regions_label(gap.get("region") or "all")
+        note = (gap.get("reason_note") or "").strip() or "Бот не нашёл точного ответа в текущей базе."
+        uname = f"@{gap['username']}" if gap.get("username") else f"ID {gap.get('user_id') or '?'}"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"❓ <b>Пробел спроса #{gap['id']}</b> (спросили: <b>{gap.get('ask_count', 1)}×</b>)\n\n"
+            f"• <b>Вопрос райдера:</b> <i>«{html.escape(gap.get('question') or '')}»</i>\n"
+            f"• <b>Регион:</b> {html.escape(reg_lbl)} ({html.escape(uname)})\n"
+            f"• <b>Причина:</b> {html.escape(rtype_lbl)}\n"
+            f"• <b>Что нужно для обучения:</b> {html.escape(note)}",
+            {
+                "inline_keyboard": [
+                    [{"text": "✍️ Записать ответ в память", "callback_data": f"mem_gap_teach:{gap['id']}"}],
+                    [{"text": "📡 Добавить канал-источник", "callback_data": "ag_add_start"}],
+                    [
+                        {"text": "✅ Закрыть пробел", "callback_data": f"mem_gap_close:{gap['id']}"},
+                        {"text": "⬅️ К пробелам", "callback_data": "mem_gaps"},
+                    ],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_teach:"):
+        gid_s = data.split(":", 1)[1].strip()
+        gap = await aggregator.sb_get_gap(session, int(gid_s)) if gid_s.isdigit() else None
+        if not gap:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Пробел не найден", "show_alert": True})
+            return
+        PENDING_INPUT[user_id] = {
+            "mode": "mem_add_kb",
+            "gap_id": int(gid_s),
+            "region": gap.get("region") or "all",
+        }
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду ответ для памяти"})
+        await send_message(
+            session,
+            chat_id,
+            f"✍️ <b>Обучаем бота по пробелу #{gid_s}</b>\n\n"
+            f"Вопрос был: <i>«{html.escape(gap.get('question') or '')}»</i>\n\n"
+            "Напиши правильный факт/ответ следующим сообщением — я сохраню его в память <code>bot_knowledge</code> и автоматически закрою этот пробел:",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_close:"):
+        gid_s = data.split(":", 1)[1].strip()
+        if gid_s.isdigit():
+            await aggregator.sb_update_gap_status(session, int(gid_s), "resolved")
+        gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps)
+        await edit_message(session, chat_id, msg_id, "✅ Пробел закрыт.\n\n" + t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Закрыто"})
+        return
+    elif user_id == ADMIN_ID and data == "mem_briefs":
+        srcs = await aggregator.sb_list_sources(session, active_only=True)
+        briefed = [s for s in srcs if (s.get("custom_prompt") or "").strip()]
+        lines = [f"📡 <b>Источники и партнёрские брифы ({len(srcs)} активных)</b>\n"]
+        if briefed:
+            lines.append("<b>💼 Что бот помнит по партнёрам:</b>")
+            for s in briefed:
+                lbl = aggregator.format_source_label(s["channel_username"], s.get("source_type") or "channel")
+                lines.append(f"• <code>{html.escape(lbl)}</code>:\n  <i>{html.escape((s.get('custom_prompt') or '').strip()[:260])}</i>")
+        else:
+            lines.append("<i>Партнёрских брифов пока нет. Добавить: <code>/set_brief @канал текст</code></i>")
+        # Сводка покрытия по регионам
+        reg_counts: Dict[str, int] = {}
+        for s in srcs:
+            r_raw = (s.get("region") or "all").strip().lower()
+            for r_part in [p.strip() for p in r_raw.split(",") if p.strip()]:
+                reg_counts[r_part] = reg_counts.get(r_part, 0) + 1
+        if reg_counts:
+            lines.append("\n<b>🌍 Покрытие источниками по регионам:</b>")
+            for rk, rcnt in sorted(reg_counts.items(), key=lambda x: -x[1]):
+                lines.append(f"• {html.escape(format_regions_label(rk))}: <b>{rcnt}</b>")
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "\n".join(lines)[:3950],
+            {
+                "inline_keyboard": [
+                    [{"text": "📡 Управление источниками", "callback_data": "ag_sources"}],
+                    [{"text": "⬅️ Назад в память", "callback_data": "mem_home"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
     elif data.startswith("nav_cal:"):
         _, y, m = data.split(":")
         t, markup = get_calendar_ui(int(y), int(m))
