@@ -565,7 +565,14 @@ def parse_rss_xml(
 
     for item in items:
         title = _strip_html(_child_text(item, ("title",)))
-        desc = _strip_html(_child_text(item, ("description", "summary", "content")))
+        raw_desc = _child_text(item, ("description", "summary", "content"))
+        if not raw_desc:
+            # YouTube Atom RSS хранит описание ролика внутри <media:group><media:description>
+            for sub in item.iter():
+                if sub is not item and _local_tag(sub) in ("description", "summary", "content") and sub.text:
+                    raw_desc = sub.text.strip()
+                    break
+        desc = _strip_html(raw_desc)
         link = _child_text(item, ("link",))
         if not link:
             for ch in item:
