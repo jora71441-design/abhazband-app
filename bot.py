@@ -53,12 +53,20 @@ AGGREGATOR_HOURS = (10, 17)
 DIGEST_WEEKDAYS: Dict[str, set] = {
     "road": {0, 2, 4},         # Пн, Ср, Пт
     "gravel": {1, 3, 5},       # Вт, Чт, Сб
-    "tech": {0},               # Пн
+    "tech": {0, 5},            # Пн (Шоссе), Сб (Гравел)
     "nutrition": {1},          # Вт
     "online": {2},             # Ср
     "local_clubs": {2, 3},     # Ср–Чт (под выходные)
     "deals": {4},              # Пт (для мгновенных — ежедневно 09:00–22:00 МСК)
     "photo": {6},              # Вс
+}
+TECH_PROFILE_WEEKDAYS: Dict[str, set] = {
+    "road": {0},               # Пн — Железо и тесты: Шоссе
+    "gravel": {5},             # Сб — Железо и тесты: Гравел
+}
+TECH_PROFILE_LABELS: Dict[str, str] = {
+    "road": "🛣️ Шоссе (Пн)",
+    "gravel": "🪨 Гравел (Сб)",
 }
 
 DIGEST_TOPICS: List[Tuple[str, str, str]] = [
@@ -961,6 +969,8 @@ async def sb_get_latest_digest(
     url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&order=id.desc&limit=1"
     if region and topic in REGIONAL_TOPICS:
         url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&region=in.(all,{urllib.parse.quote(region)})&order=id.desc&limit=1"
+    elif topic == "tech" and region in ("road", "gravel"):
+        url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.tech&region=eq.{urllib.parse.quote(region)}&order=id.desc&limit=1"
     try:
         async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
             if resp.status == 200:
@@ -1040,6 +1050,9 @@ async def sb_get_pending_subscribers(
                     if topic in REGIONAL_TOPICS and digest_region and digest_region != "all":
                         if (r.get("region") or "sochi_abhazia") != digest_region:
                             continue
+                    if topic == "tech" and digest_region in ("road", "gravel"):
+                        if digest_region not in _parse_profiles(r.get("riding_profiles")):
+                            continue
                     if not instant_only and max_hour is not None and topic == "deals":
                         is_inst = bool(r.get("deals_instant", False))
                         user_h = int(r.get("digest_hour") or 10)
@@ -1049,7 +1062,8 @@ async def sb_get_pending_subscribers(
                         elif user_h > int(max_hour):
                             continue
                     sent_map = _parse_last_sent_ids(r.get("last_sent_ids"))
-                    last_id = sent_map.get(topic, 0)
+                    sent_key = f"tech_{digest_region}" if (topic == "tech" and digest_region in ("road", "gravel")) else topic
+                    last_id = sent_map.get(sent_key, 0)
                     if topic == "road":
                         last_id = max(last_id, int(r.get("last_sent_road_id") or 0))
                     elif topic == "gravel":
@@ -1346,8 +1360,12 @@ def format_digest_text(
     topic: str,
     raw_content: str,
     published_at: Optional[datetime.datetime] = None,
+    tech_profile: Optional[str] = None,
 ) -> str:
     em, title = TOPIC_META.get(topic, ("📰", "Велодайджест"))
+    if topic == "tech" and tech_profile in ("road", "gravel"):
+        prof_name = "Шоссе" if tech_profile == "road" else "Гравел"
+        title = f"{title} ({prof_name})"
     header = f"{em} <b>Велодайджест Abhaz Band • {html.escape(title)}</b>"
     date_label = _format_msk_date_label(published_at)
     pretty_body = _beautify_digest_body(raw_content, topic)
@@ -1438,10 +1456,11 @@ async def send_digest_to_user(
     raw_content: str,
     published_at: Optional[datetime.datetime] = None,
     user_profiles: Optional[List[str]] = None,
+    tech_profile: Optional[str] = None,
 ) -> Tuple[bool, bool]:
     """Отправляет дайджест в ветку «📰 Велодайджест» с разбивкой на части. Возвращает (ok, is_blocked)."""
     filtered_content = _filter_digest_by_profiles(raw_content, topic, user_profiles)
-    full_text = format_digest_text(topic, filtered_content, published_at=published_at)
+    full_text = format_digest_text(topic, filtered_content, published_at=published_at, tech_profile=tech_profile)
     chunks = _split_text_chunks(full_text)
     kb = digest_footer_keyboard(topic=topic, raw_content=raw_content)
     cover_preview = build_digest_cover_preview(topic)
@@ -1490,10 +1509,20 @@ async def deliver_digest_batch(
     for u in users:
         uid = int(u["user_id"])
         pub_dt = _parse_iso_dt(digest_row.get("created_at"))
-        ok, is_blk = await send_digest_to_user(session, uid, topic, content, published_at=pub_dt, user_profiles=_parse_profiles(u.get("riding_profiles")))
+        t_prof = digest_region if (topic == "tech" and digest_region in ("road", "gravel")) else None
+        ok, is_blk = await send_digest_to_user(
+            session,
+            uid,
+            topic,
+            content,
+            published_at=pub_dt,
+            user_profiles=_parse_profiles(u.get("riding_profiles")),
+            tech_profile=t_prof,
+        )
         if ok:
             sent_map = _parse_last_sent_ids(u.get("last_sent_ids"))
-            sent_map[topic] = digest_id
+            sent_key = f"tech_{t_prof}" if t_prof else topic
+            sent_map[sent_key] = digest_id
             upd: Dict[str, Any] = {"last_sent_ids": sent_map}
             if topic == "road":
                 upd["last_sent_road_id"] = digest_id
@@ -1641,6 +1670,26 @@ async def digest_scheduler_loop():
             today_wd = now_msk.weekday()
             async with ClientSession() as session:
                 for topic, _, _ in DIGEST_TOPICS:
+                    if topic == "tech":
+                        for t_prof, prof_days in TECH_PROFILE_WEEKDAYS.items():
+                            if today_wd not in prof_days:
+                                continue
+                            latest = await sb_get_latest_digest(session, "tech", region=t_prof)
+                            if not latest:
+                                continue
+                            sent, blocked = await deliver_digest_batch(
+                                session,
+                                "tech",
+                                latest,
+                                max_hour=now_msk.hour,
+                                instant_only=False,
+                            )
+                            if sent or blocked:
+                                logging.info(
+                                    f"📰 Дайджест (tech/{t_prof} #{latest['id']}, sched): "
+                                    f"доставлено={sent}, заблокировали={blocked}"
+                                )
+                        continue
                     is_scheduled_day = today_wd in DIGEST_WEEKDAYS.get(topic, set())
                     instant_fallback = (topic == "deals" and not is_scheduled_day and 9 <= now_msk.hour < 22)
                     if not is_scheduled_day and not instant_fallback:
@@ -1962,6 +2011,40 @@ def get_deals_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
                 "text": "⚡ Режим: Мгновенно (переключить на расписание)" if is_inst else "⏰ Режим: По расписанию (включить ⚡ Мгновенно)",
                 "callback_data": "dg_deals_inst",
             }
+        ],
+        [{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}],
+    ]
+    return text, {"inline_keyboard": rows}
+
+
+def get_tech_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
+    topics = _parse_topics(sub.get("digest_topics") if sub else None)
+    is_on = "tech" in topics
+    selected_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    status_lbl = "🔔 Включена" if is_on else "🔕 Отключена"
+    text = (
+        "⚙️ <b>Железо и тесты — 2 профильных выпуска в неделю</b>\n\n"
+        f"• Рубрика: <b>{status_lbl}</b>\n"
+        "• <b>Пн</b> — Шоссе (патенты, тесты сликов, азиатский R&D + подбор байков)\n"
+        "• <b>Сб</b> — Гравел (покрышки 45–50 мм, 1x13, байкпакинг + подбор гравийников)\n\n"
+        "Выбери, какие профили железа тебе присылать:"
+    )
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {
+                "text": "✅ Рубрика «Железо и тесты» включена" if is_on else "⬜ Включить «Железо и тесты»",
+                "callback_data": "dg_tech_toggle",
+            }
+        ],
+        [
+            {
+                "text": f"{'✅' if 'road' in selected_profiles else '⬜'} 🛣️ Шоссе (Пн)",
+                "callback_data": "dg_tech_prof:road",
+            },
+            {
+                "text": f"{'✅' if 'gravel' in selected_profiles else '⬜'} 🪨 Гравел (Сб)",
+                "callback_data": "dg_tech_prof:gravel",
+            },
         ],
         [{"text": "⬅️ Назад к настройкам", "callback_data": "dg_menu"}],
     ]
@@ -3384,6 +3467,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await edit_message(session, chat_id, msg_id, t_ui, m_ui)
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
             return
+        if topic == "tech":
+            t_ui, m_ui = get_tech_settings_ui(sub)
+            await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         if topic in topics:
             topics = [t for t in topics if t != topic]
@@ -3448,6 +3536,37 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             "answerCallbackQuery",
             {"callback_query_id": cb_id, "text": "⚡ Включены мгновенные акции!" if new_inst else "⏰ Акции переведены на расписание"},
         )
+        return
+    elif data == "dg_tech_toggle":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        if "tech" in topics:
+            topics = [t for t in topics if t != "tech"]
+            toast = "Рубрика «Железо и тесты» отключена"
+        else:
+            topics.append("tech")
+            toast = "Рубрика «Железо и тесты» включена"
+        await sb_update_subscriber(session, user_id, {"digest_topics": topics})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_tech_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast})
+        return
+    elif data.startswith("dg_tech_prof:"):
+        prof = data.split(":", 1)[1]
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        if prof in profs and len(profs) > 1:
+            profs = [p for p in profs if p != prof]
+        elif prof in ("road", "gravel") and prof not in profs:
+            profs.append(prof)
+        await sb_update_subscriber(session, user_id, {"riding_profiles": profs})
+        sub = await sb_get_subscriber(session, user_id)
+        t_ui, m_ui = get_tech_settings_ui(sub)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Профиль железа обновлён"})
         return
     elif data == "dg_lc_toggle":
         await sb_ensure_subscriber(session, user)
@@ -4166,14 +4285,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, "❌ Загрузка дайджеста отменена.")
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
-    elif user_id == ADMIN_ID and data == "dg_blend_tech":
+    elif user_id == ADMIN_ID and data.startswith("dg_blend_tech:"):
+        tech_prof = data.split(":", 1)[1].strip().lower()
+        if tech_prof not in ("road", "gravel"):
+            tech_prof = "road"
         raw_text = PENDING_DIGEST.pop(user_id, None)
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
             return
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Склеиваю с @liferidelife…"})
-        await edit_message(session, chat_id, msg_id, "⏳ Подтягиваю свежие посты из @liferidelife и собираю нативный черновик через Gemini…")
-        draft, b_info = await aggregator.blend_tech_digest_with_liferidelife(session, raw_text)
+        prof_lbl = TECH_PROFILE_LABELS.get(tech_prof, tech_prof)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Склеиваю под {prof_lbl}…"})
+        await edit_message(session, chat_id, msg_id, f"⏳ Подтягиваю профильные лоты из @liferidelife ({html.escape(prof_lbl)}) и собираю черновик через Gemini…")
+        draft, b_info = await aggregator.blend_tech_digest_with_liferidelife(session, raw_text, profile=tech_prof)
         if not draft:
             err_txt = b_info.get("error") or "Неизвестная ошибка"
             await edit_message(session, chat_id, msg_id, f"⚠️ Не удалось собрать склейку:\n<code>{html.escape(str(err_txt))}</code>")
@@ -4181,13 +4304,13 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         d_id = int(draft["id"])
         lrl_cnt = int(b_info.get("lrl_posts") or 0)
         lrl_note = (
-            f"• Свежих постов из @liferidelife учтено: <b>{lrl_cnt}</b>"
+            f"• Просмотрено постов в @liferidelife: <b>{lrl_cnt}</b> (отбор строго под {html.escape(prof_lbl)})"
             if lrl_cnt > 0
-            else "• Новых постов в @liferidelife не было — добавлена мягкая экспертная подводка."
+            else "• Постов в @liferidelife не получено — добавлена мягкая экспертная подводка."
         )
-        formatted = format_digest_text("tech", draft.get("content") or "")
+        formatted = format_digest_text("tech", draft.get("content") or "", tech_profile=tech_prof)
         header = (
-            f"🤖 <b>Черновик дайджеста #{d_id} (склейка tech + LifeRideLife)</b>\n"
+            f"🤖 <b>Черновик дайджеста #{d_id} • {html.escape(prof_lbl)}</b>\n"
             f"{lrl_note}\n\n"
         )
         await edit_message(
@@ -4201,15 +4324,23 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif user_id == ADMIN_ID and (data.startswith("dg_save:") or data.startswith("dg_save_raw:")):
         is_raw = data.startswith("dg_save_raw:")
-        topic = data.split(":", 1)[1]
+        rest = data.split(":", 1)[1]
+        if ":" in rest:
+            topic, save_region = rest.split(":", 1)
+        else:
+            topic, save_region = rest, "all"
         if not is_raw and topic == "tech":
             if not PENDING_DIGEST.get(user_id):
                 await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
                 return
             kb_tech = {
                 "inline_keyboard": [
-                    [{"text": "✨ Склеить с @liferidelife (в черновик)", "callback_data": "dg_blend_tech"}],
-                    [{"text": "💾 Сохранить как есть (без склейки)", "callback_data": "dg_save_raw:tech"}],
+                    [{"text": "🛣️ Склеить под Шоссе (Пн) + @liferidelife", "callback_data": "dg_blend_tech:road"}],
+                    [{"text": "🪨 Склеить под Гравел (Сб) + @liferidelife", "callback_data": "dg_blend_tech:gravel"}],
+                    [
+                        {"text": "💾 Как есть (Шоссе)", "callback_data": "dg_save_raw:tech:road"},
+                        {"text": "💾 Как есть (Гравел)", "callback_data": "dg_save_raw:tech:gravel"},
+                    ],
                     [{"text": "❌ Отмена", "callback_data": "dg_cancel"}],
                 ]
             }
@@ -4217,9 +4348,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 session,
                 chat_id,
                 msg_id,
-                "⚙️ <b>Железо и тесты — способ сохранения</b>\n\n"
-                "• <b>✨ Склеить с @liferidelife</b> — бот подтянет свежие лоты из канала и нативно вплетёт 1–2 варианта в твою тех-выжимку, открыв готовый черновик.\n"
-                "• <b>💾 Сохранить как есть</b> — сразу положит текст в очередь без изменений.",
+                "⚙️ <b>Железо и тесты — выбери профиль выпуска</b>\n\n"
+                "• <b>🛣️ Шоссе (Пн)</b> — вплетёт 1–2 шоссейных байка/комплекта из @liferidelife и поставит выпуск на понедельник.\n"
+                "• <b>🪨 Гравел (Сб)</b> — вплетёт 1–2 гравийника/олл-роуд из @liferidelife и поставит выпуск на субботу.",
                 kb_tech,
             )
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
@@ -4228,7 +4359,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
             return
-        row, err = await sb_save_digest(session, topic, raw_text)
+        row, err = await sb_save_digest(session, topic, raw_text, region=save_region)
         if not row:
             await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка сохранения в Supabase:\n<code>{html.escape(err)}</code>")
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ошибка"})
