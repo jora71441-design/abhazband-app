@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import email.utils
 import html
@@ -5,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
@@ -47,8 +49,9 @@ TOPIC_PROMPTS: Dict[str, str] = {
         "гонки, маршруты, новинки, экспедиции."
     ),
     "local_clubs": (
-        "Рубрика: Клубы региона и живые события. Отбери анонсы предстоящих уличных выездов, коферайд-встреч, "
-        "тренировок, кэмпов, гонок и важные клубные новости региона. "
+        "Рубрика: Клубы региона и живые события. Отбирай ТОЛЬКО анонсы предстоящих живых выездов, "
+        "коферайд-встреч, тренировок, кэмпов и гонок. СТРОГО отбрасывай любые товары, мерч, крепления, "
+        "держатели, аксессуары и продажи (даже клубные). "
         "ОБЯЗАТЕЛЬНО начинай каждый пункт с тега профиля в квадратных скобках: [Шоссе], [Гравел], [МТБ] "
         "или [Все] (если подходит всем). Пример: [Шоссе] Выезд на Рицу: старт в 08:00... "
         "Сохраняй даты, локацию, дистанцию/набор (если указаны) и ссылку на оригинальный пост."
@@ -657,15 +660,92 @@ async def fetch_rss_posts(
     last_ts: int,
     topic: str,
 ) -> Tuple[List[dict], int, Optional[str]]:
-    try:
-        async with session.get(feed_url, headers={"User-Agent": USER_AGENT}, timeout=20) as resp:
-            if resp.status != 200:
-                return [], last_ts, f"RSS HTTP {resp.status} для {format_source_label(feed_url, 'rss')}"
-            xml_body = await resp.text()
-            posts, max_ts = parse_rss_xml(xml_body, feed_url, last_ts, topic)
-            return posts, max_ts, None
-    except Exception as exc:
-        return [], last_ts, f"Ошибка чтения RSS {format_source_label(feed_url, 'rss')}: {exc}"
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+    }
+    label = format_source_label(feed_url, "rss")
+    last_err = ""
+    for attempt in range(2):
+        try:
+            async with session.get(feed_url, headers=headers, timeout=25) as resp:
+                if resp.status in (429, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(2.0)
+                    continue
+                if resp.status != 200:
+                    return [], last_ts, f"RSS HTTP {resp.status} для {label}"
+                xml_body = await resp.text()
+                posts, max_ts = parse_rss_xml(xml_body, feed_url, last_ts, topic)
+                return posts, max_ts, None
+        except Exception as exc:
+            err_detail = str(exc).strip() or type(exc).__name__
+            last_err = f"Ошибка чтения RSS {label}: {err_detail}"
+            if attempt == 0:
+                await asyncio.sleep(1.5)
+    return [], last_ts, last_err
+
+
+_GEMINI_LOCK = asyncio.Lock()
+_GEMINI_LAST_CALL_TS: float = 0.0
+_GEMINI_MIN_INTERVAL_SEC: float = 4.5
+
+
+async def _call_gemini_text(
+    session: ClientSession,
+    api_key: str,
+    model: str,
+    payload: Dict[str, Any],
+    timeout: int = 45,
+    err_prefix: str = "Gemini API",
+) -> Tuple[Optional[str], Optional[str]]:
+    """Единый вызов Gemini API с паузой между запросами (защита от 429 RPM) и авто-повтором при 429."""
+    global _GEMINI_LAST_CALL_TS
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+
+    req_payload = dict(payload)
+    gen_cfg = dict(req_payload.get("generationConfig") or {})
+    if "2.5" in model and "thinkingConfig" not in gen_cfg:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    req_payload["generationConfig"] = gen_cfg
+
+    for attempt in range(3):
+        async with _GEMINI_LOCK:
+            now_mono = time.monotonic()
+            wait_gap = _GEMINI_MIN_INTERVAL_SEC - (now_mono - _GEMINI_LAST_CALL_TS)
+            if wait_gap > 0:
+                await asyncio.sleep(wait_gap)
+            _GEMINI_LAST_CALL_TS = time.monotonic()
+
+        try:
+            async with session.post(url, json=req_payload, timeout=timeout) as resp:
+                if resp.status == 429:
+                    err_txt = await resp.text()
+                    if attempt < 2:
+                        retry_hdr = (resp.headers.get("Retry-After") or "").strip()
+                        delay = float(retry_hdr) if retry_hdr.isdigit() else (16.0 * (attempt + 1))
+                        logging.warning(f"{err_prefix} 429 rate-limit, retry {attempt + 1}/2 after {delay}s")
+                        await asyncio.sleep(min(delay, 45.0))
+                        continue
+                    return None, f"{err_prefix} 429: {err_txt[:220]}"
+                if resp.status != 200:
+                    err_txt = await resp.text()
+                    return None, f"{err_prefix} {resp.status}: {err_txt[:220]}"
+                data = await resp.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    return None, f"{err_prefix} вернул пустой ответ."
+                parts = candidates[0].get("content", {}).get("parts") or []
+                out_text = "".join(p.get("text", "") for p in parts).strip()
+                if not out_text:
+                    return None, f"{err_prefix} вернул пустой текст."
+                return out_text, None
+        except Exception as exc:
+            err_detail = str(exc).strip() or type(exc).__name__
+            if attempt == 0:
+                await asyncio.sleep(2.0)
+                continue
+            return None, f"Ошибка запроса к {err_prefix}: {err_detail}"
+    return None, f"{err_prefix}: превышено число попыток"
 
 
 # ==================== GEMINI FLASH РЕДАКТОР ====================
@@ -714,30 +794,17 @@ async def generate_digest_with_gemini(
         f"{posts_blob}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.5, "maxOutputTokens": 1200},
     }
-
-    try:
-        async with session.post(url, json=payload, timeout=35) as resp:
-            if resp.status != 200:
-                err_txt = await resp.text()
-                return None, f"Gemini API {resp.status}: {err_txt[:220]}"
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                return None, "Gemini вернул пустой ответ."
-            parts = candidates[0].get("content", {}).get("parts") or []
-            out_text = "".join(p.get("text", "") for p in parts).strip()
-            # Убираем случайную markdown-разметку, если модель всё-таки вставила
-            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
-            if not out_text or out_text.upper() == "EMPTY":
-                return "EMPTY", None
-            return out_text, None
-    except Exception as exc:
-        return None, f"Ошибка запроса к Gemini: {exc}"
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini API")
+    if err or not out_text:
+        return None, err
+    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
+    if out_text.upper() == "EMPTY":
+        return "EMPTY", None
+    return out_text, None
 
 
 async def generate_multi_topic_drafts_with_gemini(
@@ -797,7 +864,6 @@ async def generate_multi_topic_drafts_with_gemini(
         f"{posts_blob}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -806,29 +872,21 @@ async def generate_multi_topic_drafts_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-
+    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini API")
+    if err or not raw_json:
+        return {}, err
     try:
-        async with session.post(url, json=payload, timeout=40) as resp:
-            if resp.status != 200:
-                err_txt = await resp.text()
-                return {}, f"Gemini API {resp.status}: {err_txt[:220]}"
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                return {}, "Gemini вернул пустой ответ."
-            parts = candidates[0].get("content", {}).get("parts") or []
-            raw_json = "".join(p.get("text", "") for p in parts).strip()
-            raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
-            parsed = json.loads(raw_json)
-            if not isinstance(parsed, dict):
-                return {}, "Gemini вернул не JSON-объект."
-            result: Dict[str, str] = {}
-            allowed_multi_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
-            for k, v in parsed.items():
-                if k in allowed_multi_keys and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
-                    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip())
-                    result[k] = cleaned
-            return result, None
+        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            return {}, "Gemini вернул не JSON-объект."
+        result: Dict[str, str] = {}
+        allowed_multi_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
+        for k, v in parsed.items():
+            if k in allowed_multi_keys and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
+                cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+                result[k] = cleaned
+        return result, None
     except Exception as exc:
         return {}, f"Ошибка разбора JSON от Gemini: {exc}"
 
@@ -869,28 +927,15 @@ async def merge_drafts_with_gemini(
         "7. НЕ пиши заголовок рубрики в первой строке (никаких «Рубрика: ...»), вступлений и хэштегов. НЕ используй Markdown (**, __, ##, *) и HTML-теги."
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1400},
     }
-    try:
-        async with session.post(url, json=payload, timeout=40) as resp:
-            if resp.status != 200:
-                err_txt = await resp.text()
-                return None, f"Gemini merge API {resp.status}: {err_txt[:200]}"
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                return None, "Gemini merge вернул пустой ответ."
-            parts = candidates[0].get("content", {}).get("parts") or []
-            out_text = "".join(p.get("text", "") for p in parts).strip()
-            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
-            if not out_text:
-                return None, "Gemini merge вернул пустой текст."
-            return out_text, None
-    except Exception as exc:
-        return None, f"Ошибка Gemini merge: {exc}"
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini merge API")
+    if err or not out_text:
+        return None, err
+    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
+    return out_text, None
 
 
 async def sb_upsert_or_merge_draft(
@@ -1161,32 +1206,15 @@ async def blend_tech_digest_with_liferidelife(
         "4. Общий объём — до 1800–2200 символов, чтобы выпуск читался на одном дыхании."
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.5, "maxOutputTokens": 1400},
     }
-
-    try:
-        async with session.post(url, json=payload, timeout=40) as resp:
-            if resp.status != 200:
-                err_txt = await resp.text()
-                info["error"] = f"Gemini API {resp.status}: {err_txt[:220]}"
-                return None, info
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                info["error"] = "Gemini вернул пустой ответ."
-                return None, info
-            parts = candidates[0].get("content", {}).get("parts") or []
-            out_text = "".join(p.get("text", "") for p in parts).strip()
-            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
-            if not out_text:
-                info["error"] = "Gemini вернул пустой текст."
-                return None, info
-    except Exception as exc:
-        info["error"] = f"Ошибка запроса к Gemini: {exc}"
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini API")
+    if err or not out_text:
+        info["error"] = err or "Gemini вернул пустой ответ."
         return None, info
+    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
 
     saved = await sb_upsert_or_merge_draft(session, "tech", eff_profile, out_text)
     if not saved:
@@ -1201,6 +1229,7 @@ def draft_review_keyboard(draft_id: int) -> Dict[str, Any]:
         "inline_keyboard": [
             [{"text": "✅ В расписание (по часам юзеров)", "callback_data": f"ag_pub_sched:{draft_id}"}],
             [{"text": "🚀 Опубликовать и отправить сейчас", "callback_data": f"ag_pub_now:{draft_id}"}],
+            [{"text": "🔍 Сравнить с прошлым выпуском", "callback_data": f"ag_cmp_last:{draft_id}"}],
             [
                 {"text": "✏️ Редактировать", "callback_data": f"ag_edit:{draft_id}"},
                 {"text": "🗑 Пропустить", "callback_data": f"ag_skip:{draft_id}"},
