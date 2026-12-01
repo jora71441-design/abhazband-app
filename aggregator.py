@@ -865,7 +865,8 @@ async def merge_drafts_with_gemini(
         "3. Удали любые события, анонсы или акции, дата которых УЖЕ ПРОШЛА до сегодняшней даты.\n"
         "4. Сохраняй безусловный приоритет событий Abhaz Band и лотов/подводок LifeRideLife.\n"
         "5. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения.\n"
-        "6. НЕ используй Markdown (**, __, ##, * в начале строки) и HTML-теги — только чистый текст. Без вступлений и хэштегов."
+        "6. ОБЯЗАТЕЛЬНО сохраняй все ссылки (URL https://...) из исходных пунктов в конце соответствующих пунктов — не удаляй их!\n"
+        "7. НЕ пиши заголовок рубрики в первой строке (никаких «Рубрика: ...»), вступлений и хэштегов. НЕ используй Markdown (**, __, ##, *) и HTML-теги."
     )
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -1062,7 +1063,15 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                 else:
                     stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
 
-    return created_drafts, stats
+    # Убираем дубли, если один и тот же черновик-копилка обновился дважды за один прогон
+    dedup_map: Dict[int, dict] = {}
+    for d in created_drafts:
+        did = int(d.get("id") or 0)
+        if did:
+            dedup_map[did] = d
+    final_drafts = list(dedup_map.values()) if dedup_map else created_drafts
+    stats["drafts_created"] = len(final_drafts)
+    return final_drafts, stats
 
 
 # ==================== НАТИВНАЯ СКЛЕЙКА TECH + @LIFERIDELIFE ====================
