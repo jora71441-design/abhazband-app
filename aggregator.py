@@ -704,6 +704,111 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
     return created_drafts, stats
 
 
+# ==================== НАТИВНАЯ СКЛЕЙКА TECH + @LIFERIDELIFE ====================
+async def blend_tech_digest_with_liferidelife(
+    session: ClientSession,
+    world_tech_text: str,
+) -> Tuple[Optional[dict], Dict[str, Any]]:
+    """
+    Объединяет мировую тех-выжимку (патенты, тесты, азиатский R&D) со свежими постами из @liferidelife
+    в единый нативный черновик рубрики tech (4–5 пунктов) и сохраняет его в digest_drafts.
+    """
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    info: Dict[str, Any] = {"lrl_posts": 0, "error": None}
+    if not api_key:
+        info["error"] = "Не задан GEMINI_API_KEY в Environment Variables на Render."
+        return None, info
+
+    # Ищем @liferidelife в sources, чтобы знать текущий курсор last_post_id
+    sources = await sb_list_sources(session, active_only=False)
+    lrl_src = next((s for s in sources if normalize_channel(s.get("channel_username") or "") == "liferidelife"), None)
+    last_id = int(lrl_src.get("last_post_id") or 0) if lrl_src else 0
+
+    lrl_posts, max_id, fetch_err = await fetch_channel_posts(session, "liferidelife", last_id, "tech")
+    if fetch_err:
+        logging.warning(f"blend_tech_digest_with_liferidelife fetch @liferidelife: {fetch_err}")
+        lrl_posts = []
+        max_id = last_id
+
+    info["lrl_posts"] = len(lrl_posts)
+
+    if lrl_posts:
+        lrl_blob = "\n\n---\n\n".join(
+            f"Лот {i} ({p['url']}):\n{p['text']}" for i, p in enumerate(lrl_posts[-8:], 1)
+        )
+        lrl_instruction = (
+            "СВЕЖИЕ ПОСТЫ ИЗ КАНАЛА ПАРТНЁРА @liferidelife (используй максимум 1–2 самых подходящих лота):\n"
+            f"{lrl_blob}\n\n"
+            "ЗАДАЧА ПО СВЯЗКЕ: в конце выпуска (пункты 4–5) нативно и органично вплети 1–2 наиболее интересных "
+            "байка/комплекта из @liferidelife. Свяжи их с темой выпуска или обыграй через класс байка, сценарий "
+            "катания и рост райдера (например: «К слову о входе в беспроводную электронику...», "
+            "«На рост 180–185 для горных кэмпов...»). СТРОГО избегай канцеляризмов («цена составляет», "
+            "«стоимость равна», «ознакомиться можно по ссылке»). Вплетай цену и ссылку на пост естественно."
+        )
+    else:
+        lrl_instruction = (
+            "Свежих неиспользованных лотов в @liferidelife сейчас нет. "
+            "НЕ выдумывай конкретные велосипеды или цены. Вместо этого в самом конце (последним коротким пунктом) "
+            "сделай 1 мягкую практическую рекомендацию по теме выпуска с нативной подводкой к подбору геометрии, "
+            "ростовки или комплектующих через LifeRideLife (https://t.me/liferidelife)."
+        )
+
+    today_str = _today_msk_str()
+    prompt = (
+        "Ты главный редактор велоклуба Abhaz Band. Собери цельный экспертный выпуск рубрики "
+        "«Железо и тесты» на русском языке из двух частей: мировой тех-выжимки и нативной подводки к LifeRideLife.\n\n"
+        f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n\n"
+        "ЧАСТЬ 1 — МИРОВАЯ ТЕХ-ВЫЖИМКА (сохрани все ключевые цифры, модели, патенты и выводы, "
+        "аккуратно оформи в 2–3 лаконичных пункта без воды):\n"
+        f"{world_tech_text.strip()}\n\n"
+        f"ЧАСТЬ 2 — {lrl_instruction}\n\n"
+        "СТРОГИЕ ПРАВИЛА ФОРМАТА:\n"
+        "1. Выдай ТОЛЬКО готовые пункты дайджеста (всего 3–5 пунктов). Без вступлений, хэштегов и заключений.\n"
+        "2. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения.\n"
+        "3. НЕ используй Markdown (никаких **, __, ##, * в начале строки) и HTML-теги — только чистый текст.\n"
+        "4. Общий объём — до 1800–2200 символов, чтобы выпуск читался на одном дыхании."
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.5, "maxOutputTokens": 1400},
+    }
+
+    try:
+        async with session.post(url, json=payload, timeout=40) as resp:
+            if resp.status != 200:
+                err_txt = await resp.text()
+                info["error"] = f"Gemini API {resp.status}: {err_txt[:220]}"
+                return None, info
+            data = await resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                info["error"] = "Gemini вернул пустой ответ."
+                return None, info
+            parts = candidates[0].get("content", {}).get("parts") or []
+            out_text = "".join(p.get("text", "") for p in parts).strip()
+            out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text)
+            if not out_text:
+                info["error"] = "Gemini вернул пустой текст."
+                return None, info
+    except Exception as exc:
+        info["error"] = f"Ошибка запроса к Gemini: {exc}"
+        return None, info
+
+    saved = await sb_save_draft(session, "tech", "all", out_text)
+    if not saved:
+        info["error"] = "Не удалось сохранить черновик в digest_drafts."
+        return None, info
+
+    # Фиксируем last_post_id для @liferidelife только после успешного сохранения черновика
+    if lrl_src and max_id > last_id:
+        await sb_update_source_last_post(session, int(lrl_src["id"]), max_id)
+
+    return saved, info
+
+
 def draft_review_keyboard(draft_id: int) -> Dict[str, Any]:
     return {
         "inline_keyboard": [
