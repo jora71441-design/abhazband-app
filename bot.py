@@ -1510,11 +1510,11 @@ async def deliver_digest_batch(
 
 def get_digest_announce_ui() -> Tuple[str, Dict[str, Any]]:
     text = (
-        "📰 <b>Запускаем еженедельный велодайджест Abhaz Band</b>\n\n"
-        "Раз в неделю будем присылать короткую выжимку главных новостей веломира — без воды и только по твоим интересам:\n"
-        "• <b>Шоссе</b> — гонки, трансферы, календарь и железо;\n"
-        "• <b>Гравел</b> — новинки, маршруты, приключения и экипировка.\n\n"
-        "<i>Выбери прямо сейчас, что хочешь получать (настройки и удобное время доставки можно изменить в любой момент):</i>"
+        "📰 <b>Велодайджест Abhaz Band уже работает</b>\n\n"
+        "Собираем главное из веломира без шума и дублей — по выбранным рубрикам, твоему региону и удобному часу по МСК:\n"
+        "• <b>Шоссе и Гравел</b> — выходят через день;\n"
+        "• <b>Клубы региона</b> — выезды под выходные, <b>Станок и Онлайн</b>, <b>Железо и тесты</b>, <b>Питание</b> и <b>Акции и скидки</b> (с режимом «⚡ Мгновенно» днём).\n\n"
+        "<i>Выбери быстрый пресет ниже или открой тонкую настройку тем, региона и времени:</i>"
     )
     markup = {
         "inline_keyboard": [
@@ -1761,8 +1761,8 @@ def get_invite_friend_ui():
     bot_link = f"https://t.me/{BOT_USERNAME}"
     botinvite_link = f"https://t.me/botinvite/{BOT_USERNAME}"
     share_text = (
-        "Привет! Залетай в экосистему велоклуба Abhaz Band — кэмпы, выезды по Абхазии, "
-        "календарь заездов и полезные фичи для райдеров: "
+        "Привет! Залетай в Abhaz Band Hub — здесь велодайджест по шоссе и гравелу, "
+        "выезды и кэмпы в Абхазии, календарь и полезные фичи для райдеров: "
     )
     share_url = (
         "https://t.me/share/url?"
@@ -1789,13 +1789,14 @@ def get_invite_friend_ui():
 def get_overview_ui():
     cur_y, cur_m = get_allowed_months()[0]
     text = (
-        "🏠 <b>Интерактивный виджет событий Abhaz Band</b>\n\n"
-        "📅 <b>Календарь заездов</b> — узнать ближайшие даты;\n"
-        "⛺ <b>Расписание кэмпов</b> — быстрый просмотр дат кэмпов;\n"
-        "🛠 <b>Полезные фичи</b> — онлайн bike-fit и другие полезности;\n"
-        "🚀 <b>Открыть Abhaz Band Hub</b> — полная экосистема со всей информацией и возможностями;\n"
-        "💬 <b>Вопрос организатору (@Piti4)</b> — прямая связь для любых вопросов.\n\n"
-        "<i>Выбери раздел ниже:</i>"
+        "🏠 <b>Abhaz Band Hub — твой вело-помощник</b>\n\n"
+        "📰 <b>Велодайджест</b> — новости шоссе и гравела, локальные выезды, станок, железо, питание и акции под твой регион;\n"
+        "📅 <b>Календарь заездов</b> — расписание выездов и событий;\n"
+        "🏕 <b>Ближайшие кэмпы</b> — даты и форматы сборов в Абхазии;\n"
+        "🛠 <b>Полезные фичи</b> — онлайн bike-fit, расчёт давления и инструменты райдера;\n"
+        "🚀 <b>Abhaz Band Hub</b> — полная экосистема клуба в одном окне;\n"
+        "💬 <b>Вопрос организатору (@Piti4)</b> — прямая связь по слотам, кэмпам и вопросам.\n\n"
+        "<i>Выбери нужный раздел ниже:</i>"
     )
     markup = {
         "inline_keyboard": [
@@ -1987,10 +1988,10 @@ def get_digest_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
 
 def get_onboarding_step1_ui() -> Tuple[str, Dict[str, Any]]:
     text = (
-        "👋 <b>Привет! Я твой личный вело-помощник Abhaz Band.</b>\n"
-        "Помогу следить за новостями веломира, находить выезды и кэмпы, "
-        "ловить скидки от партнёров и подбирать железо — лично для тебя.\n\n"
-        "Давай настроим всё под тебя за 10 секунд. <b>Где ты чаще катаешь?</b>"
+        "👋 <b>Привет! Это Abhaz Band Hub — твой вело-помощник.</b>\n"
+        "Здесь уже работают персональный велодайджест, календарь заездов, расписание кэмпов "
+        "и полезные фичи для райдеров.\n\n"
+        "Подстроим ленту под тебя за пару тапов. <b>Где ты чаще катаешь?</b>"
     )
     rows: List[List[Dict[str, Any]]] = [
         [
@@ -2009,8 +2010,8 @@ def get_onboarding_step1_ui() -> Tuple[str, Dict[str, Any]]:
 
 def get_onboarding_step2_ui(selected_topics: List[str]) -> Tuple[str, Dict[str, Any]]:
     text = (
-        "📰 <b>Шаг 2 из 3 — Что тебе присылать?</b>\n\n"
-        "Выбери интересные рубрики (можно несколько) и нажми <b>«Далее»</b>:"
+        "📰 <b>Шаг 2 из 3 — Рубрики велодайджеста</b>\n\n"
+        "Отметь нужные темы (в «Клубах региона» и «Акциях» потом можно выбрать формат выездов или мгновенные скидки) и нажми <b>«Далее»</b>:"
     )
     rows = _build_topics_rows(selected_topics, "ob_top")
     rows.append([{"text": "Далее →", "callback_data": "ob_step3"}])
@@ -4165,8 +4166,64 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, "❌ Загрузка дайджеста отменена.")
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
-    elif user_id == ADMIN_ID and data.startswith("dg_save:"):
+    elif user_id == ADMIN_ID and data == "dg_blend_tech":
+        raw_text = PENDING_DIGEST.pop(user_id, None)
+        if not raw_text:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
+            return
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Склеиваю с @liferidelife…"})
+        await edit_message(session, chat_id, msg_id, "⏳ Подтягиваю свежие посты из @liferidelife и собираю нативный черновик через Gemini…")
+        draft, b_info = await aggregator.blend_tech_digest_with_liferidelife(session, raw_text)
+        if not draft:
+            err_txt = b_info.get("error") or "Неизвестная ошибка"
+            await edit_message(session, chat_id, msg_id, f"⚠️ Не удалось собрать склейку:\n<code>{html.escape(str(err_txt))}</code>")
+            return
+        d_id = int(draft["id"])
+        lrl_cnt = int(b_info.get("lrl_posts") or 0)
+        lrl_note = (
+            f"• Свежих постов из @liferidelife учтено: <b>{lrl_cnt}</b>"
+            if lrl_cnt > 0
+            else "• Новых постов в @liferidelife не было — добавлена мягкая экспертная подводка."
+        )
+        formatted = format_digest_text("tech", draft.get("content") or "")
+        header = (
+            f"🤖 <b>Черновик дайджеста #{d_id} (склейка tech + LifeRideLife)</b>\n"
+            f"{lrl_note}\n\n"
+        )
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            header + formatted,
+            aggregator.draft_review_keyboard(d_id),
+            link_preview_options=build_digest_cover_preview("tech"),
+        )
+        return
+    elif user_id == ADMIN_ID and (data.startswith("dg_save:") or data.startswith("dg_save_raw:")):
+        is_raw = data.startswith("dg_save_raw:")
         topic = data.split(":", 1)[1]
+        if not is_raw and topic == "tech":
+            if not PENDING_DIGEST.get(user_id):
+                await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
+                return
+            kb_tech = {
+                "inline_keyboard": [
+                    [{"text": "✨ Склеить с @liferidelife (в черновик)", "callback_data": "dg_blend_tech"}],
+                    [{"text": "💾 Сохранить как есть (без склейки)", "callback_data": "dg_save_raw:tech"}],
+                    [{"text": "❌ Отмена", "callback_data": "dg_cancel"}],
+                ]
+            }
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "⚙️ <b>Железо и тесты — способ сохранения</b>\n\n"
+                "• <b>✨ Склеить с @liferidelife</b> — бот подтянет свежие лоты из канала и нативно вплетёт 1–2 варианта в твою тех-выжимку, открыв готовый черновик.\n"
+                "• <b>💾 Сохранить как есть</b> — сразу положит текст в очередь без изменений.",
+                kb_tech,
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
         raw_text = PENDING_DIGEST.pop(user_id, None)
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
