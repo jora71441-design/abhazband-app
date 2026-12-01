@@ -2533,14 +2533,16 @@ async def handle_photo(session: ClientSession, message: dict):
 def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
     kb_rows: List[List[Dict[str, Any]]] = []
     for s in srcs:
-        ch_name = (s.get("channel_username") or "").strip().lower()
-        if not ch_name:
+        ch_name = (s.get("channel_username") or "").strip()
+        src_id = s.get("id")
+        if not ch_name or not src_id:
             continue
         em = "🤖" if s.get("topic") == "auto" else TOPIC_META.get(s.get("topic", ""), ("📰", ""))[0]
+        lbl = aggregator.format_source_label(ch_name, s.get("source_type") or "channel")
         kb_rows.append([
             {
-                "text": f"🗑 @{ch_name} ({em})",
-                "callback_data": f"ag_del_ch:{ch_name[:48]}",
+                "text": f"🗑 {lbl} ({em})",
+                "callback_data": f"ag_del_id:{src_id}",
             }
         ])
     kb_rows.append([
@@ -3017,6 +3019,59 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
             return
 
+        if text.startswith("/add_rss"):
+            parts = text.split()
+            if len(parts) < 3:
+                topics_help = ", ".join(f"<code>{k}</code>" for k, _, _ in DIGEST_TOPICS)
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/add_rss URL рубрика [регион]</code>\n\n"
+                    f"<b>Рубрики:</b> {topics_help}\n"
+                    "Для <code>tech</code> можно указать профиль: <code>road</code> или <code>gravel</code>.\n"
+                    "Пример: <code>/add_rss https://www.bikeradar.com/feed tech road</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            rss_url = parts[1].strip()
+            topic_arg = parts[2].strip().lower()
+            region_arg = parts[3].strip().lower() if len(parts) >= 4 else "all"
+            if topic_arg not in VALID_TOPIC_KEYS:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Неизвестная рубрика <code>{html.escape(topic_arg)}</code>.",
+                    message_thread_id=thread_id,
+                )
+                return
+            ok, res_msg = await aggregator.sb_add_source(session, rss_url, topic_arg, region_arg, source_type="rss")
+            if ok:
+                t_name = TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+                lbl = aggregator.format_source_label(res_msg, "rss")
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ RSS-источник <code>{html.escape(lbl)}</code> добавлен!\n"
+                    f"• Рубрика: <b>{html.escape(t_name)}</b> ({html.escape(region_arg)})",
+                    message_thread_id=thread_id,
+                )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
+            return
+
+        if text.startswith("/seed_rss"):
+            added, errs = await aggregator.sb_seed_default_rss(session)
+            err_note = ("\n⚠️ Ошибки:\n" + "\n".join(f"• {html.escape(e[:120])}" for e in errs[:5])) if errs else ""
+            await send_message(
+                session,
+                chat_id,
+                f"🌐 <b>Стартовая база RSS подключена!</b>\n"
+                f"• Добавлено/обновлено фидов: <b>{added}</b> (Cyclingnews, Cycling Weekly, Gravel Cyclist, BikeRadar, Bikerumor, GCN Tech)\n"
+                f"<i>Жми «🔄 Собрать черновики» или /collect для проверки.</i>{err_note}",
+                message_thread_id=thread_id,
+            )
+            return
+
         if text.startswith("/del_source"):
             parts = text.split(maxsplit=1)
             if len(parts) < 2 or not parts[1].strip():
@@ -3061,10 +3116,12 @@ async def handle_text(session: ClientSession, message: dict):
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
-                kind_tag = " [чат]" if s.get("source_type") == "chat" else ""
+                st = s.get("source_type") or "channel"
+                kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
+                src_lbl = aggregator.format_source_label(s["channel_username"], st)
                 lines.append(
-                    f"• <code>@{html.escape(s['channel_username'])}</code>{kind_tag} — {em} {html.escape(t_title)} "
-                    f"({html.escape(reg_lbl)}, пост #{s.get('last_post_id', 0)})"
+                    f"• <code>{html.escape(src_lbl)}</code>{kind_tag} — {em} {html.escape(t_title)} "
+                    f"({html.escape(reg_lbl)})"
                 )
             lines.append("\n<i>Добавить: /add_source @канал рубрика [регион]\nУдалить: /del_source @канал</i>")
             await send_message(session, chat_id, "\n".join(lines), message_thread_id=thread_id)
@@ -4013,15 +4070,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
                 reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
-                kind_tag = " [чат]" if s.get("source_type") == "chat" else ""
-                lines.append(f"• <code>@{html.escape(s['channel_username'])}</code>{kind_tag} — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
+                st = s.get("source_type") or "channel"
+                kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
+                src_lbl = aggregator.format_source_label(s["channel_username"], st)
+                lines.append(f"• <code>{html.escape(src_lbl)}</code>{kind_tag} — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
             lines.append("\n<i>Удалить: /del_source @канал</i>")
             txt_s = "\n".join(lines) + cheatsheet
         src_kb_rows: List[List[Dict[str, Any]]] = [
             [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+            [{"text": "🌐 Подключить базу RSS (СМИ + GCN)", "callback_data": "ag_seed_rss"}],
             [
                 {"text": "➕ Добавить канал", "callback_data": "ag_add_start"},
-                *( [{"text": "🗑 Удалить канал", "callback_data": "ag_del_menu"}] if srcs else [] ),
+                *( [{"text": "🗑 Удалить источник", "callback_data": "ag_del_menu"}] if srcs else [] ),
             ],
         ]
         src_kb_rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
@@ -4204,6 +4264,54 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif user_id == ADMIN_ID and data == "ag_del_cancel":
         await edit_message(session, chat_id, msg_id, "❌ Меню удаления закрыто.")
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_seed_rss":
+        added, errs = await aggregator.sb_seed_default_rss(session)
+        err_note = ("\n⚠️ Ошибки:\n" + "\n".join(f"• {html.escape(e[:120])}" for e in errs[:5])) if errs else ""
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🌐 <b>Стартовая база RSS подключена!</b>\n"
+            f"• Добавлено/обновлено фидов: <b>{added}</b>\n"
+            f"• Источники: Cyclingnews, Cycling Weekly, Gravel Cyclist, BikeRadar, Bikerumor, GCN Tech\n\n"
+            f"<i>Теперь можно нажать «🔄 Собрать черновики», чтобы проверить сбор!</i>{err_note}",
+            {
+                "inline_keyboard": [
+                    [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+                    [{"text": "📡 К источникам", "callback_data": "ag_sources"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Подключено {added} RSS!"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_del_id:"):
+        src_id_s = data.split(":", 1)[1].strip()
+        if not src_id_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        ok, res_msg = await aggregator.sb_delete_source_by_id(session, int(src_id_s))
+        if not ok:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {res_msg[:100]}", "show_alert": True})
+            return
+        srcs_left = await aggregator.sb_list_sources(session, active_only=False)
+        if not srcs_left:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "🗑 Источник удалён. Больше источников в списке нет.",
+                {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+            )
+        else:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "🗑 Источник удалён.\n\n<b>Оставшиеся источники (нажми, чтобы удалить):</b>",
+                _build_del_sources_keyboard(srcs_left),
+            )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Удалено"})
         return
     elif user_id == ADMIN_ID and data.startswith("ag_del_ch:"):
         ch_target = data.split(":", 1)[1].strip().lower()
