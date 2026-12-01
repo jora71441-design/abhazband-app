@@ -170,6 +170,21 @@ async def sb_add_source(
         return False, str(exc)
 
 
+async def sb_reset_all_cursors(session: ClientSession) -> Tuple[bool, str]:
+    """Сбрасывает last_post_id = 0 для всех активных источников (для полного репарсинга)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{SUPABASE_URL}/rest/v1/sources?is_active=eq.true"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"last_post_id": 0}, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, "OK"
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
 async def sb_reset_source_cursor(session: ClientSession, channel_username: str) -> Tuple[bool, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
