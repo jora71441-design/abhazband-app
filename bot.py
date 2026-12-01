@@ -1984,7 +1984,10 @@ def get_digest_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
             {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
             {"text": f"⏰ {hour:02d}:00 МСК", "callback_data": "dg_hours"},
         ],
-        [{"text": "📰 Получить свежий выпуск", "callback_data": "dg_latest"}],
+        [
+            {"text": "📰 Свежий выпуск", "callback_data": "dg_latest"},
+            {"text": "⏮ Прошлый выпуск", "callback_data": "dg_prev"},
+        ],
         [
             {
                 "text": "🔕 Отключить дайджест" if enabled else "🔔 Включить дайджест",
@@ -3118,6 +3121,38 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
             return
 
+        if text.startswith("/set_brief"):
+            parts = text.split(maxsplit=2)
+            if len(parts) < 3:
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/set_brief @канал Текст партнёрского брифа</code>\n\n"
+                    "Пример для Углей:\n"
+                    "<code>/set_brief @craftgel Освещать #отзыв о продукте, посты про то, как купить дешевле, новинки и коллаборации.</code>\n\n"
+                    "<i>Чтобы удалить бриф:</i> <code>/set_brief @канал clear</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            ch_raw = parts[1].strip()
+            brief_txt = parts[2].strip()
+            ok, res_msg = await aggregator.sb_set_source_brief(session, ch_raw, brief_txt)
+            if ok:
+                if brief_txt.lower() in ("clear", "off", "удалить", "-"):
+                    await send_message(session, chat_id, f"🗑 Партнёрский бриф для <code>@{html.escape(res_msg)}</code> очищен.", message_thread_id=thread_id)
+                else:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"💼 <b>Партнёрский бриф сохранён для <code>@{html.escape(res_msg)}</code>!</b>\n\n"
+                        f"<i>{html.escape(brief_txt)}</i>\n\n"
+                        "Теперь Gemini будет учитывать эти пожелания при каждом сборе.",
+                        message_thread_id=thread_id,
+                    )
+            else:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
+            return
+
         if text.startswith("/add_rss"):
             parts = text.split()
             if len(parts) < 3:
@@ -3218,7 +3253,7 @@ async def handle_text(session: ClientSession, message: dict):
                 reg = s.get("region") or "all"
                 reg_lbl = format_regions_label(reg)
                 st = s.get("source_type") or "channel"
-                kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
+                kind_tag = (" [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")) + (" 💼" if (s.get("custom_prompt") or "").strip() else "")
                 src_lbl = aggregator.format_source_label(s["channel_username"], st)
                 lines.append(
                     f"• <code>{html.escape(src_lbl)}</code>{kind_tag} — {em} {html.escape(t_title)} "
@@ -3932,6 +3967,83 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         sub = await sb_get_subscriber(session, user_id)
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         user_region = (sub.get("region") if sub else None) or "sochi_abhazia"
+        user_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        if not topics:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну рубрику.", "show_alert": True},
+            )
+            return
+        sent_map = _parse_last_sent_ids(sub.get("last_sent_ids") if sub else None)
+        upd_fields: Dict[str, Any] = {}
+        sent_any = False
+        has_any_digest = False
+        for topic in topics:
+            if topic == "tech":
+                tech_profs = [p for p in user_profiles if p in ("road", "gravel")] or ["road"]
+                for t_prof in tech_profs:
+                    latest = await sb_get_latest_digest(session, "tech", region=t_prof)
+                    if not latest:
+                        continue
+                    has_any_digest = True
+                    d_id = int(latest["id"])
+                    sent_key = f"tech_{t_prof}"
+                    if sent_map.get(sent_key, 0) >= d_id:
+                        continue
+                    pub_dt = _parse_iso_dt(latest.get("created_at"))
+                    ok, _ = await send_digest_to_user(
+                        session, chat_id, "tech", latest["content"],
+                        published_at=pub_dt, user_profiles=user_profiles, tech_profile=t_prof, digest_id=d_id,
+                    )
+                    if ok:
+                        sent_map[sent_key] = d_id
+                        sent_any = True
+                continue
+            latest = await sb_get_latest_digest(session, topic, region=user_region)
+            if not latest:
+                continue
+            has_any_digest = True
+            d_id = int(latest["id"])
+            last_id = sent_map.get(topic, 0)
+            if topic == "road":
+                last_id = max(last_id, int((sub or {}).get("last_sent_road_id") or 0))
+            elif topic == "gravel":
+                last_id = max(last_id, int((sub or {}).get("last_sent_gravel_id") or 0))
+            if last_id >= d_id:
+                continue
+            pub_dt = _parse_iso_dt(latest.get("created_at"))
+            ok, _ = await send_digest_to_user(
+                session, chat_id, topic, latest["content"],
+                published_at=pub_dt, user_profiles=user_profiles, digest_id=d_id,
+            )
+            if ok:
+                sent_map[topic] = d_id
+                if topic == "road":
+                    upd_fields["last_sent_road_id"] = d_id
+                elif topic == "gravel":
+                    upd_fields["last_sent_gravel_id"] = d_id
+                sent_any = True
+        if sent_any:
+            upd_fields["last_sent_ids"] = sent_map
+            await sb_update_subscriber(session, user_id, upd_fields)
+            toast_txt = "Свежий дайджест отправлен!"
+        elif has_any_digest:
+            toast_txt = "Все свежие выпуски уже у тебя! Чтобы перечитать прошлый — нажми «⏮ Прошлый выпуск»."
+        else:
+            toast_txt = "Свежих выпусков по выбранным темам пока нет."
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": toast_txt, "show_alert": not sent_any},
+        )
+        return
+    elif data == "dg_prev":
+        await sb_ensure_subscriber(session, user)
+        sub = await sb_get_subscriber(session, user_id)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        user_region = (sub.get("region") if sub else None) or "sochi_abhazia"
+        user_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
         if not topics:
             await tg_request(
                 session,
@@ -3941,10 +4053,26 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
         sent_any = False
         for topic in topics:
+            if topic == "tech":
+                tech_profs = [p for p in user_profiles if p in ("road", "gravel")] or ["road"]
+                for t_prof in tech_profs:
+                    latest = await sb_get_latest_digest(session, "tech", region=t_prof)
+                    if latest:
+                        pub_dt = _parse_iso_dt(latest.get("created_at"))
+                        ok, _ = await send_digest_to_user(
+                            session, chat_id, "tech", latest["content"],
+                            published_at=pub_dt, user_profiles=user_profiles, tech_profile=t_prof, digest_id=int(latest["id"]),
+                        )
+                        if ok:
+                            sent_any = True
+                continue
             latest = await sb_get_latest_digest(session, topic, region=user_region)
             if latest:
                 pub_dt = _parse_iso_dt(latest.get("created_at"))
-                ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt, user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None), digest_id=int(latest["id"]))
+                ok, _ = await send_digest_to_user(
+                    session, chat_id, topic, latest["content"],
+                    published_at=pub_dt, user_profiles=user_profiles, digest_id=int(latest["id"]),
+                )
                 if ok:
                     sent_any = True
         await tg_request(
@@ -3952,7 +4080,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             "answerCallbackQuery",
             {
                 "callback_query_id": cb_id,
-                "text": "Свежий дайджест отправлен!" if sent_any else "Свежих выпусков по выбранным темам пока нет.",
+                "text": "Прошлый выпуск загружен!" if sent_any else "Опубликованных выпусков по выбранным темам пока нет.",
                 "show_alert": not sent_any,
             },
         )
@@ -4347,7 +4475,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 reg = s.get("region") or "all"
                 reg_lbl = format_regions_label(reg)
                 st = s.get("source_type") or "channel"
-                kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
+                kind_tag = (" [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")) + (" 💼" if (s.get("custom_prompt") or "").strip() else "")
                 src_lbl = aggregator.format_source_label(s["channel_username"], st)
                 lines.append(f"• <code>{html.escape(src_lbl)}</code>{kind_tag} — {em} {html.escape(t_title)} ({html.escape(reg_lbl)})")
             lines.append("\n<i>Удалить: /del_source @канал</i>")
