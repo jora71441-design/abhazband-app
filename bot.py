@@ -3139,6 +3139,25 @@ async def handle_text(session: ClientSession, message: dict):
             await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
             return
 
+        if text.startswith("/reparse"):
+            await send_message(
+                session,
+                chat_id,
+                "🔁 <b>Пересобрать все новости заново?</b>\n\n"
+                "Бот сбросит курсоры (<code>last_post_id = 0</code>) у всех активных источников, "
+                "возьмёт до 5 последних актуальных постов с каждого и соберёт свежие черновики.",
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "✅ Да, пересобрать всё", "callback_data": "ag_reparse_go"},
+                            {"text": "❌ Отмена", "callback_data": "ag_del_cancel"},
+                        ]
+                    ]
+                },
+                message_thread_id=thread_id,
+            )
+            return
+
         if text.startswith("/drafts"):
             drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
             d_txt, d_kb = _build_pending_drafts_ui(drafts)
@@ -3998,6 +4017,34 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
         await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
         return
+    elif user_id == ADMIN_ID and data == "ag_reparse_ask":
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "🔁 <b>Пересобрать все новости заново?</b>\n\n"
+            "Бот сбросит курсоры (<code>last_post_id = 0</code>) у всех активных источников, "
+            "возьмёт до 5 последних актуальных постов с каждого и соберёт свежие черновики.",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Да, пересобрать всё", "callback_data": "ag_reparse_go"},
+                        {"text": "❌ Отмена", "callback_data": "ag_sources"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_reparse_go":
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сбрасываю курсоры…"})
+        ok_rst, err_rst = await aggregator.sb_reset_all_cursors(session)
+        if not ok_rst:
+            await edit_message(session, chat_id, msg_id, f"⚠️ Не удалось сбросить курсоры:\n<code>{html.escape(err_rst)}</code>")
+            return
+        await edit_message(session, chat_id, msg_id, "⏳ Курсоры сброшены! Сканирую все источники и собираю свежие черновики…")
+        await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+        return
     elif user_id == ADMIN_ID and data == "ag_drafts":
         drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
         d_txt, d_kb = _build_pending_drafts_ui(drafts)
@@ -4084,7 +4131,10 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             lines.append("\n<i>Удалить: /del_source @канал</i>")
             txt_s = "\n".join(lines) + cheatsheet
         src_kb_rows: List[List[Dict[str, Any]]] = [
-            [{"text": "🔄 Собрать черновики", "callback_data": "ag_collect"}],
+            [
+                {"text": "🔄 Собрать черновики", "callback_data": "ag_collect"},
+                {"text": "🔁 Пересобрать всё", "callback_data": "ag_reparse_ask"},
+            ],
             [{"text": "🌐 Подключить базу RSS (СМИ + GCN)", "callback_data": "ag_seed_rss"}],
             [
                 {"text": "➕ Добавить канал", "callback_data": "ag_add_start"},
