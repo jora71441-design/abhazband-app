@@ -1,10 +1,12 @@
 import datetime
+import email.utils
 import html
 import json
 import logging
 import os
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 from aiohttp import ClientSession
 
@@ -14,6 +16,16 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals"}
+
+# Стартовая база проверенных RSS-первоисточников (СМИ + YouTube RSS)
+DEFAULT_RSS_SOURCES: List[Tuple[str, str, str]] = [
+    ("https://www.cyclingnews.com/feeds/all", "road", "all"),
+    ("https://www.cyclingweekly.com/feeds/all", "road", "all"),
+    ("https://gravelcyclist.com/feed/", "gravel", "all"),
+    ("https://www.bikeradar.com/feed", "tech", "road"),
+    ("https://bikerumor.com/feed/", "tech", "gravel"),
+    ("https://www.youtube.com/feeds/videos.xml?channel_id=UC710HJmp-YgGlgfBnIjVUCA", "tech", "road"),
+]
 MSK_TZ = datetime.timezone(datetime.timedelta(hours=3))
 
 
@@ -111,6 +123,17 @@ async def sb_list_sources(session: ClientSession, active_only: bool = True) -> L
     return []
 
 
+def format_source_label(channel_username: str, source_type: str = "channel") -> str:
+    raw = (channel_username or "").strip()
+    if source_type == "rss" or raw.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.netloc or "").replace("www.", "")
+        if "youtube.com" in host:
+            return "YouTube RSS"
+        return host or raw[:40]
+    return f"@{raw}"
+
+
 async def sb_add_source(
     session: ClientSession,
     channel_username: str,
@@ -120,15 +143,21 @@ async def sb_add_source(
 ) -> Tuple[bool, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
-    ch = normalize_channel(channel_username)
-    if not ch or not re.match(r"^[a-z0-9_]{3,64}$", ch):
-        return False, f"Некорректное имя канала: {channel_username}"
+    st = source_type if source_type in ("channel", "chat", "rss") else "channel"
+    if st == "rss":
+        ch = (channel_username or "").strip()
+        if not ch.startswith(("http://", "https://")) or len(ch) > 250:
+            return False, f"Некорректный RSS URL: {channel_username}"
+    else:
+        ch = normalize_channel(channel_username)
+        if not ch or not re.match(r"^[a-z0-9_]{3,64}$", ch):
+            return False, f"Некорректное имя канала: {channel_username}"
     url = f"{SUPABASE_URL}/rest/v1/sources?on_conflict=channel_username"
     payload = {
         "channel_username": ch,
         "topic": topic,
         "region": region or "all",
-        "source_type": source_type if source_type in ("channel", "chat") else "channel",
+        "source_type": st,
         "is_active": True,
     }
     try:
@@ -154,6 +183,32 @@ async def sb_reset_source_cursor(session: ClientSession, channel_username: str) 
             return False, f"Supabase {resp.status}: {txt[:200]}"
     except Exception as exc:
         return False, str(exc)
+
+
+async def sb_delete_source_by_id(session: ClientSession, source_id: int) -> Tuple[bool, str]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{SUPABASE_URL}/rest/v1/sources?id=eq.{int(source_id)}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, str(source_id)
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+async def sb_seed_default_rss(session: ClientSession) -> Tuple[int, List[str]]:
+    added = 0
+    errors: List[str] = []
+    for rss_url, topic, region in DEFAULT_RSS_SOURCES:
+        ok, msg = await sb_add_source(session, rss_url, topic, region, source_type="rss")
+        if ok:
+            added += 1
+        else:
+            errors.append(f"{rss_url}: {msg}")
+    return added, errors
 
 
 async def sb_delete_source(session: ClientSession, channel_username: str) -> Tuple[bool, str]:
@@ -455,6 +510,117 @@ async def fetch_channel_posts(
         return [], last_post_id, f"Ошибка чтения @{ch}: {exc}"
 
 
+# ==================== ПАРСЕР RSS / ATOM ЛЕНТ (СМИ И YOUTUBE) ====================
+def _parse_rss_date_ts(raw_date: str) -> int:
+    s = (raw_date or "").strip()
+    if not s:
+        return 0
+    try:
+        dt = email.utils.parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        pass
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def parse_rss_xml(
+    xml_text: str,
+    feed_url: str,
+    last_ts: int,
+    topic: str,
+) -> Tuple[List[dict], int]:
+    """Парсит RSS 2.0 и Atom (включая YouTube RSS). Возвращает (posts, max_ts)."""
+    try:
+        root = ET.fromstring(xml_text.strip())
+    except Exception as exc:
+        logging.warning(f"parse_rss_xml error ({feed_url}): {exc}")
+        return [], last_ts
+
+    def _local_tag(el: ET.Element) -> str:
+        return el.tag.split("}", 1)[-1].lower() if "}" in el.tag else el.tag.lower()
+
+    def _child_text(parent: ET.Element, names: Tuple[str, ...]) -> str:
+        for ch in parent:
+            if _local_tag(ch) in names and ch.text:
+                return ch.text.strip()
+        return ""
+
+    now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    max_age_sec = 7 * 86400 if topic == "tech" else 72 * 3600
+    min_allowed_ts = now_ts - max_age_sec
+
+    items = [el for el in root.iter() if _local_tag(el) in ("item", "entry")]
+    host_label = format_source_label(feed_url, "rss")
+
+    posts: List[dict] = []
+    max_ts = last_ts
+
+    for item in items:
+        title = _strip_html(_child_text(item, ("title",)))
+        desc = _strip_html(_child_text(item, ("description", "summary", "content")))
+        link = _child_text(item, ("link",))
+        if not link:
+            for ch in item:
+                if _local_tag(ch) == "link" and ch.attrib.get("href"):
+                    link = ch.attrib["href"].strip()
+                    break
+
+        pub_raw = _child_text(item, ("pubdate", "published", "updated", "date"))
+        ts = _parse_rss_date_ts(pub_raw)
+        if ts <= 0:
+            ts = now_ts
+
+        if ts > max_ts:
+            max_ts = ts
+        if ts <= last_ts or ts < min_allowed_ts:
+            continue
+        if not title:
+            continue
+
+        body_text = f"{title}\n{desc[:700]}".strip() if desc else title
+        posts.append({
+            "channel": host_label,
+            "post_id": ts,
+            "url": link or feed_url,
+            "text": body_text[:1200],
+            "has_photo": False,
+        })
+
+    # Сортируем от старых к новым; для свежего фида (last_ts == 0) берём максимум 5 последних
+    posts.sort(key=lambda x: x["post_id"])
+    if last_ts == 0 and len(posts) > 5:
+        posts = posts[-5:]
+    elif len(posts) > 12:
+        posts = posts[-12:]
+
+    return posts, max_ts
+
+
+async def fetch_rss_posts(
+    session: ClientSession,
+    feed_url: str,
+    last_ts: int,
+    topic: str,
+) -> Tuple[List[dict], int, Optional[str]]:
+    try:
+        async with session.get(feed_url, headers={"User-Agent": USER_AGENT}, timeout=20) as resp:
+            if resp.status != 200:
+                return [], last_ts, f"RSS HTTP {resp.status} для {format_source_label(feed_url, 'rss')}"
+            xml_body = await resp.text()
+            posts, max_ts = parse_rss_xml(xml_body, feed_url, last_ts, topic)
+            return posts, max_ts, None
+    except Exception as exc:
+        return [], last_ts, f"Ошибка чтения RSS {format_source_label(feed_url, 'rss')}: {exc}"
+
+
 # ==================== GEMINI FLASH РЕДАКТОР ====================
 async def generate_digest_with_gemini(
     session: ClientSession,
@@ -645,6 +811,13 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                     src["channel_username"],
                     int(src.get("last_post_id") or 0),
                 )
+            elif src.get("source_type") == "rss":
+                posts, max_id, err = await fetch_rss_posts(
+                    session,
+                    src["channel_username"],
+                    int(src.get("last_post_id") or 0),
+                    topic,
+                )
             else:
                 posts, max_id, err = await fetch_channel_posts(
                     session,
@@ -698,12 +871,25 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         if draft_text == "EMPTY":
             stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY — нет подходящих под рубрику)")
         elif draft_text:
-            saved = await sb_save_draft(session, topic, region, draft_text)
-            if saved:
-                created_drafts.append(saved)
-                stats["drafts_created"] += 1
+            if topic == "tech" and region in ("road", "gravel"):
+                blended, b_info = await blend_tech_digest_with_liferidelife(session, draft_text, profile=region)
+                if blended:
+                    created_drafts.append(blended)
+                    stats["drafts_created"] += 1
+                else:
+                    saved = await sb_save_draft(session, topic, region, draft_text)
+                    if saved:
+                        created_drafts.append(saved)
+                        stats["drafts_created"] += 1
+                    else:
+                        stats["errors"].append(f"{topic}/{region}: {b_info.get('error') or 'ошибка сохранения черновика'}")
             else:
-                stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
+                saved = await sb_save_draft(session, topic, region, draft_text)
+                if saved:
+                    created_drafts.append(saved)
+                    stats["drafts_created"] += 1
+                else:
+                    stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
 
     return created_drafts, stats
 
