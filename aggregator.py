@@ -203,6 +203,30 @@ async def sb_reset_source_cursor(session: ClientSession, channel_username: str) 
         return False, str(exc)
 
 
+async def sb_set_source_brief(
+    session: ClientSession,
+    channel_username: str,
+    brief_text: str,
+) -> Tuple[bool, str]:
+    """Сохраняет или очищает персональный партнёрский бриф (custom_prompt) для источника."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    raw = (channel_username or "").strip()
+    ch = raw if raw.startswith(("http://", "https://")) else normalize_channel(raw)
+    if not ch:
+        return False, "Некорректное имя источника."
+    clean_brief = "" if (brief_text or "").strip().lower() in ("clear", "off", "удалить", "-") else (brief_text or "").strip()[:1000]
+    url = f"{SUPABASE_URL}/rest/v1/sources?channel_username=eq.{urllib.parse.quote(ch)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"custom_prompt": clean_brief}, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, ch
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
 async def sb_delete_source_by_id(session: ClientSession, source_id: int) -> Tuple[bool, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
@@ -754,6 +778,7 @@ async def generate_digest_with_gemini(
     topic: str,
     region: str,
     posts: List[dict],
+    source_briefs: Optional[Dict[str, str]] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """Превращает пачку сырых постов в чистый дайджест через Gemini Flash REST API."""
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
@@ -772,6 +797,14 @@ async def generate_digest_with_gemini(
         posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
     posts_blob = "\n\n---\n\n".join(posts_blob_parts)
 
+    briefs_block = ""
+    if source_briefs:
+        b_lines = "\n".join(f"- @{ch}: {txt}" for ch, txt in source_briefs.items())
+        briefs_block = (
+            "\n\nПАРТНЁРСКИЕ БРИФЫ (ПРИОРИТЕТНЫЕ ПРАВИЛА ДЛЯ КОНКРЕТНЫХ КАНАЛОВ — "
+            "если есть посты из этих каналов, обязательно учитывай их пожелания и нативно включай в выпуск):\n"
+            f"{b_lines}\n"
+        )
     today_str = _today_msk_str()
     prompt = (
         "Ты главный редактор велоклуба Abhaz Band. Твоя задача — собрать из сырых постов Telegram-каналов "
@@ -781,7 +814,7 @@ async def generate_digest_with_gemini(
         "выезды, гонки и анонсы, даты проведения которых УЖЕ ПРОШЛИ до сегодняшней даты (например, акции, "
         "закончившиеся вчера или ранее). Оставляй только действующие сегодня/в будущем предложения и актуальные новости.\n\n"
         f"{topic_guide}\n"
-        f"{region_note}\n\n"
+        f"{region_note}{briefs_block}\n\n"
         "СТРОГИЕ ПРАВИЛА ФОРМАТА:\n"
         "1. Выдай ТОЛЬКО готовые пункты дайджеста (от 1 до 5 пунктов). Без вступлений вроде «Вот дайджест» и без заключений.\n"
         "2. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения без воды.\n"
@@ -811,6 +844,7 @@ async def generate_multi_topic_drafts_with_gemini(
     session: ClientSession,
     region: str,
     posts: List[dict],
+    source_briefs: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, str], Optional[str]]:
     """Автоматически раскладывает пачку постов из канала по подходящим рубрикам (возвращает {topic: text})."""
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
@@ -838,6 +872,15 @@ async def generate_multi_topic_drafts_with_gemini(
         posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
     posts_blob = "\n\n---\n\n".join(posts_blob_parts)
 
+    briefs_block = ""
+    if source_briefs:
+        b_lines = "\n".join(f"- @{ch}: {txt}" for ch, txt in source_briefs.items())
+        briefs_block = (
+            "\n\nПАРТНЁРСКИЕ БРИФЫ (ПРИОРИТЕТНЫЕ ПРАВИЛА ДЛЯ КОНКРЕТНЫХ КАНАЛОВ — "
+            "если есть посты из этих каналов, обязательно учитывай их пожелания, даже если в посте нет прямой скидки, "
+            "и нативно раскладывай по подходящим рубрикам):\n"
+            f"{b_lines}\n"
+        )
     today_str = _today_msk_str()
     prompt = (
         "Ты главный редактор велоклуба Abhaz Band. Тебе пришли свежие посты из Telegram-канала.\n"
@@ -847,7 +890,7 @@ async def generate_multi_topic_drafts_with_gemini(
         "ЖЁСТКИЙ ФИЛЬТР АКТУАЛЬНОСТИ ПО ДАТАМ: полностью отбрасывай любые акции, скидки, распродажи, "
         "выезды, гонки и анонсы, даты проведения которых УЖЕ ПРОШЛИ до сегодняшней даты (например, акции, "
         "закончившиеся вчера или ранее). Оставляй только действующие сегодня/в будущем предложения и актуальные новости.\n\n"
-        f"{region_note}\n\n"
+        f"{region_note}{briefs_block}\n\n"
         "ДОСТУПНЫЕ РУБРИКИ (ключи JSON):\n"
         f"{rubrics_desc}\n\n"
         "СТРОГИЕ ПРАВИЛА:\n"
@@ -1006,6 +1049,12 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
     for (topic, region), group_sources in grouped.items():
         group_posts: List[dict] = []
         updates_to_commit: List[Tuple[int, int]] = []
+        group_briefs: Dict[str, str] = {}
+        for s_item in group_sources:
+            cp = (s_item.get("custom_prompt") or "").strip()
+            if cp:
+                lbl_key = format_source_label(s_item.get("channel_username") or "", s_item.get("source_type") or "channel").lstrip("@")
+                group_briefs[lbl_key] = cp
 
         for src in group_sources:
             if src.get("source_type") == "chat":
@@ -1043,7 +1092,7 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         stats["new_posts"] += len(group_posts)
 
         if topic == "auto":
-            multi_map, gem_err = await generate_multi_topic_drafts_with_gemini(session, region, group_posts)
+            multi_map, gem_err = await generate_multi_topic_drafts_with_gemini(session, region, group_posts, source_briefs=group_briefs)
             if gem_err:
                 stats["errors"].append(f"auto/{region}: {gem_err}")
                 continue
@@ -1076,7 +1125,7 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                     stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
             continue
 
-        draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts)
+        draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
         if gem_err:
             stats["errors"].append(f"{topic}/{region}: {gem_err}")
             continue
