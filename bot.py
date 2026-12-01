@@ -730,6 +730,7 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
             ],
             [
+                {"text": "📚 Последние выпуски", "callback_data": "dg_sent_list"},
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -1028,6 +1029,21 @@ async def sb_get_digest_by_id(session: ClientSession, digest_id: int) -> Optiona
     except Exception as exc:
         logging.warning(f"sb_get_digest_by_id error: {exc}")
     return None
+
+
+async def sb_list_recent_digests(session: ClientSession, limit: int = 12) -> List[dict]:
+    """Возвращает последние опубликованные выпуски из таблицы digests."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/digests?order=id.desc&limit={int(limit)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_recent_digests error: {exc}")
+    return []
 
 
 async def sb_cleanup_old_digests(session: ClientSession):
@@ -2630,6 +2646,39 @@ def _build_pending_drafts_ui(drafts: List[dict]) -> Tuple[str, Dict[str, Any]]:
     return text, {"inline_keyboard": kb_rows}
 
 
+def _build_recent_digests_ui(digests: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    if not digests:
+        return (
+            "📚 <b>Опубликованных выпусков пока нет.</b>",
+            {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+        )
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for row in digests:
+        d_id = int(row["id"])
+        topic = row.get("topic") or ""
+        em, t_title = TOPIC_META.get(topic, ("📰", topic))
+        short_t = t_title.replace("Веломир: ", "")
+        reg = row.get("region") or "all"
+        if topic == "tech" and reg in ("road", "gravel"):
+            meta_short = "Шоссе" if reg == "road" else "Гравел"
+        else:
+            meta_short = "Все" if reg == "all" else format_regions_label(reg).split(",")[0].split()[-1]
+        pub_dt = _parse_iso_dt(row.get("created_at"))
+        dt_short = pub_dt.strftime("%d.%m %H:%M") if pub_dt else ""
+        kb_rows.append([
+            {
+                "text": f"#{d_id} • {em} {short_t} ({meta_short}) {dt_short}".strip(),
+                "callback_data": f"dg_sent_view:{d_id}",
+            }
+        ])
+    kb_rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
+    text = (
+        f"📚 <b>Последние опубликованные выпуски ({len(digests)} шт.)</b>\n\n"
+        "Нажми на выпуск, чтобы посмотреть его полный текст и сравнить с новым черновиком:"
+    )
+    return text, {"inline_keyboard": kb_rows}
+
+
 async def handle_text(session: ClientSession, message: dict):
     global LEADS_TOPIC_ID
     chat_id = message["chat"]["id"]
@@ -3200,6 +3249,12 @@ async def handle_text(session: ClientSession, message: dict):
             drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
             d_txt, d_kb = _build_pending_drafts_ui(drafts)
             await send_message(session, chat_id, d_txt, reply_markup=d_kb, message_thread_id=thread_id)
+            return
+
+        if text.startswith("/last"):
+            recents = await sb_list_recent_digests(session, limit=12)
+            r_txt, r_kb = _build_recent_digests_ui(recents)
+            await send_message(session, chat_id, r_txt, reply_markup=r_kb, message_thread_id=thread_id)
             return
 
         if text.startswith("/set_partner_tg"):
@@ -4088,6 +4143,89 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         d_txt, d_kb = _build_pending_drafts_ui(drafts)
         await edit_message(session, chat_id, msg_id, d_txt, d_kb)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "dg_sent_list":
+        recents = await sb_list_recent_digests(session, limit=12)
+        r_txt, r_kb = _build_recent_digests_ui(recents)
+        await edit_message(session, chat_id, msg_id, r_txt, r_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("dg_sent_view:"):
+        d_id_s = data.split(":", 1)[1].strip()
+        if not d_id_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        row = await sb_get_digest_by_id(session, int(d_id_s))
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        topic = row.get("topic") or "road"
+        reg = row.get("region") or "all"
+        t_prof = reg if (topic == "tech" and reg in ("road", "gravel")) else None
+        pub_dt = _parse_iso_dt(row.get("created_at"))
+        dt_str = pub_dt.strftime("%d.%m.%Y %H:%M МСК") if pub_dt else "неизвестно"
+        meta_line = (
+            f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
+            if t_prof
+            else f"• Регион: <b>{html.escape(format_regions_label(reg))}</b>"
+        )
+        formatted = format_digest_text(topic, row.get("content") or "", published_at=pub_dt, tech_profile=t_prof)
+        header = (
+            f"📚 <b>Опубликованный выпуск #{row['id']}</b>\n"
+            f"• Дата: <b>{html.escape(dt_str)}</b>\n"
+            f"{meta_line}\n\n"
+        )
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            header + formatted,
+            {
+                "inline_keyboard": [
+                    [{"text": "⬅️ К списку выпусков", "callback_data": "dg_sent_list"}],
+                    [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+                ]
+            },
+            link_preview_options=build_digest_cover_preview(topic),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_cmp_last:"):
+        d_id_s = data.split(":", 1)[1].strip()
+        if not d_id_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        draft = await aggregator.sb_get_draft(session, int(d_id_s))
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        topic = draft.get("topic") or "road"
+        reg = draft.get("region") or "all"
+        lookup_reg = reg if (topic == "tech" and reg in ("road", "gravel")) else (None if reg == "all" else reg.split(",")[0].strip())
+        latest = await sb_get_latest_digest(session, topic, region=lookup_reg)
+        if not latest:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "По этой рубрике ещё не было опубликованных выпусков.", "show_alert": True},
+            )
+            return
+        pub_dt = _parse_iso_dt(latest.get("created_at"))
+        dt_str = pub_dt.strftime("%d.%m.%Y %H:%M МСК") if pub_dt else "неизвестно"
+        t_prof = (latest.get("region") if (topic == "tech" and latest.get("region") in ("road", "gravel")) else None)
+        formatted = format_digest_text(topic, latest.get("content") or "", published_at=pub_dt, tech_profile=t_prof)
+        header = (
+            f"🔍 <b>Прошлый опубликованный выпуск #{latest['id']}</b> (для сравнения с черновиком #{d_id_s})\n"
+            f"• Опубликован: <b>{html.escape(dt_str)}</b>\n\n"
+        )
+        await send_message(
+            session,
+            chat_id,
+            header + formatted,
+            message_thread_id=thread_id,
+            link_preview_options=build_digest_cover_preview(topic),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Показан прошлый выпуск #{latest['id']}"})
         return
     elif user_id == ADMIN_ID and data.startswith("ag_open_draft:"):
         draft_id = int(data.split(":", 1)[1])
