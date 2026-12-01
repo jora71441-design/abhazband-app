@@ -704,7 +704,16 @@ async def generate_multi_topic_drafts_with_gemini(
     if not api_key:
         return {}, "Не задан GEMINI_API_KEY в Environment Variables на Render."
 
-    rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in TOPIC_PROMPTS.items())
+    multi_prompts: Dict[str, str] = {k: v for k, v in TOPIC_PROMPTS.items() if k != "tech"}
+    multi_prompts["tech_road"] = (
+        "Рубрика: Железо и тесты (Шоссе). Новинки шоссейных рам, аэро- и горных велосипедов, "
+        "шоссейных группсетов (Di2, AXS, WheelTop, L-TWOO), шоссейных колёс и сликов, стендовые тесты и патенты."
+    )
+    multi_prompts["tech_gravel"] = (
+        "Рубрика: Железо и тесты (Гравел). Новинки гравийных и олл-роуд рам, гравийных группсетов (GRX, XPLR, 1x13), "
+        "покрышек 38–50 мм, амортизации, байкпакинг-снаряжения и велокомпьютеров для автономок."
+    )
+    rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in multi_prompts.items())
     region_note = f"Регион канала: {region}." if region and region != "all" else "Регион канала: все регионы."
 
     priority_channels = {"abhazbandnews", "liferidelife"}
@@ -728,7 +737,7 @@ async def generate_multi_topic_drafts_with_gemini(
         "ДОСТУПНЫЕ РУБРИКИ (ключи JSON):\n"
         f"{rubrics_desc}\n\n"
         "СТРОГИЕ ПРАВИЛА:\n"
-        "1. Верни ТОЛЬКО валидный JSON-объект вида {\"tech\": \"...\", \"deals\": \"...\"}.\n"
+        "1. Верни ТОЛЬКО валидный JSON-объект вида {\"road\": \"...\", \"tech_road\": \"...\", \"tech_gravel\": \"...\"}.\n"
         "2. Включай в JSON ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
         "Если подходящих постов нет вообще — верни пустой объект {}.\n"
         "3. Если в посте есть скидка, акция, распродажа или промокод — обязательно отправляй его в рубрику \"deals\".\n"
@@ -767,8 +776,9 @@ async def generate_multi_topic_drafts_with_gemini(
             if not isinstance(parsed, dict):
                 return {}, "Gemini вернул не JSON-объект."
             result: Dict[str, str] = {}
+            allowed_multi_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
             for k, v in parsed.items():
-                if k in TOPIC_PROMPTS and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
+                if k in allowed_multi_keys and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
                     cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip())
                     result[k] = cleaned
             return result, None
@@ -850,6 +860,20 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                 stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
                 continue
             for sub_topic, sub_text in multi_map.items():
+                if sub_topic in ("tech_road", "tech_gravel", "tech"):
+                    t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
+                    blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
+                    if blended:
+                        created_drafts.append(blended)
+                        stats["drafts_created"] += 1
+                    else:
+                        saved = await sb_save_draft(session, "tech", t_prof, sub_text)
+                        if saved:
+                            created_drafts.append(saved)
+                            stats["drafts_created"] += 1
+                        else:
+                            stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
+                    continue
                 eff_region = region if sub_topic in REGIONAL_TOPICS else "all"
                 saved = await sb_save_draft(session, sub_topic, eff_region, sub_text)
                 if saved:
