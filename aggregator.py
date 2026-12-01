@@ -39,11 +39,11 @@ USER_AGENT = (
 
 TOPIC_PROMPTS: Dict[str, str] = {
     "road": (
-        "Рубрика: Веломир (Шоссе). Отбери 1-5 значимых новостей шоссейного велоспорта: "
+        "Рубрика: Веломир (Шоссе). Старайся собрать 4-5 значимых новостей шоссейного велоспорта (если постов достаточно): "
         "гонки, трансферы, результаты, календарь, решения UCI, про-команды."
     ),
     "gravel": (
-        "Рубрика: Веломир (Гравел). Отбери 1-5 главных новостей гравийного велоспорта и байкпакинга: "
+        "Рубрика: Веломир (Гравел). Старайся собрать 3-5 главных новостей гравийного велоспорта и байкпакинга (если постов достаточно): "
         "гонки, маршруты, новинки, экспедиции."
     ),
     "local_clubs": (
@@ -594,7 +594,7 @@ def parse_rss_xml(
         return ""
 
     now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-    max_age_sec = 7 * 86400 if topic == "tech" else 72 * 3600
+    max_age_sec = 7 * 86400 if topic in ("tech", "gravel", "auto") else 4 * 86400
     min_allowed_ts = now_ts - max_age_sec
 
     items = [el for el in root.iter() if _local_tag(el) in ("item", "entry")]
@@ -766,7 +766,7 @@ async def generate_multi_topic_drafts_with_gemini(
     priority_channels = {"abhazbandnews", "liferidelife"}
     sorted_posts = sorted(posts, key=lambda x: (0 if x.get("channel") in priority_channels else 1))
     posts_blob_parts: List[str] = []
-    for i, p in enumerate(sorted_posts[:25], 1):
+    for i, p in enumerate(sorted_posts[:45], 1):
         photo_mark = " [есть фото]" if p.get("has_photo") else ""
         posts_blob_parts.append(f"Пост {i} (@{p['channel']}, {p['url']}{photo_mark}):\n{p['text']}")
     posts_blob = "\n\n---\n\n".join(posts_blob_parts)
@@ -802,7 +802,7 @@ async def generate_multi_topic_drafts_with_gemini(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.45,
-            "maxOutputTokens": 2000,
+            "maxOutputTokens": 3000,
             "responseMimeType": "application/json",
         },
     }
