@@ -1429,7 +1429,7 @@ def format_digest_text(
     )
 
 
-def _build_digest_share_url(topic: str, raw_content: str) -> str:
+def _build_digest_share_url(topic: str, raw_content: str, digest_id: Optional[int] = None) -> str:
     emoji, topic_label = TOPIC_META.get(topic, ("📰", "Велодайджест"))
     # Берём 1–2 первых заголовка как тизер (коротко, чтобы URL гарантированно уложился в лимит Telegram)
     lines = [ln.strip() for ln in (raw_content or "").splitlines() if ln.strip()]
@@ -1450,15 +1450,20 @@ def _build_digest_share_url(topic: str, raw_content: str) -> str:
         f"{teaser_block}\n\n"
         "Читать выпуск полностью и настроить доставку по своим темам:"
     )
-    bot_deep_link = f"https://t.me/{BOT_USERNAME}?start=digest_{topic}"
+    start_param = f"digest_id_{int(digest_id)}" if digest_id else f"digest_{topic}"
+    bot_deep_link = f"https://t.me/{BOT_USERNAME}?start={start_param}"
     return "https://t.me/share/url?" + urllib.parse.urlencode(
         {"url": bot_deep_link, "text": share_text[:320]},
         quote_via=urllib.parse.quote,
     )
 
 
-def digest_footer_keyboard(topic: str = "road", raw_content: str = "") -> Dict[str, Any]:
-    share_url = _build_digest_share_url(topic, raw_content)
+def digest_footer_keyboard(
+    topic: str = "road",
+    raw_content: str = "",
+    digest_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    share_url = _build_digest_share_url(topic, raw_content, digest_id=digest_id)
     rows: List[List[Dict[str, Any]]] = []
     if topic == "nutrition":
         rows.append([{"text": "⚡ Рассчитать питание на заезд / кэмп", "callback_data": "nt_start"}])
@@ -1509,12 +1514,13 @@ async def send_digest_to_user(
     published_at: Optional[datetime.datetime] = None,
     user_profiles: Optional[List[str]] = None,
     tech_profile: Optional[str] = None,
+    digest_id: Optional[int] = None,
 ) -> Tuple[bool, bool]:
     """Отправляет дайджест в ветку «📰 Велодайджест» с разбивкой на части. Возвращает (ok, is_blocked)."""
     filtered_content = _filter_digest_by_profiles(raw_content, topic, user_profiles)
     full_text = format_digest_text(topic, filtered_content, published_at=published_at, tech_profile=tech_profile)
     chunks = _split_text_chunks(full_text)
-    kb = digest_footer_keyboard(topic=topic, raw_content=raw_content)
+    kb = digest_footer_keyboard(topic=topic, raw_content=raw_content, digest_id=digest_id)
     cover_preview = build_digest_cover_preview(topic)
     for idx, chunk in enumerate(chunks):
         markup = kb if idx == len(chunks) - 1 else None
@@ -1570,6 +1576,7 @@ async def deliver_digest_batch(
             published_at=pub_dt,
             user_profiles=_parse_profiles(u.get("riding_profiles")),
             tech_profile=t_prof,
+            digest_id=digest_id,
         )
         if ok:
             sent_map = _parse_last_sent_ids(u.get("last_sent_ids"))
@@ -3351,17 +3358,56 @@ async def handle_text(session: ClientSession, message: dict):
             t_calc, m_calc = nutrition.get_step1_format_ui()
             await send_message(session, chat_id, t_calc, reply_markup=m_calc, message_thread_id=thread_id)
             return
-        if text.startswith("/start") and payload in ("digest_road", "digest_gravel"):
-            dg_topic = "road" if payload == "digest_road" else "gravel"
-            latest = await sb_get_latest_digest(session, dg_topic)
-            if latest:
-                pub_dt = _parse_iso_dt(latest.get("created_at"))
-                await send_digest_to_user(session, chat_id, dg_topic, latest["content"], published_at=pub_dt)
+        if text.startswith("/start") and payload.startswith("digest_id_"):
+            raw_did = payload[len("digest_id_"):].strip()
+            row = await sb_get_digest_by_id(session, int(raw_did)) if raw_did.isdigit() else None
+            if row:
+                dg_topic = row.get("topic") or "road"
+                reg = row.get("region") or "all"
+                t_prof = reg if (dg_topic == "tech" and reg in ("road", "gravel")) else None
+                pub_dt = _parse_iso_dt(row.get("created_at"))
+                sub = await sb_get_subscriber(session, user_id)
+                await send_digest_to_user(
+                    session,
+                    chat_id,
+                    dg_topic,
+                    row["content"],
+                    published_at=pub_dt,
+                    user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None),
+                    tech_profile=t_prof,
+                    digest_id=int(row["id"]),
+                )
             else:
                 sub = await sb_get_subscriber(session, user_id)
                 t_ui, m_ui = get_digest_settings_ui(sub)
                 await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
             return
+        if text.startswith("/start") and payload.startswith("digest_"):
+            dg_topic = payload[len("digest_"):].strip().lower()
+            if dg_topic in VALID_TOPIC_KEYS:
+                sub = await sb_get_subscriber(session, user_id)
+                user_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
+                latest = await sb_get_latest_digest(session, dg_topic, region=user_reg)
+                if not latest and dg_topic in REGIONAL_TOPICS:
+                    latest = await sb_get_latest_digest(session, dg_topic, region=None)
+                if latest:
+                    reg = latest.get("region") or "all"
+                    t_prof = reg if (dg_topic == "tech" and reg in ("road", "gravel")) else None
+                    pub_dt = _parse_iso_dt(latest.get("created_at"))
+                    await send_digest_to_user(
+                        session,
+                        chat_id,
+                        dg_topic,
+                        latest["content"],
+                        published_at=pub_dt,
+                        user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None),
+                        tech_profile=t_prof,
+                        digest_id=int(latest["id"]),
+                    )
+                else:
+                    t_ui, m_ui = get_digest_settings_ui(sub)
+                    await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
+                return
         if text.startswith("/start") and not payload:
             sub_now = await sb_get_subscriber(session, user_id)
             if sub_now and not sub_now.get("onboarding_done", False):
@@ -3898,7 +3944,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             latest = await sb_get_latest_digest(session, topic, region=user_region)
             if latest:
                 pub_dt = _parse_iso_dt(latest.get("created_at"))
-                ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt, user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None))
+                ok, _ = await send_digest_to_user(session, chat_id, topic, latest["content"], published_at=pub_dt, user_profiles=_parse_profiles(sub.get("riding_profiles") if sub else None), digest_id=int(latest["id"]))
                 if ok:
                     sent_any = True
         await tg_request(
