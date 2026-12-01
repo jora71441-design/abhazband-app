@@ -129,6 +129,29 @@ DIGEST_REGIONS: List[Tuple[str, str]] = [
 ]
 REGION_LABELS = {k: label for k, label in DIGEST_REGIONS}
 
+
+def format_regions_label(raw_region: Optional[str]) -> str:
+    s = (raw_region or "all").strip().lower()
+    if not s or s == "all":
+        return "Все регионы"
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    if not parts or "all" in parts:
+        return "Все регионы"
+    return ", ".join(REGION_LABELS.get(p, p) for p in parts)
+
+
+def _build_add_region_keyboard(selected_regions: List[str]) -> Dict[str, Any]:
+    reg_rows: List[List[Dict[str, Any]]] = [
+        [{"text": "🌍 Все регионы (сохранить сразу)", "callback_data": "ag_add_reg:all"}],
+    ]
+    for r_key, r_lbl in DIGEST_REGIONS:
+        mark = "✅ " if r_key in selected_regions else "⬜ "
+        reg_rows.append([{"text": f"{mark}{r_lbl}", "callback_data": f"ag_add_reg_tog:{r_key}"}])
+    if selected_regions:
+        reg_rows.append([{"text": f"💾 Сохранить выбранные ({len(selected_regions)})", "callback_data": "ag_add_reg_save"}])
+    reg_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
+    return {"inline_keyboard": reg_rows}
+
 RIDING_PROFILES: List[Tuple[str, str, str]] = [
     ("road", "🛣️", "Шоссе"),
     ("gravel", "🪨", "Гравел"),
@@ -966,16 +989,28 @@ async def sb_get_latest_digest(
 ) -> Optional[dict]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return None
-    url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&order=id.desc&limit=1"
     if region and topic in REGIONAL_TOPICS:
-        url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&region=in.(all,{urllib.parse.quote(region)})&order=id.desc&limit=1"
+        url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&order=id.desc&limit=20"
     elif topic == "tech" and region in ("road", "gravel"):
         url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.tech&region=eq.{urllib.parse.quote(region)}&order=id.desc&limit=1"
+    else:
+        url = f"{SUPABASE_URL}/rest/v1/digests?topic=eq.{topic}&order=id.desc&limit=1"
     try:
         async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
             if resp.status == 200:
                 data = await resp.json()
-                return data[0] if isinstance(data, list) and data else None
+                if not isinstance(data, list) or not data:
+                    return None
+                if region and topic in REGIONAL_TOPICS:
+                    for row in data:
+                        r_val = (row.get("region") or "all").strip().lower()
+                        if r_val == "all":
+                            return row
+                        r_parts = {p.strip() for p in r_val.split(",") if p.strip()}
+                        if region in r_parts:
+                            return row
+                    return None
+                return data[0]
     except Exception as exc:
         logging.warning(f"sb_get_latest_digest({topic}) error: {exc}")
     return None
@@ -1048,7 +1083,8 @@ async def sb_get_pending_subscribers(
                     if topic not in _parse_topics(r.get("digest_topics")):
                         continue
                     if topic in REGIONAL_TOPICS and digest_region and digest_region != "all":
-                        if (r.get("region") or "sochi_abhazia") != digest_region:
+                        allowed_regs = {p.strip() for p in str(digest_region).lower().split(",") if p.strip()}
+                        if "all" not in allowed_regs and (r.get("region") or "sochi_abhazia") not in allowed_regs:
                             continue
                     if topic == "tech" and digest_region in ("road", "gravel"):
                         if digest_region not in _parse_profiles(r.get("riding_profiles")):
@@ -1737,7 +1773,7 @@ async def run_aggregator_and_notify(
         if t_prof:
             meta_line = f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
         else:
-            reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+            reg_label = format_regions_label(reg)
             meta_line = f"• Регион: <b>{html.escape(reg_label)}</b>"
         formatted = format_digest_text(topic, d["content"], tech_profile=t_prof)
         header = (
@@ -2767,7 +2803,7 @@ async def handle_text(session: ClientSession, message: dict):
                         pass
                 topic = draft["topic"]
                 reg = draft.get("region") or "all"
-                reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+                reg_label = format_regions_label(reg)
                 formatted = format_digest_text(topic, text)
                 header = (
                     f"🤖 <b>Черновик дайджеста #{draft_id} (обновлён)</b>\n"
@@ -2949,19 +2985,21 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
-            if region_arg != "all" and region_arg not in REGION_LABELS:
+            reg_parts = [p.strip() for p in region_arg.split(",") if p.strip()]
+            if not reg_parts or ("all" not in reg_parts and any(p not in REGION_LABELS for p in reg_parts)):
                 await send_message(
                     session,
                     chat_id,
                     f"⚠️ Неизвестный регион <code>{html.escape(region_arg)}</code>.\n"
-                    f"Доступны: all, {', '.join(REGION_LABELS.keys())}",
+                    f"Доступны: all, {', '.join(REGION_LABELS.keys())} (можно через запятую, напр. <code>msk,other</code>)",
                     message_thread_id=thread_id,
                 )
                 return
+            region_arg = "all" if "all" in reg_parts else ",".join(dict.fromkeys(reg_parts))
             ok, res_msg = await aggregator.sb_add_source(session, ch_raw, topic_arg, region_arg)
             if ok:
                 t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
-                r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+                r_name = format_regions_label(region_arg)
                 await send_message(
                     session,
                     chat_id,
@@ -3010,7 +3048,7 @@ async def handle_text(session: ClientSession, message: dict):
             if ok:
                 await refresh_partner_chats(session)
                 t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
-                r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+                r_name = format_regions_label(region_arg)
                 await send_message(
                     session,
                     chat_id,
@@ -3122,7 +3160,7 @@ async def handle_text(session: ClientSession, message: dict):
             for s in srcs:
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
-                reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
+                reg_lbl = format_regions_label(reg)
                 st = s.get("source_type") or "channel"
                 kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
                 src_lbl = aggregator.format_source_label(s["channel_username"], st)
@@ -4059,7 +4097,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
         topic = draft["topic"]
         reg = draft.get("region") or "all"
-        reg_label = REGION_LABELS.get(reg, "Все регионы") if reg != "all" else "Все регионы"
+        reg_label = format_regions_label(reg)
         formatted = format_digest_text(topic, draft.get("content") or "")
         header = (
             f"🤖 <b>Черновик дайджеста #{draft_id}</b>\n"
@@ -4123,7 +4161,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             for s in srcs:
                 em, t_title = ("🤖", "Авто-распределение") if s["topic"] == "auto" else TOPIC_META.get(s["topic"], ("📰", s["topic"]))
                 reg = s.get("region") or "all"
-                reg_lbl = REGION_LABELS.get(reg, reg) if reg != "all" else "Все регионы"
+                reg_lbl = format_regions_label(reg)
                 st = s.get("source_type") or "channel"
                 kind_tag = " [чат]" if st == "chat" else (" [RSS]" if st == "rss" else "")
                 src_lbl = aggregator.format_source_label(s["channel_username"], st)
@@ -4225,20 +4263,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
             return
         if topic_arg in ("auto", "local_clubs", "deals"):
-            PENDING_INPUT[user_id] = {"mode": "add_source_reg", "channel": ch, "topic": topic_arg}
+            PENDING_INPUT[user_id] = {"mode": "add_source_reg", "channel": ch, "topic": topic_arg, "regions": []}
             t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
-            reg_rows: List[List[Dict[str, Any]]] = [
-                [{"text": "🌍 Все регионы", "callback_data": "ag_add_reg:all"}],
-            ]
-            for r_key, r_lbl in DIGEST_REGIONS:
-                reg_rows.append([{"text": r_lbl, "callback_data": f"ag_add_reg:{r_key}"}])
-            reg_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
             await edit_message(
                 session,
                 chat_id,
                 msg_id,
-                f"📡 Канал: <code>@{html.escape(ch)}</code>\n• Рубрика: <b>{html.escape(t_name)}</b>\n\n<b>Шаг 3 из 3 — Выбери регион:</b>",
-                {"inline_keyboard": reg_rows},
+                f"📡 Канал: <code>@{html.escape(ch)}</code>\n• Рубрика: <b>{html.escape(t_name)}</b>\n\n"
+                "<b>Шаг 3 из 3 — Выбери один или несколько регионов</b> (затем нажми «💾 Сохранить»):",
+                _build_add_region_keyboard([]),
             )
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
             return
@@ -4266,6 +4299,66 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>")
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Добавлено!" if ok else "Ошибка"})
         return
+    elif user_id == ADMIN_ID and data.startswith("ag_add_reg_tog:"):
+        r_key = data.split(":", 1)[1].strip().lower()
+        pending = PENDING_INPUT.get(user_id)
+        if not pending or pending.get("mode") != "add_source_reg":
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        sel = list(pending.get("regions") or [])
+        if r_key in sel:
+            sel = [x for x in sel if x != r_key]
+        elif r_key in REGION_LABELS:
+            sel.append(r_key)
+        pending["regions"] = sel
+        ch = pending.get("channel") or ""
+        topic_arg = pending.get("topic") or "auto"
+        t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+        sel_txt = format_regions_label(",".join(sel)) if sel else "не выбраны"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"📡 Канал: <code>@{html.escape(ch)}</code>\n• Рубрика: <b>{html.escape(t_name)}</b>\n"
+            f"• Выбрано: <b>{html.escape(sel_txt)}</b>\n\n"
+            "<b>Шаг 3 из 3 — Отметь нужные регионы и нажми «💾 Сохранить»:</b>",
+            _build_add_region_keyboard(sel),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_add_reg_save":
+        pending = PENDING_INPUT.pop(user_id, None) or {}
+        ch = pending.get("channel")
+        topic_arg = pending.get("topic")
+        sel = list(pending.get("regions") or [])
+        if not ch or not topic_arg:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        region_arg = ",".join(sel) if sel else "all"
+        ok, res_msg = await aggregator.sb_add_source(session, ch, topic_arg, region_arg)
+        t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
+        r_name = format_regions_label(region_arg)
+        if ok:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"✅ Источник <code>@{html.escape(res_msg)}</code> добавлен!\n"
+                f"• Рубрика: <b>{html.escape(t_name)}</b>\n"
+                f"• Регионы: <b>{html.escape(r_name)}</b>",
+                {
+                    "inline_keyboard": [
+                        [
+                            {"text": "➕ Добавить ещё", "callback_data": "ag_add_start"},
+                            {"text": "📡 К источникам", "callback_data": "ag_sources"},
+                        ]
+                    ]
+                },
+            )
+        else:
+            await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Добавлено!" if ok else "Ошибка"})
+        return
     elif user_id == ADMIN_ID and data.startswith("ag_add_reg:"):
         region_arg = data.split(":", 1)[1].strip().lower()
         pending = PENDING_INPUT.pop(user_id, None) or {}
@@ -4276,7 +4369,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
         ok, res_msg = await aggregator.sb_add_source(session, ch, topic_arg, region_arg)
         t_name = "🤖 Авто-распределение" if topic_arg == "auto" else TOPIC_META.get(topic_arg, ("📰", topic_arg))[1]
-        r_name = REGION_LABELS.get(region_arg, "Все регионы") if region_arg != "all" else "Все регионы"
+        r_name = format_regions_label(region_arg)
         if ok:
             await edit_message(
                 session,
