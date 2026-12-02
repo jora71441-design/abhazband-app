@@ -15,7 +15,8 @@ from aiohttp import ClientSession
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals"}
 VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
@@ -727,54 +728,86 @@ async def _call_gemini_text(
     timeout: int = 45,
     err_prefix: str = "Gemini API",
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Единый вызов Gemini API с паузой между запросами (защита от 429 RPM) и авто-повтором при 429."""
+    """Единый вызов Gemini API с автопереключением (приоритет -> запасная) при 429/503/404 и защитой от RPM."""
     global _GEMINI_LAST_CALL_TS
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    primary_model = (model or "").strip() or "gemini-3-flash-preview"
+    fallback_model = (os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-2.5-flash")
+    models_chain: List[str] = [primary_model]
+    if fallback_model and fallback_model != primary_model:
+        models_chain.append(fallback_model)
 
-    req_payload = dict(payload)
-    gen_cfg = dict(req_payload.get("generationConfig") or {})
-    if "2.5" in model and "thinkingConfig" not in gen_cfg:
-        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-    req_payload["generationConfig"] = gen_cfg
+    last_err = f"{err_prefix}: превышено число попыток"
+    for m_idx, cur_model in enumerate(models_chain):
+        has_fallback = (m_idx + 1) < len(models_chain)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{cur_model}:generateContent?key={api_key}"
 
-    for attempt in range(3):
-        async with _GEMINI_LOCK:
-            now_mono = time.monotonic()
-            wait_gap = _GEMINI_MIN_INTERVAL_SEC - (now_mono - _GEMINI_LAST_CALL_TS)
-            if wait_gap > 0:
-                await asyncio.sleep(wait_gap)
-            _GEMINI_LAST_CALL_TS = time.monotonic()
+        req_payload = dict(payload)
+        gen_cfg = dict(req_payload.get("generationConfig") or {})
+        if "2.5" in cur_model and "thinkingConfig" not in gen_cfg:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        req_payload["generationConfig"] = gen_cfg
 
-        try:
-            async with session.post(url, json=req_payload, timeout=timeout) as resp:
-                if resp.status == 429:
-                    err_txt = await resp.text()
-                    if attempt < 2:
-                        retry_hdr = (resp.headers.get("Retry-After") or "").strip()
-                        delay = float(retry_hdr) if retry_hdr.isdigit() else (16.0 * (attempt + 1))
-                        logging.warning(f"{err_prefix} 429 rate-limit, retry {attempt + 1}/2 after {delay}s")
-                        await asyncio.sleep(min(delay, 45.0))
-                        continue
-                    return None, f"{err_prefix} 429: {err_txt[:220]}"
-                if resp.status != 200:
-                    err_txt = await resp.text()
-                    return None, f"{err_prefix} {resp.status}: {err_txt[:220]}"
-                data = await resp.json()
-                candidates = data.get("candidates") or []
-                if not candidates:
-                    return None, f"{err_prefix} вернул пустой ответ."
-                parts = candidates[0].get("content", {}).get("parts") or []
-                out_text = "".join(p.get("text", "") for p in parts).strip()
-                if not out_text:
-                    return None, f"{err_prefix} вернул пустой текст."
-                return out_text, None
-        except Exception as exc:
-            err_detail = str(exc).strip() or type(exc).__name__
-            if attempt == 0:
-                await asyncio.sleep(2.0)
-                continue
-            return None, f"Ошибка запроса к {err_prefix}: {err_detail}"
-    return None, f"{err_prefix}: превышено число попыток"
+        max_attempts = 1 if has_fallback else 3
+        for attempt in range(max_attempts):
+            async with _GEMINI_LOCK:
+                now_mono = time.monotonic()
+                wait_gap = _GEMINI_MIN_INTERVAL_SEC - (now_mono - _GEMINI_LAST_CALL_TS)
+                if wait_gap > 0:
+                    await asyncio.sleep(wait_gap)
+                _GEMINI_LAST_CALL_TS = time.monotonic()
+
+            try:
+                async with session.post(url, json=req_payload, timeout=timeout) as resp:
+                    if resp.status in (429, 503, 502, 504, 404):
+                        err_txt = await resp.text()
+                        last_err = f"{err_prefix} ({cur_model}) {resp.status}: {err_txt[:220]}"
+                        if has_fallback:
+                            logging.warning(
+                                f"{err_prefix}: {cur_model} вернул HTTP {resp.status}, "
+                                f"переключаюсь на запасную модель {models_chain[m_idx + 1]}"
+                            )
+                            break
+                        if resp.status == 429 and attempt < max_attempts - 1:
+                            retry_hdr = (resp.headers.get("Retry-After") or "").strip()
+                            delay = float(retry_hdr) if retry_hdr.isdigit() else (16.0 * (attempt + 1))
+                            logging.warning(f"{err_prefix} ({cur_model}) 429 rate-limit, retry {attempt + 1}/2 after {delay}s")
+                            await asyncio.sleep(min(delay, 45.0))
+                            continue
+                        if resp.status in (503, 502, 504) and attempt == 0:
+                            await asyncio.sleep(3.0)
+                            continue
+                        return None, last_err
+                    if resp.status != 200:
+                        err_txt = await resp.text()
+                        return None, f"{err_prefix} ({cur_model}) {resp.status}: {err_txt[:220]}"
+                    data = await resp.json()
+                    candidates = data.get("candidates") or []
+                    if not candidates:
+                        last_err = f"{err_prefix} ({cur_model}) вернул пустой ответ."
+                        if has_fallback:
+                            logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
+                            break
+                        return None, last_err
+                    parts = candidates[0].get("content", {}).get("parts") or []
+                    out_text = "".join(p.get("text", "") for p in parts).strip()
+                    if not out_text:
+                        last_err = f"{err_prefix} ({cur_model}) вернул пустой текст."
+                        if has_fallback:
+                            logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
+                            break
+                        return None, last_err
+                    return out_text, None
+            except Exception as exc:
+                err_detail = str(exc).strip() or type(exc).__name__
+                last_err = f"Ошибка запроса к {err_prefix} ({cur_model}): {err_detail}"
+                if has_fallback:
+                    logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
+                    break
+                if attempt == 0:
+                    await asyncio.sleep(2.0)
+                    continue
+                return None, last_err
+    return None, last_err
 
 
 # ==================== GEMINI FLASH РЕДАКТОР ====================
@@ -787,7 +820,7 @@ async def generate_digest_with_gemini(
 ) -> Tuple[Optional[str], Optional[str]]:
     """Превращает пачку сырых постов в чистый дайджест через Gemini Flash REST API."""
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
         return None, "Не задан GEMINI_API_KEY в Environment Variables на Render."
 
@@ -911,7 +944,7 @@ async def generate_multi_topic_drafts_with_gemini(
     Возвращает (drafts_map, events_list, err_str).
     """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
         return {}, [], "Не задан GEMINI_API_KEY в Environment Variables на Render."
 
@@ -1057,7 +1090,7 @@ async def generate_regional_split_and_events(
     одновременно извлекает предстоящие события в events_index.
     """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
         return {}, [], "Не задан GEMINI_API_KEY."
 
@@ -1140,7 +1173,7 @@ async def merge_drafts_with_gemini(
 ) -> Tuple[Optional[str], Optional[str]]:
     """Объединяет уже накопленный черновик с новыми пунктами, убирая дубли и устаревшие даты (до 5 пунктов)."""
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
         return None, "Не задан GEMINI_API_KEY."
 
@@ -1446,7 +1479,7 @@ async def blend_tech_digest_with_liferidelife(
     """
     eff_profile = "gravel" if str(profile).strip().lower() == "gravel" else "road"
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     info: Dict[str, Any] = {"lrl_posts": 0, "profile": eff_profile, "error": None}
     if not api_key:
         info["error"] = "Не задан GEMINI_API_KEY в Environment Variables на Render."
@@ -1931,7 +1964,7 @@ async def answer_concierge_question(
     Возвращает (answer_text, suggested_action, gap_dict_or_none, err_str).
     """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
         return None, "none", None, "Не задан GEMINI_API_KEY."
 
