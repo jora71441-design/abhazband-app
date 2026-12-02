@@ -433,6 +433,270 @@ def record_concierge_ai_call(user_id: int, raw_text: str) -> None:
     st["recent_ts"] = [ts for ts in st["recent_ts"] if (now - ts) < CONCIERGE_BURST_WINDOW_SEC] + [now]
 
 
+# ==================== ПАМЯТЬ ДИАЛОГА И ВЕЛО-ПОГОДА (OPEN-METEO) ====================
+CONCIERGE_HISTORY: Dict[int, List[Tuple[float, str, str]]] = {}
+CONCIERGE_HISTORY_TTL_SEC = 1800.0  # 30 минут
+CONCIERGE_HISTORY_MAX_TURNS = 4
+
+
+def get_concierge_history(user_id: int) -> List[Tuple[str, str]]:
+    """Возвращает последние 4 актуальные пары (вопрос, ответ) для контекста диалога."""
+    now = time.monotonic()
+    items = CONCIERGE_HISTORY.get(user_id) or []
+    fresh = [(ts, q, a) for ts, q, a in items if (now - ts) < CONCIERGE_HISTORY_TTL_SEC]
+    if len(fresh) != len(items):
+        CONCIERGE_HISTORY[user_id] = fresh
+    return [(q, a) for _, q, a in fresh[-CONCIERGE_HISTORY_MAX_TURNS:]]
+
+
+def append_concierge_history(user_id: int, user_q: str, bot_a: str) -> None:
+    now = time.monotonic()
+    items = CONCIERGE_HISTORY.get(user_id) or []
+    fresh = [(ts, q, a) for ts, q, a in items if (now - ts) < CONCIERGE_HISTORY_TTL_SEC]
+    fresh.append((now, (user_q or "").strip()[:300], (bot_a or "").strip()[:500]))
+    CONCIERGE_HISTORY[user_id] = fresh[-CONCIERGE_HISTORY_MAX_TURNS:]
+
+
+WEATHER_LOCATIONS: Dict[str, Dict[str, Any]] = {
+    "gagra": {
+        "title": "🌴 Гагра (Абхазия)",
+        "short": "🌴 Гагра",
+        "lat": 43.2786,
+        "lon": 40.2654,
+        "aliases": ("гагр", "пицунд", "абхаз", "риц", "мюссер", "псоу", "гудаут"),
+    },
+    "sukhum": {
+        "title": "🌴 Сухум (Абхазия)",
+        "short": "🌴 Сухум",
+        "lat": 43.0015,
+        "lon": 41.0234,
+        "aliases": ("сухум", "очамчир", "гал", "афон"),
+    },
+    "adler": {
+        "title": "🏔 Адлер / Сириус",
+        "short": "🏔 Адлер",
+        "lat": 43.4285,
+        "lon": 39.9239,
+        "aliases": ("адлер", "сириус", "имеретин", "олимп"),
+    },
+    "sochi": {
+        "title": "🌊 Сочи",
+        "short": "🌊 Сочи",
+        "lat": 43.5855,
+        "lon": 39.7231,
+        "aliases": ("сочи", "хост", "мацест", "дагом", "лазарев"),
+    },
+    "krasnaya_polyana": {
+        "title": "⛰ Красная Поляна",
+        "short": "⛰ Поляна",
+        "lat": 43.6819,
+        "lon": 40.2054,
+        "aliases": ("полян", "роза хутор", "эсто"),
+    },
+    "msk": {
+        "title": "🏙 Москва",
+        "short": "🏙 Москва",
+        "lat": 55.7558,
+        "lon": 37.6173,
+        "aliases": ("москв", "мск", "подмосков", "крылатск", "дмитров", "серпухов"),
+    },
+    "spb": {
+        "title": "⚓ Санкт-Петербург",
+        "short": "⚓ СПб",
+        "lat": 59.9343,
+        "lon": 30.3351,
+        "aliases": ("питер", "спб", "петербург", "ленобл", "выборг", "зеленогорск"),
+    },
+    "krasnodar": {
+        "title": "☀️ Краснодар",
+        "short": "☀️ Краснодар",
+        "lat": 45.0355,
+        "lon": 38.9753,
+        "aliases": ("краснодар", "геленджик", "новоросс", "анап", "горячий ключ", "ростов"),
+    },
+}
+
+REGION_TO_DEFAULT_WEATHER_CITY: Dict[str, str] = {
+    "sochi_abhazia": "gagra",
+    "msk": "msk",
+    "spb": "spb",
+    "krasnodar": "krasnodar",
+    "other": "gagra",
+}
+
+WMO_WEATHER_MAP: Dict[int, Tuple[str, str]] = {
+    0: ("☀️", "Ясно"),
+    1: ("🌤", "Преимущественно ясно"),
+    2: ("⛅", "Переменная облачность"),
+    3: ("☁️", "Пасмурно"),
+    45: ("🌫", "Туман"),
+    48: ("🌫", "Изморозь / туман"),
+    51: ("🌦", "Лёгкая морось"),
+    53: ("🌦", "Морось"),
+    55: ("🌧", "Сильная морось"),
+    61: ("🌦", "Небольшой дождь"),
+    63: ("🌧", "Дождь"),
+    65: ("⛈", "Ливень"),
+    71: ("🌨", "Небольшой снег"),
+    73: ("❄️", "Снег"),
+    75: ("❄️", "Сильный снег"),
+    80: ("🌦", "Кратковременный дождь"),
+    81: ("🌧", "Ливневый дождь"),
+    82: ("⛈", "Сильный ливень"),
+    95: ("⛈", "Гроза"),
+    96: ("⛈", "Гроза с градом"),
+    99: ("⛈", "Сильная гроза"),
+}
+
+_RU_SHORT_WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+
+def is_weather_query(low_text: str) -> bool:
+    """Определяет запрос про погоду (0 токенов Gemini)."""
+    t = (low_text or "").strip().lower()
+    if not t:
+        return False
+    # Исключаем вопросы про давление в шинах
+    if "давлен" in t and any(w in t for w in ("шин", "покрыш", "колес", "бар", "psi")):
+        return False
+    return any(w in t for w in ("погод", "прогноз", "дожд", "ветер", "ветр", "температур", "градус", "осадк"))
+
+
+def detect_weather_city(low_text: str, user_region: str) -> str:
+    """Находит город в тексте запроса или берёт дефолт по региону пользователя."""
+    t = (low_text or "").strip().lower()
+    for city_key, meta in WEATHER_LOCATIONS.items():
+        if any(alias in t for alias in meta["aliases"]):
+            return city_key
+    return REGION_TO_DEFAULT_WEATHER_CITY.get(user_region or "sochi_abhazia", "gagra")
+
+
+def _wmo_desc(code: Any) -> Tuple[str, str]:
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        return "🌤", "Без осадков"
+    return WMO_WEATHER_MAP.get(c, ("🌤", "Переменная погода"))
+
+
+def _cycling_weather_tip(t_max: float, rain_prob: int, wind_ms: float) -> str:
+    tips: List[str] = []
+    if rain_prob >= 55:
+        tips.append("высокий риск дождя — бери дождевик, крылья и сбрось 0.3–0.5 бар")
+    elif rain_prob >= 30:
+        tips.append("возможен дождь — кинь лёгкую ветровку/дождевик в карман")
+    if wind_ms >= 9.0:
+        tips.append("сильный ветер — аккуратнее с высоким профилем колёс на спусках")
+    if t_max <= 6:
+        tips.append("холодно — зимняя куртка, бахилы, тёплые перчатки и бафф")
+    elif t_max <= 12:
+        tips.append("прохладно — длинный рукав, жилетка/виндстоппер и наколенники")
+    elif t_max <= 17:
+        tips.append("комфортно — джерси с рукавами или короткий верх + жилетка на спуски")
+    else:
+        tips.append("отличная велопогода — короткий верх, очки и запас изотоника")
+    return "; ".join(tips).capitalize() + "."
+
+
+def build_weather_keyboard(current_city: str) -> Dict[str, Any]:
+    quick_cities = ["gagra", "adler", "sochi", "krasnaya_polyana", "msk", "spb", "krasnodar", "sukhum"]
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for ck in quick_cities:
+        meta = WEATHER_LOCATIONS[ck]
+        mark = "✅ " if ck == current_city else ""
+        buf.append({"text": f"{mark}{meta['short']}", "callback_data": f"ai_wx:{ck}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([
+        {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
+        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+    ])
+    return {"inline_keyboard": rows}
+
+
+async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[Optional[str], Optional[str]]:
+    """Получает живой вело-прогноз через бесплатный Open-Meteo API (0 токенов Gemini)."""
+    meta = WEATHER_LOCATIONS.get(city_key) or WEATHER_LOCATIONS["gagra"]
+    params = {
+        "latitude": meta["lat"],
+        "longitude": meta["lon"],
+        "timezone": "Europe/Moscow",
+        "forecast_days": 7,
+        "wind_speed_unit": "ms",
+        "current": "temperature_2m,apparent_temperature,wind_speed_10m,precipitation,weather_code",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max",
+    }
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
+    try:
+        async with session.get(url, timeout=12) as resp:
+            if resp.status != 200:
+                return None, f"Open-Meteo HTTP {resp.status}"
+            data = await resp.json()
+    except Exception as exc:
+        return None, f"Ошибка Open-Meteo: {exc}"
+
+    cur = data.get("current") or {}
+    daily = data.get("daily") or {}
+    dates = daily.get("time") or []
+    t_maxs = daily.get("temperature_2m_max") or []
+    t_mins = daily.get("temperature_2m_min") or []
+    p_probs = daily.get("precipitation_probability_max") or []
+    w_maxs = daily.get("wind_speed_10m_max") or []
+    w_codes = daily.get("weather_code") or []
+
+    c_em, c_desc = _wmo_desc(cur.get("weather_code"))
+    c_temp = cur.get("temperature_2m")
+    c_app = cur.get("apparent_temperature")
+    c_wind = cur.get("wind_speed_10m")
+
+    lines = [f"🌤 <b>Вело-погода — {html.escape(meta['title'])}</b>\n"]
+    if c_temp is not None:
+        app_part = f" (ощущ. {round(float(c_app)):+d}°)" if c_app is not None else ""
+        wind_part = f", ветер {float(c_wind):.1f} м/с" if c_wind is not None else ""
+        lines.append(f"<b>Сейчас:</b> {c_em} {round(float(c_temp)):+d}°C{app_part} • {c_desc}{wind_part}\n")
+
+    # Выбираем: сегодня (0), завтра (1), и ближайшие Сб/Вс (без дублей)
+    selected_indices: List[int] = []
+    for idx, ds in enumerate(dates):
+        try:
+            d_obj = datetime.date.fromisoformat(ds)
+        except Exception:
+            continue
+        if idx in (0, 1) or d_obj.weekday() in (5, 6):
+            selected_indices.append(idx)
+        if len(selected_indices) >= 4:
+            break
+
+    lines.append("<b>Ближайшие дни и выходные:</b>")
+    for idx in selected_indices:
+        try:
+            d_obj = datetime.date.fromisoformat(dates[idx])
+            day_tag = "Сегодня" if idx == 0 else ("Завтра" if idx == 1 else f"{_RU_SHORT_WD[d_obj.weekday()]}, {d_obj.strftime('%d.%m')}")
+            em, _ = _wmo_desc(w_codes[idx] if idx < len(w_codes) else 0)
+            tmax = round(float(t_maxs[idx])) if idx < len(t_maxs) and t_maxs[idx] is not None else 0
+            tmin = round(float(t_mins[idx])) if idx < len(t_mins) and t_mins[idx] is not None else 0
+            rain = int(p_probs[idx]) if idx < len(p_probs) and p_probs[idx] is not None else 0
+            wind = float(w_maxs[idx]) if idx < len(w_maxs) and w_maxs[idx] is not None else 0.0
+            lines.append(f"• <b>{day_tag}:</b> {em} {tmin:+d}…{tmax:+d}°C • 💧 {rain}% • 💨 {wind:.0f} м/с")
+        except Exception:
+            continue
+
+    # Практический велосовет по завтрашнему (или сегодняшнему) дню
+    tip_idx = 1 if len(t_maxs) > 1 else 0
+    if tip_idx < len(t_maxs) and t_maxs[tip_idx] is not None:
+        tip_t = float(t_maxs[tip_idx])
+        tip_r = int(p_probs[tip_idx]) if tip_idx < len(p_probs) and p_probs[tip_idx] is not None else 0
+        tip_w = float(w_maxs[tip_idx]) if tip_idx < len(w_maxs) and w_maxs[tip_idx] is not None else 0.0
+        lines.append(f"\n🚴 <b>Экипировка:</b> {html.escape(_cycling_weather_tip(tip_t, tip_r, tip_w))}")
+
+    lines.append("\n<i>Выбери другой город кнопкой ниже или напиши вопрос помощнику:</i>")
+    return "\n".join(lines), None
+
+
 # ==================== ОКНО КАЛЕНДАРЯ (4 МЕСЯЦА ВПЕРЁД) ====================
 def get_allowed_months() -> List[Tuple[int, int]]:
     """Возвращает 4 ближайших месяца: текущий и 3 следующих."""
@@ -2261,7 +2525,10 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
         "inline_keyboard": [
             [{"text": "🛣️ Шоссе на эти выходные", "callback_data": "ai_q:weekend_road"}],
             [{"text": "💻 Ближайшие онлайн-заезды", "callback_data": "ai_q:online"}],
-            [{"text": "⚡ Посчитать питание на заезд", "callback_data": "ai_q:nutrition"}],
+            [
+                {"text": "🌤 Вело-погода", "callback_data": "ai_q:weather"},
+                {"text": "⚡ Питание на заезд", "callback_data": "ai_q:nutrition"},
+            ],
             [{"text": "🏕 Ближайшие кэмпы Abhaz Band", "callback_data": "ai_q:camps"}],
             [
                 {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
@@ -2342,6 +2609,24 @@ async def handle_concierge_query(
         await send_message(session, chat_id, t_dg, reply_markup=m_dg, message_thread_id=thread_id)
         return
 
+    if is_weather_query(low):
+        city_key = detect_weather_city(low, user_region)
+        try:
+            await tg_request(session, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        except Exception:
+            pass
+        wx_text, wx_err = await fetch_cycling_weather(session, city_key)
+        if wx_text:
+            await send_message(
+                session,
+                chat_id,
+                wx_text,
+                reply_markup=build_weather_keyboard(city_key),
+                message_thread_id=thread_id,
+            )
+            return
+        logging.warning(f"Weather fetch failed ({city_key}): {wx_err}")
+
     # 2. Умный антиспам перед обращением к Gemini
     allowed, _reason, deny_msg = check_concierge_spam(user_id, query_text)
     if not allowed:
@@ -2366,6 +2651,7 @@ async def handle_concierge_query(
     knowledge_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
     recent_digests = await aggregator.sb_list_digests_context(session, limit=16)
 
+    chat_hist = get_concierge_history(user_id)
     record_concierge_ai_call(user_id, query_text)
     answer_text, action, gap_info, err = await aggregator.answer_concierge_question(
         session=session,
@@ -2377,6 +2663,7 @@ async def handle_concierge_query(
         recent_digests=recent_digests,
         camps_data=CAMPS_DATA,
         rides_data=RIDES_DATA,
+        chat_history=chat_hist,
     )
 
     if err or not answer_text:
@@ -2389,6 +2676,8 @@ async def handle_concierge_query(
             message_thread_id=thread_id,
         )
         return
+
+    append_concierge_history(user_id, query_text, answer_text)
 
     # 3. Петля самообучения: если помощнику не хватило данных — фиксируем пробел
     if gap_info and gap_info.get("needed"):
@@ -4410,6 +4699,23 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif data.startswith("ai_q:"):
         q_key = data.split(":", 1)[1].strip()
         await sb_ensure_subscriber(session, user)
+        if q_key == "weather":
+            sub = await sb_get_subscriber(session, user_id)
+            user_reg = (sub.get("region") if sub else None) or "sochi_abhazia"
+            city_key = REGION_TO_DEFAULT_WEATHER_CITY.get(user_reg, "gagra")
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Загружаю прогноз…"})
+            wx_text, _ = await fetch_cycling_weather(session, city_key)
+            if wx_text:
+                await edit_message(session, chat_id, msg_id, wx_text, build_weather_keyboard(city_key))
+            else:
+                await edit_message(
+                    session,
+                    chat_id,
+                    msg_id,
+                    "⚠️ Не удалось загрузить прогноз погоды — попробуй чуть позже.",
+                    build_weather_keyboard(city_key),
+                )
+            return
         if q_key == "nutrition":
             nutrition.CALC_STATE[user_id] = {}
             t_ui, m_ui = nutrition.get_step1_format_ui()
@@ -4433,6 +4739,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await handle_concierge_query(session, chat_id, user, q_txt, thread_id=thread_id)
             return
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ai_wx:"):
+        city_key = data.split(":", 1)[1].strip().lower()
+        if city_key not in WEATHER_LOCATIONS:
+            city_key = "gagra"
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Прогноз: {WEATHER_LOCATIONS[city_key]['short']}"})
+        wx_text, _ = await fetch_cycling_weather(session, city_key)
+        if wx_text:
+            await edit_message(session, chat_id, msg_id, wx_text, build_weather_keyboard(city_key))
         return
     elif user_id == ADMIN_ID and data == "mem_home":
         m_txt, m_kb = await build_memory_home_ui(session)
