@@ -1893,6 +1893,7 @@ async def digest_scheduler_loop():
                             )
                 if last_cleanup_day != now_msk.date():
                     await sb_cleanup_old_digests(session)
+                    await aggregator.sb_cleanup_past_events(session)
                     last_cleanup_day = now_msk.date()
         except Exception as exc:
             logging.error(f"Ошибка digest_scheduler_loop: {exc}")
@@ -1939,7 +1940,8 @@ async def run_aggregator_and_notify(
             f"📡 <b>Сбор источников завершён</b>\n"
             f"• Каналов проверено: <b>{stats['sources_total']}</b>\n"
             f"• Новых постов обработано: <b>{stats['new_posts']}</b>\n"
-            f"• Собрано черновиков: <b>{stats['drafts_created']}</b>"
+            f"• Собрано черновиков: <b>{stats['drafts_created']}</b>\n"
+            f"• Событий добавлено в индекс: <b>{stats.get('events_indexed', 0)}</b>"
             f"{err_block}"
         )
         await send_message(session, chat_id, summary, message_thread_id=thread_id)
@@ -2353,6 +2355,7 @@ async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, A
     kb_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=50)
     gaps = await aggregator.sb_list_gaps(session, status="open", limit=30)
     closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
+    ev_items = await aggregator.sb_list_upcoming_events(session, region=None, limit=60)
     sources = await aggregator.sb_list_sources(session, active_only=True)
     briefed_cnt = sum(1 for s in sources if (s.get("custom_prompt") or "").strip())
 
@@ -2360,6 +2363,7 @@ async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, A
     text = (
         "🧠 <b>Память и самообучение Abhaz Band Hub</b>\n\n"
         f"• 📚 <b>Заметки и факты (<code>bot_knowledge</code>):</b> {len(kb_items)}\n"
+        f"• 🗓 <b>Индекс событий (<code>events_index</code>):</b> {len(ev_items)} актуальных\n"
         f"• ❓ <b>Пробелы спроса (<code>concierge_gaps</code>):</b> {len(gaps)} открытых{arch_note}\n"
         f"• 📡 <b>Источники / партнёрские брифы:</b> {len(sources)} (с 💼 брифом: {briefed_cnt})\n\n"
         "<i>Здесь видно всё, что бот запомнил для ответов райдерам, и какие вопросы он пока не смог закрыть:</i>"
@@ -2371,7 +2375,8 @@ async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, A
                 {"text": f"❓ Пробелы ({len(gaps)})", "callback_data": "mem_gaps"},
             ],
             [
-                {"text": f"📡 Источники и брифы ({briefed_cnt} 💼)", "callback_data": "mem_briefs"},
+                {"text": f"🗓 Индекс событий ({len(ev_items)})", "callback_data": "mem_events"},
+                {"text": f"📡 Брифы ({briefed_cnt} 💼)", "callback_data": "mem_briefs"},
             ],
             [
                 {"text": "➕ Обучить факту", "callback_data": "mem_kb_add"},
@@ -4545,6 +4550,47 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_gp, m_gp = _build_memory_gaps_ui(gaps, closed_count=len(closed_gaps))
         await edit_message(session, chat_id, msg_id, "🗑 Пробел удалён навсегда.\n\n" + t_gp, m_gp)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Удалено"})
+        return
+    elif user_id == ADMIN_ID and data == "mem_events":
+        ev_items = await aggregator.sb_list_upcoming_events(session, region=None, limit=30)
+        if not ev_items:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "🗓 <b>Индекс событий (<code>events_index</code>) пока пуст.</b>\n\n"
+                "События попадают сюда автоматически при сборе источников (<code>/collect</code> или <code>/reparse</code>) "
+                "с автоматической привязкой к региону (Москва, СПб, Сочи/Абхазия, Краснодар и др.).",
+                {
+                    "inline_keyboard": [
+                        [{"text": "🔄 Собрать черновики и события", "callback_data": "ag_collect"}],
+                        [{"text": "⬅️ Назад в память", "callback_data": "mem_home"}],
+                    ]
+                },
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        lines = [f"🗓 <b>Индекс предстоящих событий ({len(ev_items)} актуальных)</b>\n"]
+        for ev in ev_items[:20]:
+            reg_lbl = format_regions_label(ev.get("region") or "all")
+            d_disp = ev.get("date_display") or ev.get("event_date") or "дата уточняется"
+            disc = ev.get("discipline") or "all"
+            lines.append(
+                f"• <b>[{html.escape(reg_lbl)} • {html.escape(disc)}]</b> "
+                f"{html.escape(str(d_disp))} — {html.escape(ev.get('title') or '')}"
+            )
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "\n".join(lines)[:3950],
+            {
+                "inline_keyboard": [
+                    [{"text": "⬅️ Назад в память", "callback_data": "mem_home"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "mem_briefs":
         srcs = await aggregator.sb_list_sources(session, active_only=True)
