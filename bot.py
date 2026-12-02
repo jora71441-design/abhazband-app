@@ -1448,6 +1448,23 @@ def _pick_digest_emoji(line_text: str, topic: str) -> str:
     return "💻" if topic == "online" else ("🚴" if topic == "road" else "🧭")
 
 
+def _clean_manual_digest_text(raw_text: str) -> str:
+    """Убирает служебную шапку вроде '🚴‍♂️ ШОССЕЙНЫЙ ДАЙДЖЕСТ | ...' и строку хэштегов в конце."""
+    lines = [ln.strip() for ln in (raw_text or "").splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    if lines and re.search(r"дайджест\s*[\|•\-—]", lines[0], flags=re.IGNORECASE) and len(lines[0]) <= 100:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    while lines and re.match(r"^(?:#[A-Za-zА-Яа-яЁё0-9_]+\s*)+$", lines[-1]):
+        lines.pop()
+        while lines and not lines[-1]:
+            lines.pop()
+    cleaned = "\n".join(lines).strip()
+    return cleaned if cleaned else (raw_text or "").strip()
+
+
 def _beautify_digest_body(raw_content: str, topic: str) -> str:
     rubric_emoji = "🏁" if topic == "road" else "⛰"
     lines = [ln.strip() for ln in raw_content.strip().splitlines() if ln.strip()]
@@ -5407,7 +5424,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_prof = (latest.get("region") if (topic == "tech" and latest.get("region") in ("road", "gravel")) else None)
         formatted = format_digest_text(topic, latest.get("content") or "", published_at=pub_dt, tech_profile=t_prof)
         header = (
-            f"🔍 <b>Прошлый опубликованный выпуск #{latest['id']}</b> (для сравнения с черновиком #{d_id_s})\n"
+            f"🔍 <b>Последний опубликованный выпуск #{latest['id']}</b> (уже в базе digests, для сравнения с черновиком #{d_id_s})\n"
             f"• Опубликован: <b>{html.escape(dt_str)}</b>\n\n"
         )
         await send_message(
@@ -5910,6 +5927,70 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             link_preview_options=build_digest_cover_preview("tech"),
         )
         return
+    elif user_id == ADMIN_ID and data.startswith("dg_merge_draft:"):
+        did_s = data.split(":", 1)[1].strip()
+        if not did_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID черновика", "show_alert": True})
+            return
+        draft_id = int(did_s)
+        raw_text = PENDING_DIGEST.pop(user_id, None)
+        if not raw_text:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
+            return
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            PENDING_DIGEST[user_id] = raw_text
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        topic = draft.get("topic") or "road"
+        reg = draft.get("region") or "all"
+        clean_manual = _clean_manual_digest_text(raw_text)
+        old_text = (draft.get("content") or "").strip()
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Объединяю с #{draft_id}…"})
+        await edit_message(session, chat_id, msg_id, f"🧬 Объединяю твой текст с черновиком #{draft_id} через Gemini (убираю дубли и лишнее)…")
+        merged_text, m_err = await aggregator.merge_drafts_with_gemini(session, topic, reg, old_text, clean_manual)
+        if m_err or not merged_text:
+            PENDING_DIGEST[user_id] = raw_text
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"⚠️ Не удалось объединить через Gemini:\n<code>{html.escape(str(m_err or 'пустой ответ')[:220])}</code>\n\n"
+                "Можешь сохранить свой текст отдельным выпуском или попробовать ещё раз:",
+                {
+                    "inline_keyboard": [
+                        [{"text": f"🔁 Повторить склейку с #{draft_id}", "callback_data": f"dg_merge_draft:{draft_id}"}],
+                        [{"text": "💾 Сохранить отдельно (как новый выпуск)", "callback_data": f"dg_save_raw:{topic}:{reg}"}],
+                        [{"text": "❌ Отмена", "callback_data": "dg_cancel"}],
+                    ]
+                },
+            )
+            return
+        ok_upd = await aggregator.sb_update_draft_content(session, draft_id, merged_text)
+        if not ok_upd:
+            PENDING_DIGEST[user_id] = raw_text
+            await edit_message(session, chat_id, msg_id, f"⚠️ Не удалось обновить черновик #{draft_id} в Supabase.")
+            return
+        t_prof = reg if (topic == "tech" and reg in ("road", "gravel")) else None
+        meta_line = (
+            f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
+            if t_prof
+            else f"• Регион: <b>{html.escape(format_regions_label(reg))}</b>"
+        )
+        formatted = format_digest_text(topic, merged_text, tech_profile=t_prof)
+        header = (
+            f"🧬 <b>Черновик дайджеста #{draft_id} (объединён с твоим текстом)</b>\n"
+            f"{meta_line}\n\n"
+        )
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            header + formatted,
+            aggregator.draft_review_keyboard(draft_id),
+            link_preview_options=build_digest_cover_preview(topic),
+        )
+        return
     elif user_id == ADMIN_ID and (data.startswith("dg_save:") or data.startswith("dg_save_raw:")):
         is_raw = data.startswith("dg_save_raw:")
         rest = data.split(":", 1)[1]
@@ -5943,11 +6024,36 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             )
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
             return
+        if not is_raw and PENDING_DIGEST.get(user_id):
+            existing_draft = await aggregator.sb_find_pending_draft(session, topic, save_region)
+            if existing_draft:
+                ed_id = int(existing_draft["id"])
+                ed_snip = html.escape((existing_draft.get("content") or "").strip()[:260])
+                t_label = TOPIC_META.get(topic, ("📰", topic))[1]
+                kb_merge = {
+                    "inline_keyboard": [
+                        [{"text": f"🧬 Объединить с черновиком #{ed_id}", "callback_data": f"dg_merge_draft:{ed_id}"}],
+                        [{"text": "💾 Сохранить отдельно (как новый выпуск)", "callback_data": f"dg_save_raw:{topic}:{save_region}"}],
+                        [{"text": "❌ Отмена", "callback_data": "dg_cancel"}],
+                    ]
+                }
+                await edit_message(
+                    session,
+                    chat_id,
+                    msg_id,
+                    f"🧬 <b>В песочнице уже есть черновик #{ed_id}</b> ({html.escape(t_label)})\n\n"
+                    f"<i>Начало черновика:</i>\n{ed_snip}…\n\n"
+                    "Объединить твой текст с ним в один цельный выпуск (до 5 пунктов без дублей) или сохранить отдельно?",
+                    kb_merge,
+                )
+                await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+                return
         raw_text = PENDING_DIGEST.pop(user_id, None)
         if not raw_text:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Текст не найден, отправь заново.", "show_alert": True})
             return
-        row, err = await sb_save_digest(session, topic, raw_text, region=save_region)
+        clean_text = _clean_manual_digest_text(raw_text)
+        row, err = await sb_save_digest(session, topic, clean_text, region=save_region)
         if not row:
             await edit_message(session, chat_id, msg_id, f"⚠️ Ошибка сохранения в Supabase:\n<code>{html.escape(err)}</code>")
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ошибка"})
