@@ -49,15 +49,18 @@ THUMB_ICON_URL = f"{MINIAPP_URL}/Klubnie-compressed.jpeg"
 ENABLE_CHANNEL_POST = False  # Включить публикацию дайджеста в ветку/канал при необходимости
 DIGEST_HOURS = [8, 10, 12, 18, 21]
 DIGEST_RETENTION_DAYS = 4
-AGGREGATOR_HOURS = (10, 17)
+AGGREGATOR_HOURS = (7, 18)
+ADMIN_REMINDER_ENABLED = True
+ADMIN_REMINDER_HOUR = 8
+ADMIN_REMINDER_MINUTE = 30
 # Дни недели (0=Пн, 1=Вт, 2=Ср, 3=Чт, 4=Пт, 5=Сб, 6=Вс)
 DIGEST_WEEKDAYS: Dict[str, set] = {
     "road": {0, 2, 4},         # Пн, Ср, Пт
     "gravel": {1, 3, 5},       # Вт, Чт, Сб
     "tech": {0, 5},            # Пн (Шоссе), Сб (Гравел)
     "nutrition": {1},          # Вт
-    "online": {2},             # Ср
-    "local_clubs": {2, 3},     # Ср–Чт (под выходные)
+    "online": {4},             # Пт (под выходные)
+    "local_clubs": {3, 4},     # Чт–Пт (под выходные)
     "deals": {4},              # Пт (для мгновенных — ежедневно 09:00–22:00 МСК)
     "photo": {6},              # Вс
 }
@@ -1978,7 +1981,7 @@ async def run_aggregator_and_notify(
 
 
 async def aggregator_scheduler_loop():
-    """Автоматический сбор черновиков 2 раза в день: в 10:00 и 17:00 МСК."""
+    """Автоматический сбор черновиков 2 раза в день: в 07:00 и 18:00 МСК."""
     await asyncio.sleep(45)
     last_run_slot = None
     while True:
@@ -1998,6 +2001,115 @@ async def aggregator_scheduler_loop():
         await asyncio.sleep(900)
 
 
+_RU_WEEKDAYS_TITLE = [
+    "Понедельник",
+    "Вторник",
+    "Среда",
+    "Четверг",
+    "Пятница",
+    "Суббота",
+    "Воскресенье",
+]
+
+
+async def build_admin_daily_reminder_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    """Собирает утренний чек-лист админа по сегодняшним рубрикам (с кнопками готовых черновиков)."""
+    now_msk = datetime.datetime.now(MSK_TZ)
+    wd = now_msk.weekday()
+    wd_name = _RU_WEEKDAYS_TITLE[wd]
+    date_label = _format_msk_date_label(now_msk)
+
+    published_today = await sb_get_today_published_keys(session)
+    pending_drafts = await aggregator.sb_list_pending_drafts(session, limit=30)
+
+    today_slots: List[Tuple[str, Optional[str], str]] = []
+    for t_key, em, t_title in DIGEST_TOPICS:
+        if t_key == "tech":
+            for prof, days in TECH_PROFILE_WEEKDAYS.items():
+                if wd in days:
+                    today_slots.append(("tech", prof, f"{em} Железо ({'Шоссе' if prof == 'road' else 'Гравел'})"))
+        elif wd in DIGEST_WEEKDAYS.get(t_key, set()):
+            short_t = t_title.replace("Веломир: ", "")
+            today_slots.append((t_key, None, f"{em} {short_t}"))
+
+    lines = [
+        f"⏰ <b>План публикаций на сегодня — {wd_name}, {date_label}</b>\n",
+    ]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    seen_draft_ids = set()
+
+    for t_key, t_prof, label in today_slots:
+        if t_key == "tech" and t_prof:
+            is_pub = ("tech", t_prof) in published_today
+            matching_drafts = [
+                d for d in pending_drafts
+                if d.get("topic") == "tech" and (d.get("region") or "").strip().lower() == t_prof
+            ]
+        elif t_key in REGIONAL_TOPICS:
+            is_pub = any(pt == t_key for pt, _ in published_today)
+            matching_drafts = [d for d in pending_drafts if d.get("topic") == t_key]
+        else:
+            is_pub = (t_key, "all") in published_today
+            matching_drafts = [d for d in pending_drafts if d.get("topic") == t_key]
+
+        if is_pub and not matching_drafts:
+            lines.append(f"• {label} — <b>✅ уже опубликован сегодня</b>")
+        elif matching_drafts:
+            pub_suffix = " (сегодня уже выходил)" if is_pub else ""
+            ids_str = ", ".join(f"#{d['id']}" for d in matching_drafts[:4])
+            lines.append(f"• {label} — <b>📝 готовы черновики ({ids_str})</b>{pub_suffix}")
+            for d in matching_drafts[:4]:
+                did = int(d["id"])
+                if did in seen_draft_ids:
+                    continue
+                seen_draft_ids.add(did)
+                kb_rows.append([
+                    {
+                        "text": _format_draft_btn_label(d, published_today=published_today, show_fresh_mark=False),
+                        "callback_data": f"ag_open_draft:{did}",
+                    }
+                ])
+        else:
+            lines.append(f"• {label} — <i>📥 пока нет черновика (загрузи через /digest или нажми «Собрать»)</i>")
+
+    if not today_slots:
+        lines.append("Сегодня по расписанию обязательных выпусков нет.")
+
+    lines.append("\n<i>💡 Утренний автосбор прошёл в 07:00 МСК, вечерний — в 18:00 МСК.</i>")
+
+    rem_btn_txt = "🔕 Отключить напоминалку (08:30)" if ADMIN_REMINDER_ENABLED else "🔔 Включить напоминалку (08:30)"
+    kb_rows.append([
+        {"text": "📝 Все черновики", "callback_data": "ag_drafts"},
+        {"text": "🔄 Собрать сейчас", "callback_data": "ag_collect"},
+    ])
+    kb_rows.append([
+        {"text": rem_btn_txt, "callback_data": "adm_rem_toggle"},
+    ])
+    kb_rows.append([{"text": "🏠 В панель", "callback_data": "sys_status"}])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+
+async def admin_reminder_loop():
+    """Ежедневная утренняя напоминалка админу в 08:30 МСК о сегодняшних дайджестах."""
+    await asyncio.sleep(30)
+    last_reminded_day = None
+    while True:
+        try:
+            now_msk = datetime.datetime.now(MSK_TZ)
+            in_window = (
+                (now_msk.hour == ADMIN_REMINDER_HOUR and now_msk.minute >= ADMIN_REMINDER_MINUTE)
+                or (now_msk.hour == ADMIN_REMINDER_HOUR + 1 and now_msk.minute < 30)
+            )
+            if ADMIN_REMINDER_ENABLED and in_window and last_reminded_day != now_msk.date():
+                last_reminded_day = now_msk.date()
+                async with ClientSession() as session:
+                    txt, kb = await build_admin_daily_reminder_ui(session)
+                    await send_message(session, ADMIN_ID, txt, reply_markup=kb)
+        except Exception as exc:
+            logging.error(f"Ошибка admin_reminder_loop: {exc}")
+        await asyncio.sleep(60)
+
+
 async def setup_bot_commands(session: ClientSession) -> None:
     """Настраивает выпадающее меню команд по /: базовое для всех и расширенное персональное для ADMIN_ID."""
     user_cmds = [
@@ -2007,6 +2119,7 @@ async def setup_bot_commands(session: ClientSession) -> None:
     ]
     admin_cmds = [
         {"command": "panel", "description": "🛠 Панель управления (закрепить в шапке)"},
+        {"command": "today", "description": "⏰ План публикаций на сегодня"},
         {"command": "drafts", "description": "📝 Ожидающие черновики (песочница)"},
         {"command": "digest", "description": "📰 Загрузить дайджест вручную / склеить"},
         {"command": "collect", "description": "🔄 Собрать черновики из источников"},
@@ -3971,6 +4084,11 @@ async def handle_text(session: ClientSession, message: dict):
             )
             return
 
+        if text.startswith("/today"):
+            rem_txt, rem_kb = await build_admin_daily_reminder_ui(session)
+            await send_message(session, chat_id, rem_txt, reply_markup=rem_kb, message_thread_id=thread_id)
+            return
+
         if text.startswith("/drafts"):
             drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
             pub_today = await sb_get_today_published_keys(session) if drafts else set()
@@ -5499,6 +5617,20 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, "⏳ Курсоры сброшены! Сканирую все источники и собираю свежие черновики…")
         await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
         return
+    elif user_id == ADMIN_ID and data == "adm_rem_toggle":
+        global ADMIN_REMINDER_ENABLED
+        ADMIN_REMINDER_ENABLED = not ADMIN_REMINDER_ENABLED
+        rem_txt, rem_kb = await build_admin_daily_reminder_ui(session)
+        await edit_message(session, chat_id, msg_id, rem_txt, rem_kb)
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {
+                "callback_query_id": cb_id,
+                "text": "🔔 Напоминалка в 08:30 включена!" if ADMIN_REMINDER_ENABLED else "🔕 Напоминалка отключена",
+            },
+        )
+        return
     elif user_id == ADMIN_ID and data == "ag_drafts":
         drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
         pub_today = await sb_get_today_published_keys(session) if drafts else set()
@@ -6607,11 +6739,12 @@ async def on_startup(app: web.Application):
     app["data_task"] = asyncio.create_task(data_sync_loop())
     app["digest_task"] = asyncio.create_task(digest_scheduler_loop())
     app["aggregator_task"] = asyncio.create_task(aggregator_scheduler_loop())
+    app["reminder_task"] = asyncio.create_task(admin_reminder_loop())
     app["polling_task"] = asyncio.create_task(polling_loop(app))
 
 
 async def on_cleanup(app: web.Application):
-    for task_name in ["data_task", "digest_task", "aggregator_task", "polling_task"]:
+    for task_name in ["data_task", "digest_task", "aggregator_task", "reminder_task", "polling_task"]:
         task = app.get(task_name)
         if task:
             task.cancel()
