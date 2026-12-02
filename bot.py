@@ -562,12 +562,22 @@ def is_weather_query(low_text: str) -> bool:
     return any(w in t for w in ("погод", "прогноз", "дожд", "ветер", "ветр", "температур", "градус", "осадк"))
 
 
-def detect_weather_city(low_text: str, user_region: str) -> str:
-    """Находит город в тексте запроса или берёт дефолт по региону пользователя."""
+def detect_explicit_weather_city(low_text: str) -> Optional[str]:
+    """Возвращает код города ТОЛЬКО если он явно упомянут в тексте запроса, иначе None."""
     t = (low_text or "").strip().lower()
+    if not t:
+        return None
     for city_key, meta in WEATHER_LOCATIONS.items():
         if any(alias in t for alias in meta["aliases"]):
             return city_key
+    return None
+
+
+def detect_weather_city(low_text: str, user_region: str) -> str:
+    """Находит город в тексте запроса или берёт дефолт по региону пользователя."""
+    explicit = detect_explicit_weather_city(low_text)
+    if explicit:
+        return explicit
     return REGION_TO_DEFAULT_WEATHER_CITY.get(user_region or "sochi_abhazia", "gagra")
 
 
@@ -2381,6 +2391,131 @@ async def admin_reminder_loop():
         await asyncio.sleep(60)
 
 
+USER_REMINDERS_MAX_ACTIVE = 10
+
+
+def _parse_msk_reminder_dt(raw_msk: str) -> Optional[datetime.datetime]:
+    """Парсит строку 'YYYY-MM-DD HH:MM' как datetime в часовом поясе МСК."""
+    s = (raw_msk or "").strip()
+    try:
+        dt_naive = datetime.datetime.strptime(s, "%Y-%m-%d %H:%M")
+        return dt_naive.replace(tzinfo=MSK_TZ)
+    except Exception:
+        return None
+
+
+def _format_msk_reminder_dt(dt_val: Any) -> str:
+    """Форматирует datetime или ISO-строку в читаемую дату/время по МСК."""
+    dt = _parse_iso_dt(dt_val) if isinstance(dt_val, str) else dt_val
+    if not isinstance(dt, datetime.datetime):
+        return str(dt_val or "")
+    dt_msk = dt.astimezone(MSK_TZ)
+    return f"{dt_msk.day} {_RU_MONTHS_GEN[dt_msk.month]} в {dt_msk.strftime('%H:%M')} МСК"
+
+
+async def build_user_reminders_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+    """Экран «🔔 Мои напоминания» со списком активных напоминаний и отменой в 1 тап."""
+    items = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
+    if not items:
+        text = (
+            "🔔 <b>Мои напоминания</b>\n\n"
+            "Активных напоминаний пока нет.\n\n"
+            "<b>Как поставить напоминание:</b>\n"
+            "• Нажми <b>«🔔 Напомнить о заезде»</b> в карточке любого выезда в календаре — бот напомнит накануне вечером в 19:00 МСК.\n"
+            "• Или просто напиши сюда в чат своими словами, например:\n"
+            "  <i>«Напомни в пятницу в 18:00 про заезд в Крылатском»</i>\n"
+            "  <i>«Напомни завтра в 9:00 смазать цепь»</i>"
+        )
+        markup = {
+            "inline_keyboard": [
+                [{"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{get_allowed_months()[0][0]}:{get_allowed_months()[0][1]}"}],
+                [
+                    {"text": "⚡ Помощник", "callback_data": "ai_menu"},
+                    {"text": "🏠 В меню", "callback_data": "nav_overview"},
+                ],
+            ]
+        }
+        return text, markup
+
+    lines = [f"🔔 <b>Мои напоминания ({len(items)})</b>\n"]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for r in items[:10]:
+        rid = int(r["id"])
+        when_str = _format_msk_reminder_dt(r.get("remind_at"))
+        r_title = (r.get("title") or "Напоминание").strip()
+        ico = "🚴" if r.get("kind") == "ride" else "📌"
+        lines.append(f"• {ico} <b>{html.escape(when_str)}</b>\n  {html.escape(r_title)}")
+        short_btn = f"🗑 {when_str.split(' в ')[0]} • {r_title}"[:48]
+        kb_rows.append([{"text": short_btn, "callback_data": f"rem_list_del:{rid}"}])
+
+    lines.append("\n<i>Нажми на кнопку с корзиной ниже, чтобы отменить напоминание, или напиши новое прямо сюда в чат.</i>")
+    kb_rows.append([
+        {"text": "⚡ Помощник", "callback_data": "ai_menu"},
+        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+
+async def user_reminders_loop():
+    """Фоновый цикл отправки персональных напоминаний пользователям (проверка раз в 60 сек)."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            async with ClientSession() as session:
+                due = await aggregator.sb_list_due_reminders(session, limit=40)
+                for rem in due:
+                    rid = int(rem["id"])
+                    chat_id = int(rem.get("chat_id") or rem.get("user_id") or 0)
+                    if not chat_id:
+                        await aggregator.sb_update_reminder_status(session, rid, "failed")
+                        continue
+                    title = (rem.get("title") or "Напоминание").strip()
+                    kind = (rem.get("kind") or "custom").strip().lower()
+                    city_key = (rem.get("city_key") or "").strip().lower()
+                    if city_key not in WEATHER_LOCATIONS:
+                        city_key = "gagra" if kind == "ride" else ""
+
+                    kb_rows: List[List[Dict[str, Any]]] = []
+                    if kind == "ride":
+                        msg_text = (
+                            f"🔔 <b>Напоминание о заезде!</b>\n\n"
+                            f"🚴 <b>{html.escape(title)}</b>\n\n"
+                            "<i>Проверь вело-погоду, экипировку, давление в шинах и питание на дистанцию — всё под рукой ниже 👇</i>"
+                        )
+                        c_short = WEATHER_LOCATIONS[city_key]["short"]
+                        kb_rows.append([
+                            {"text": f"🌤 Погода ({c_short})", "callback_data": f"ai_wx:{city_key}"},
+                            {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
+                        ])
+                    else:
+                        msg_text = (
+                            f"🔔 <b>Напоминание от Abhaz Band Hub</b>\n\n"
+                            f"📌 {html.escape(title)}"
+                        )
+                        if city_key:
+                            c_short = WEATHER_LOCATIONS[city_key]["short"]
+                            kb_rows.append([{"text": f"🌤 Погода ({c_short})", "callback_data": f"ai_wx:{city_key}"}])
+
+                    kb_rows.append([
+                        {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+                        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+                    ])
+                    res = await send_message(session, chat_id, msg_text, reply_markup={"inline_keyboard": kb_rows})
+                    if res.get("ok"):
+                        await aggregator.sb_update_reminder_status(session, rid, "sent")
+                    else:
+                        err_code = res.get("error_code")
+                        desc_low = str(res.get("description") or "").lower()
+                        if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
+                            await aggregator.sb_update_reminder_status(session, rid, "failed")
+                        else:
+                            logging.warning(f"user_reminders_loop send fail (#{rid}): {res}")
+                    await asyncio.sleep(0.05)
+        except Exception as exc:
+            logging.error(f"Ошибка user_reminders_loop: {exc}")
+        await asyncio.sleep(60)
+
+
 async def setup_bot_commands(session: ClientSession) -> None:
     """Настраивает выпадающее меню команд по /: базовое для всех и расширенное персональное для ADMIN_ID."""
     user_cmds = [
@@ -2515,10 +2650,10 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
         "⚡ <b>Онлайн-помощник Abhaz Band</b>\n\n"
         f"• Твой регион: <b>{html.escape(region_label)}</b>\n"
         f"• Дисциплины: <b>{html.escape(profiles_str)}</b>\n\n"
-        "Я умею подбирать выезды под твой регион, находить ближайшие онлайн-гонки, "
-        "рассчитывать питание на заезд, подсказывать по кэмпам Abhaz Band и собирать дайджест под тебя.\n\n"
+        "Я умею подбирать выезды под твой регион, показывать живую вело-погоду, находить онлайн-гонки, "
+        "рассчитывать питание на заезд, ставить напоминания в личку и подсказывать по кэмпам Abhaz Band.\n\n"
         "💬 <b>Просто напиши любой вопрос прямо сюда в чат</b> "
-        "(например: <i>«Какие выезды по шоссе в эту субботу?»</i> или <i>«Помоги собрать дайджест под меня»</i>) "
+        "(например: <i>«Какие выезды по шоссе в эту субботу?»</i> или <i>«Напомни в пятницу в 18:00 про выезд»</i>) "
         "— или нажми готовый запрос ниже:"
     )
     markup = {
@@ -2529,7 +2664,10 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
                 {"text": "🌤 Вело-погода", "callback_data": "ai_q:weather"},
                 {"text": "⚡ Питание на заезд", "callback_data": "ai_q:nutrition"},
             ],
-            [{"text": "🏕 Ближайшие кэмпы Abhaz Band", "callback_data": "ai_q:camps"}],
+            [
+                {"text": "🏕 Кэмпы Abhaz Band", "callback_data": "ai_q:camps"},
+                {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+            ],
             [
                 {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
                 {"text": "🏠 В меню", "callback_data": "nav_overview"},
@@ -2539,9 +2677,33 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     return text, markup
 
 
-def _build_concierge_reply_keyboard(action: str, include_region_btn: bool = False) -> Dict[str, Any]:
+def _build_concierge_reply_keyboard(
+    action: str,
+    include_region_btn: bool = False,
+    is_outdoor_ride: bool = False,
+    weather_city: Optional[str] = None,
+    created_reminder_id: Optional[int] = None,
+) -> Dict[str, Any]:
     cur_y, cur_m = get_allowed_months()[0]
     rows: List[List[Dict[str, Any]]] = []
+
+    if created_reminder_id:
+        rows.append([
+            {"text": "🗑 Отменить напоминание", "callback_data": f"rem_del:{created_reminder_id}"},
+            {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+        ])
+
+    if is_outdoor_ride:
+        eff_city = weather_city if (weather_city and weather_city in WEATHER_LOCATIONS) else "gagra"
+        c_short = WEATHER_LOCATIONS[eff_city]["short"]
+        if action == "nutrition":
+            rows.append([{"text": f"🌤 Погода ({c_short})", "callback_data": f"ai_wx:{eff_city}"}])
+        else:
+            rows.append([
+                {"text": f"🌤 Погода ({c_short})", "callback_data": f"ai_wx:{eff_city}"},
+                {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
+            ])
+
     if action == "nutrition":
         rows.append([{"text": "⚡ Открыть калькулятор питания", "callback_data": "nt_start"}])
     elif action == "camps":
@@ -2627,6 +2789,11 @@ async def handle_concierge_query(
             return
         logging.warning(f"Weather fetch failed ({city_key}): {wx_err}")
 
+    if any(p in low for p in ("мои напоминани", "список напоминан", "покажи напоминан", "какие напоминан")):
+        t_rem, m_rem = await build_user_reminders_ui(session, user_id)
+        await send_message(session, chat_id, t_rem, reply_markup=m_rem, message_thread_id=thread_id)
+        return
+
     # 2. Умный антиспам перед обращением к Gemini
     allowed, _reason, deny_msg = check_concierge_spam(user_id, query_text)
     if not allowed:
@@ -2653,7 +2820,7 @@ async def handle_concierge_query(
 
     chat_hist = get_concierge_history(user_id)
     record_concierge_ai_call(user_id, query_text)
-    answer_text, action, gap_info, err = await aggregator.answer_concierge_question(
+    answer_text, action, gap_info, extras, err = await aggregator.answer_concierge_question(
         session=session,
         user_question=query_text,
         user_region=user_region,
@@ -2679,8 +2846,47 @@ async def handle_concierge_query(
 
     append_concierge_history(user_id, query_text, answer_text)
 
-    # 3. Петля самообучения: если помощнику не хватило данных — фиксируем пробел
-    if gap_info and gap_info.get("needed"):
+    # 3. Персональное напоминание, если пользователь попросил напомнить
+    created_rem_id: Optional[int] = None
+    rem_extra_note = ""
+    rem_req = extras.get("reminder") if isinstance(extras, dict) else None
+    if isinstance(rem_req, dict):
+        dt_msk = _parse_msk_reminder_dt(rem_req.get("remind_at_msk") or "")
+        now_msk = datetime.datetime.now(MSK_TZ)
+        if dt_msk and dt_msk > (now_msk + datetime.timedelta(seconds=45)):
+            active_rems = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=USER_REMINDERS_MAX_ACTIVE + 1)
+            if user_id != ADMIN_ID and len(active_rems) >= USER_REMINDERS_MAX_ACTIVE:
+                rem_extra_note = (
+                    f"\n\n⚠️ <i>Достигнут лимит активных напоминаний ({USER_REMINDERS_MAX_ACTIVE}). "
+                    "Удали лишние в разделе «🔔 Мои напоминания».</i>"
+                )
+            else:
+                rem_city = rem_req.get("city_key") or detect_explicit_weather_city(low)
+                if not rem_city and rem_req.get("is_ride"):
+                    rem_city = REGION_TO_DEFAULT_WEATHER_CITY.get(user_region, "gagra")
+                saved_rem, rem_err = await aggregator.sb_add_user_reminder(
+                    session=session,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    title=rem_req["title"],
+                    remind_at_iso=dt_msk.astimezone(datetime.timezone.utc).isoformat(),
+                    kind="ride" if rem_req.get("is_ride") else "custom",
+                    city_key=rem_city,
+                )
+                if saved_rem:
+                    created_rem_id = int(saved_rem["id"])
+                    rem_extra_note = (
+                        f"\n\n🔔 <b>Напоминание сохранено:</b> {_format_msk_reminder_dt(dt_msk)} — "
+                        f"<i>{html.escape(rem_req['title'])}</i>"
+                    )
+                else:
+                    logging.warning(f"Failed to save concierge reminder for {user_id}: {rem_err}")
+                    rem_extra_note = "\n\n⚠️ <i>Не удалось сохранить напоминание в базу — попробуй чуть позже.</i>"
+        elif dt_msk:
+            rem_extra_note = "\n\n⚠️ <i>Указанное время уже прошло — напиши будущую дату/время по МСК, и я сразу поставлю напоминание.</i>"
+
+    # 4. Петля самообучения: если помощнику не хватило данных — фиксируем пробел
+    if gap_info and gap_info.get("needed") and not created_rem_id:
         await aggregator.sb_log_concierge_gap(
             session=session,
             user_id=user_id,
@@ -2691,17 +2897,31 @@ async def handle_concierge_query(
             reason_note=gap_info.get("reason_note") or "",
         )
 
+    is_outdoor = bool(extras.get("is_outdoor_ride")) if isinstance(extras, dict) else False
+    # Приоритет города для кнопки погоды: 1) явно названный в запросе -> 2) определённый консьержем (с учётом диалога) -> 3) регион пользователя
+    eff_weather_city = (
+        detect_explicit_weather_city(low)
+        or (extras.get("weather_city") if isinstance(extras, dict) else None)
+        or REGION_TO_DEFAULT_WEATHER_CITY.get(user_region, "gagra")
+    )
+
     is_geo_q = any(
         w in low
         for w in ("выезд", "заезд", "суббот", "воскрес", "выходн", "клуб", "город", "регион", "акци", "скидк", "коферайд", "где кат")
     )
     footer = "\n\n<i>💬 Можешь уточнить вопрос текстом прямо сюда в чат или воспользоваться кнопками ниже.</i>"
-    full_reply = f"⚡ <b>Помощник Abhaz Band</b>\n\n{html.escape(answer_text)}{footer}"
+    full_reply = f"⚡ <b>Помощник Abhaz Band</b>\n\n{html.escape(answer_text)}{rem_extra_note}{footer}"
     await send_message(
         session,
         chat_id,
         full_reply[:4050],
-        reply_markup=_build_concierge_reply_keyboard(action, include_region_btn=is_geo_q),
+        reply_markup=_build_concierge_reply_keyboard(
+            action,
+            include_region_btn=is_geo_q,
+            is_outdoor_ride=is_outdoor,
+            weather_city=eff_weather_city,
+            created_reminder_id=created_rem_id,
+        ),
         message_thread_id=thread_id,
     )
 
@@ -3288,6 +3508,11 @@ def get_ride_ui(date_str: str):
     markup = {
         "inline_keyboard": [
             [{"text": "🚴 Занять слот на этот выезд", "callback_data": f"book_ride:{date_str}"}],
+            [{"text": "🔔 Напомнить о заезде (накануне в 19:00)", "callback_data": f"rem_ride:{date_str}"}],
+            [
+                {"text": "🌤 Погода (🌴 Гагра)", "callback_data": "ai_wx:gagra"},
+                {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
+            ],
             [{"text": "🔙 Назад в календарь", "callback_data": f"nav_cal:{y}:{int(m)}"}],
         ]
     }
@@ -4748,6 +4973,127 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         wx_text, _ = await fetch_cycling_weather(session, city_key)
         if wx_text:
             await edit_message(session, chat_id, msg_id, wx_text, build_weather_keyboard(city_key))
+        return
+    elif data == "rem_list":
+        await sb_ensure_subscriber(session, user)
+        t_rem, m_rem = await build_user_reminders_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_rem, m_rem)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("rem_list_del:"):
+        rid_s = data.split(":", 1)[1].strip()
+        if rid_s.isdigit():
+            await aggregator.sb_cancel_user_reminder(session, int(rid_s), user_id=user_id)
+        t_rem, m_rem = await build_user_reminders_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_rem, m_rem)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Напоминание отменено"})
+        return
+    elif data.startswith("rem_del:"):
+        rid_s = data.split(":", 1)[1].strip()
+        ok_c = await aggregator.sb_cancel_user_reminder(session, int(rid_s), user_id=user_id) if rid_s.isdigit() else False
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "🗑 <b>Напоминание отменено.</b>" if ok_c else "ℹ️ Напоминание уже отменено или не найдено.",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+                        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отменено"})
+        return
+    elif data.startswith("rem_ride:"):
+        date_str = data.split(":", 1)[1].strip()
+        await sb_ensure_subscriber(session, user)
+        ride = RIDES_DATA.get(date_str)
+        if not ride:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заезд не найден в календаре.", "show_alert": True})
+            return
+        try:
+            d_ride = datetime.date.fromisoformat(date_str)
+        except Exception:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректная дата заезда.", "show_alert": True})
+            return
+
+        now_msk = datetime.datetime.now(MSK_TZ)
+        d_prev = d_ride - datetime.timedelta(days=1)
+        target_msk = datetime.datetime(d_prev.year, d_prev.month, d_prev.day, 19, 0, tzinfo=MSK_TZ)
+        if target_msk <= now_msk:
+            if d_ride > now_msk.date():
+                target_msk = datetime.datetime(d_ride.year, d_ride.month, d_ride.day, 7, 30, tzinfo=MSK_TZ)
+            elif d_ride == now_msk.date() and now_msk.hour < 8:
+                target_msk = datetime.datetime(d_ride.year, d_ride.month, d_ride.day, 8, 0, tzinfo=MSK_TZ)
+            else:
+                await tg_request(
+                    session,
+                    "answerCallbackQuery",
+                    {"callback_query_id": cb_id, "text": "Этот заезд уже начался или прошёл.", "show_alert": True},
+                )
+                return
+
+        active_rems = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
+        if any((r.get("ride_date") or "") == date_str for r in active_rems):
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "Напоминание на этот заезд уже стоит! Посмотреть: «🔔 Мои напоминания».", "show_alert": True},
+            )
+            return
+        if user_id != ADMIN_ID and len(active_rems) >= USER_REMINDERS_MAX_ACTIVE:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"Лимит активных напоминаний ({USER_REMINDERS_MAX_ACTIVE}). Удали лишние в «Мои напоминания».", "show_alert": True},
+            )
+            return
+
+        r_title = f"{ride.get('title')} ({ride.get('date_display') or date_str})"
+        saved_rem, rem_err = await aggregator.sb_add_user_reminder(
+            session=session,
+            user_id=user_id,
+            chat_id=chat_id,
+            title=r_title,
+            remind_at_iso=target_msk.astimezone(datetime.timezone.utc).isoformat(),
+            kind="ride",
+            city_key="gagra",
+            ride_date=date_str,
+        )
+        if not saved_rem:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"Не удалось сохранить напоминание: {rem_err[:90]}", "show_alert": True},
+            )
+            return
+
+        when_lbl = _format_msk_reminder_dt(target_msk)
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": f"🔔 Напомню {when_lbl}!", "show_alert": False},
+        )
+        await send_message(
+            session,
+            chat_id,
+            f"🔔 <b>Напоминание о заезде установлено!</b>\n\n"
+            f"• Заезд: <b>{html.escape(r_title)}</b>\n"
+            f"• Когда: <b>{html.escape(when_lbl)}</b>\n\n"
+            "Пришлю в личку сводку, погоду и кнопку расчёта питания.",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "🗑 Отменить", "callback_data": f"rem_del:{saved_rem['id']}"},
+                        {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+                    ]
+                ]
+            },
+            message_thread_id=thread_id,
+        )
         return
     elif user_id == ADMIN_ID and data == "mem_home":
         m_txt, m_kb = await build_memory_home_ui(session)
@@ -7121,11 +7467,12 @@ async def on_startup(app: web.Application):
     app["digest_task"] = asyncio.create_task(digest_scheduler_loop())
     app["aggregator_task"] = asyncio.create_task(aggregator_scheduler_loop())
     app["reminder_task"] = asyncio.create_task(admin_reminder_loop())
+    app["user_reminders_task"] = asyncio.create_task(user_reminders_loop())
     app["polling_task"] = asyncio.create_task(polling_loop(app))
 
 
 async def on_cleanup(app: web.Application):
-    for task_name in ["data_task", "digest_task", "aggregator_task", "reminder_task", "polling_task"]:
+    for task_name in ["data_task", "digest_task", "aggregator_task", "reminder_task", "user_reminders_task", "polling_task"]:
         task = app.get(task_name)
         if task:
             task.cancel()
