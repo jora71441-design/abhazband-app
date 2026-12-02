@@ -2220,17 +2220,94 @@ _GAP_TYPE_LABELS = {
     "partner": "🛠 Нужен партнёр/сервис",
 }
 
+KB_TOPICS: List[Tuple[str, str]] = [
+    ("general", "📌 Общее"),
+    ("shop", "🛍 Магазин / Велоуют"),
+    ("camps", "🏕 Кэмпы и выезды"),
+    ("logistics", "🚆 Логистика / Граница"),
+    ("nutrition", "🥗 Питание"),
+    ("bikes", "🚲 Железо / LifeRideLife"),
+]
+KB_TOPIC_LABELS = {k: lbl for k, lbl in KB_TOPICS}
+
+
+def _parse_region_list(raw_region: Optional[str]) -> List[str]:
+    s = (raw_region or "all").strip().lower()
+    if not s or s == "all":
+        return []
+    return [p.strip() for p in s.split(",") if p.strip() and p.strip() in REGION_LABELS]
+
+
+def _build_kb_region_keyboard(item_id: int, selected_regions: List[str]) -> Dict[str, Any]:
+    rows: List[List[Dict[str, Any]]] = [
+        [{"text": "🌍 Все регионы (сохранить сразу)", "callback_data": f"mem_kb_reg_all:{item_id}"}],
+    ]
+    for r_key, r_lbl in DIGEST_REGIONS:
+        mark = "✅ " if r_key in selected_regions else "⬜ "
+        rows.append([{"text": f"{mark}{r_lbl}", "callback_data": f"mem_kb_reg_tog:{item_id}:{r_key}"}])
+    if selected_regions:
+        rows.append([{"text": f"💾 Сохранить выбранные ({len(selected_regions)})", "callback_data": f"mem_kb_reg_save:{item_id}"}])
+    rows.append([{"text": "⬅️ Назад к заметке", "callback_data": f"mem_kb_view:{item_id}"}])
+    return {"inline_keyboard": rows}
+
+
+def _build_kb_topic_keyboard(item_id: int, current_topic: str) -> Dict[str, Any]:
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    cur = (current_topic or "general").strip().lower()
+    for t_key, t_lbl in KB_TOPICS:
+        mark = "✅ " if t_key == cur else ""
+        buf.append({"text": f"{mark}{t_lbl}", "callback_data": f"mem_kb_top_set:{item_id}:{t_key}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([{"text": "⬅️ Назад к заметке", "callback_data": f"mem_kb_view:{item_id}"}])
+    return {"inline_keyboard": rows}
+
+
+def _render_kb_card(item: dict) -> Tuple[str, Dict[str, Any]]:
+    iid = int(item["id"])
+    reg_lbl = format_regions_label(item.get("region") or "all")
+    top_key = (item.get("topic") or "general").strip().lower()
+    top_lbl = KB_TOPIC_LABELS.get(top_key, top_key)
+    body = html.escape((item.get("content") or "").strip()[:3000])
+    text = (
+        f"📚 <b>Заметка #{iid}</b>\n"
+        f"• Заголовок: <b>{html.escape(item.get('title') or '')}</b>\n"
+        f"• Тема: <b>{html.escape(top_lbl)}</b>\n"
+        f"• Регион: <b>{html.escape(reg_lbl)}</b>\n\n"
+        f"{body}"
+    )
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": "✏️ Текст", "callback_data": f"mem_kb_edit:{iid}"},
+                {"text": "🌍 Регион", "callback_data": f"mem_kb_reg:{iid}"},
+            ],
+            [
+                {"text": "🏷 Тема", "callback_data": f"mem_kb_top:{iid}"},
+                {"text": "🗑 Удалить", "callback_data": f"mem_kb_del_ask:{iid}"},
+            ],
+            [{"text": "⬅️ К списку фактов", "callback_data": "mem_kb_list"}],
+        ]
+    }
+    return text, markup
+
 
 async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
     kb_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=50)
     gaps = await aggregator.sb_list_gaps(session, status="open", limit=30)
+    closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
     sources = await aggregator.sb_list_sources(session, active_only=True)
     briefed_cnt = sum(1 for s in sources if (s.get("custom_prompt") or "").strip())
 
+    arch_note = f" (в архиве: {len(closed_gaps)})" if closed_gaps else ""
     text = (
         "🧠 <b>Память и самообучение Abhaz Band Hub</b>\n\n"
         f"• 📚 <b>Заметки и факты (<code>bot_knowledge</code>):</b> {len(kb_items)}\n"
-        f"• ❓ <b>Пробелы спроса (<code>concierge_gaps</code>):</b> {len(gaps)} открытых\n"
+        f"• ❓ <b>Пробелы спроса (<code>concierge_gaps</code>):</b> {len(gaps)} открытых{arch_note}\n"
         f"• 📡 <b>Источники / партнёрские брифы:</b> {len(sources)} (с 💼 брифом: {briefed_cnt})\n\n"
         "<i>Здесь видно всё, что бот запомнил для ответов райдерам, и какие вопросы он пока не смог закрыть:</i>"
     )
@@ -2283,19 +2360,12 @@ def _build_memory_kb_list_ui(items: List[dict]) -> Tuple[str, Dict[str, Any]]:
     ])
     return (
         f"📚 <b>Что бот знает ({len(items)} записей)</b>\n\n"
-        "Нажми на любую запись, чтобы посмотреть полный текст, отредактировать или удалить:",
+        "Нажми на любую запись, чтобы посмотреть полный текст, сменить регион/тему или удалить:",
         {"inline_keyboard": kb_rows},
     )
 
 
-def _build_memory_gaps_ui(gaps: List[dict]) -> Tuple[str, Dict[str, Any]]:
-    if not gaps:
-        return (
-            "❓ <b>Открытых пробелов спроса сейчас нет!</b>\n\n"
-            "Как только райдеры зададут помощнику вопрос, на который в базе не окажется точных данных, "
-            "бот зафиксирует его здесь и подскажет, чего именно не хватило (источника, факта или партнёра).",
-            {"inline_keyboard": [[{"text": "⬅️ Назад в память", "callback_data": "mem_home"}]]},
-        )
+def _build_memory_gaps_ui(gaps: List[dict], closed_count: int = 0) -> Tuple[str, Dict[str, Any]]:
     kb_rows: List[List[Dict[str, Any]]] = []
     for g in gaps[:15]:
         gid = int(g["id"])
@@ -2309,10 +2379,46 @@ def _build_memory_gaps_ui(gaps: List[dict]) -> Tuple[str, Dict[str, Any]]:
                 "callback_data": f"mem_gap_view:{gid}",
             }
         ])
+    kb_rows.append([{"text": f"📦 Закрытые (архив: {closed_count})", "callback_data": "mem_gaps_arch"}])
     kb_rows.append([{"text": "⬅️ Назад в память", "callback_data": "mem_home"}])
+    if not gaps:
+        return (
+            "❓ <b>Открытых пробелов спроса сейчас нет!</b>\n\n"
+            "Как только райдеры зададут помощнику вопрос, на который в базе не окажется точных данных, "
+            "бот зафиксирует его здесь и подскажет, чего именно не хватило (источника, факта или партнёра).",
+            {"inline_keyboard": kb_rows},
+        )
     return (
-        f"❓ <b>Чему бот просит его научить ({len(gaps)} пробелов)</b>\n\n"
-        "Отсортировано по частоте запросов райдеров. Нажми на пункт, чтобы обучить бота или добавить источник:",
+        f"❓ <b>Чему бот просит его научить ({len(gaps)} открытых)</b>\n\n"
+        "Отсортировано по частоте запросов райдеров. Нажми на пункт, чтобы обучить бота или закрыть пробел:",
+        {"inline_keyboard": kb_rows},
+    )
+
+
+def _build_memory_gaps_archive_ui(closed_gaps: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for g in closed_gaps[:15]:
+        gid = int(g["id"])
+        cnt = int(g.get("ask_count") or 1)
+        q_short = (g.get("question") or "").strip().replace("\n", " ")[:36]
+        kb_rows.append([
+            {
+                "text": f"📦 ×{cnt} • {q_short}",
+                "callback_data": f"mem_gap_view:{gid}",
+            }
+        ])
+    kb_rows.append([
+        {"text": "⬅️ Открытые пробелы", "callback_data": "mem_gaps"},
+        {"text": "🧠 В память", "callback_data": "mem_home"},
+    ])
+    if not closed_gaps:
+        return (
+            "📦 <b>Архив закрытых пробелов пуст.</b>",
+            {"inline_keyboard": kb_rows},
+        )
+    return (
+        f"📦 <b>Архив закрытых пробелов ({len(closed_gaps)})</b>\n\n"
+        "Нажми на любой пункт, чтобы вернуть его в открытые или удалить навсегда:",
         {"inline_keyboard": kb_rows},
     )
 
@@ -3268,25 +3374,42 @@ async def handle_text(session: ClientSession, message: dict):
                 if not saved_kb:
                     await send_message(session, chat_id, f"⚠️ Не удалось сохранить в память:\n<code>{html.escape(kb_err)}</code>", message_thread_id=thread_id)
                     return
-                gap_note = ""
+                sid = int(saved_kb["id"])
+                kb_rows_out: List[List[Dict[str, Any]]] = []
                 if gap_id:
-                    await aggregator.sb_update_gap_status(session, int(gap_id), "resolved")
-                    gap_note = f"\n• Пробел #{gap_id} отмечен как закрытый ✅"
+                    if kb_reg != "all":
+                        kb_rows_out.append([
+                            {"text": "🌍 Сделать для всех регионов", "callback_data": f"mem_kb_reg_all:{sid}"},
+                        ])
+                        kb_rows_out.append([
+                            {"text": f"📍 Оставить: {format_regions_label(kb_reg)}", "callback_data": f"mem_kb_view:{sid}"},
+                        ])
+                    kb_rows_out.append([
+                        {"text": f"✅ Закрыть пробел #{gap_id}", "callback_data": f"mem_gap_close:{gap_id}"},
+                    ])
+                    kb_rows_out.append([
+                        {"text": f"👁 Заметка #{sid}", "callback_data": f"mem_kb_view:{sid}"},
+                        {"text": "❓ К пробелам", "callback_data": "mem_gaps"},
+                    ])
+                    gap_note = f"\n• Пробел #{gap_id} пока <b>остаётся открытым</b> — закрой его кнопкой ниже, когда будешь уверен."
+                else:
+                    kb_rows_out.append([
+                        {"text": f"👁 Открыть #{sid}", "callback_data": f"mem_kb_view:{sid}"},
+                        {"text": "🌍 Регион", "callback_data": f"mem_kb_reg:{sid}"},
+                    ])
+                    kb_rows_out.append([
+                        {"text": "📚 Что бот знает", "callback_data": "mem_kb_list"},
+                        {"text": "🧠 В память", "callback_data": "mem_home"},
+                    ])
+                    gap_note = ""
                 await send_message(
                     session,
                     chat_id,
-                    f"🧠 <b>Запомнил новый факт (#{saved_kb['id']})!</b>\n"
+                    f"🧠 <b>Запомнил новый факт (#{sid})!</b>\n"
                     f"• Заголовок: <b>{html.escape(saved_kb.get('title') or '')}</b>\n"
                     f"• Регион: <b>{html.escape(format_regions_label(kb_reg))}</b>{gap_note}\n\n"
                     "Теперь помощник будет использовать эту информацию при ответах райдерам.",
-                    reply_markup={
-                        "inline_keyboard": [
-                            [
-                                {"text": "📚 Что бот знает", "callback_data": "mem_kb_list"},
-                                {"text": "🧠 В память", "callback_data": "mem_home"},
-                            ]
-                        ]
-                    },
+                    reply_markup={"inline_keyboard": kb_rows_out},
                     message_thread_id=thread_id,
                 )
                 return
@@ -4023,26 +4146,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not item:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
             return
-        reg_lbl = format_regions_label(item.get("region") or "all")
-        body = html.escape((item.get("content") or "").strip()[:3000])
-        await edit_message(
-            session,
-            chat_id,
-            msg_id,
-            f"📚 <b>Заметка #{item['id']}</b>\n"
-            f"• Заголовок: <b>{html.escape(item.get('title') or '')}</b>\n"
-            f"• Регион: <b>{html.escape(reg_lbl)}</b>\n\n"
-            f"{body}",
-            {
-                "inline_keyboard": [
-                    [
-                        {"text": "✏️ Редактировать", "callback_data": f"mem_kb_edit:{item['id']}"},
-                        {"text": "🗑 Удалить", "callback_data": f"mem_kb_del:{item['id']}"},
-                    ],
-                    [{"text": "⬅️ К списку фактов", "callback_data": "mem_kb_list"}],
-                ]
-            },
-        )
+        PENDING_INPUT.pop(f"kb_reg:{user_id}:{iid_s}", None)
+        t_card, m_card = _render_kb_card(item)
+        await edit_message(session, chat_id, msg_id, t_card, m_card)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "mem_kb_add":
@@ -4075,7 +4181,152 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             message_thread_id=thread_id,
         )
         return
-    elif user_id == ADMIN_ID and data.startswith("mem_kb_del:"):
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_reg:"):
+        iid_s = data.split(":", 1)[1].strip()
+        item = await aggregator.sb_get_knowledge(session, int(iid_s)) if iid_s.isdigit() else None
+        if not item:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
+            return
+        iid = int(iid_s)
+        sel = _parse_region_list(item.get("region"))
+        PENDING_INPUT[f"kb_reg:{user_id}:{iid}"] = sel
+        sel_txt = format_regions_label(",".join(sel)) if sel else "Все регионы"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🌍 <b>Регион действия заметки #{iid}</b>\n"
+            f"• Заметка: <b>{html.escape(item.get('title') or '')}</b>\n"
+            f"• Сейчас: <b>{html.escape(sel_txt)}</b>\n\n"
+            "Выбери «Все регионы» или отметь нужные города и нажми «💾 Сохранить»:",
+            _build_kb_region_keyboard(iid, sel),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_reg_all:"):
+        iid_s = data.split(":", 1)[1].strip()
+        if not iid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        iid = int(iid_s)
+        PENDING_INPUT.pop(f"kb_reg:{user_id}:{iid}", None)
+        ok_u = await aggregator.sb_update_knowledge(session, iid, region="all")
+        item = await aggregator.sb_get_knowledge(session, iid)
+        if ok_u and item:
+            t_card, m_card = _render_kb_card(item)
+            await edit_message(session, chat_id, msg_id, "🌍 <b>Установлено: Все регионы!</b>\n\n" + t_card, m_card)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сохранено: Все регионы!"})
+        else:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Не удалось обновить регион", "show_alert": True})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_reg_tog:"):
+        parts = data.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        iid = int(parts[1])
+        r_key = parts[2].strip().lower()
+        state_key = f"kb_reg:{user_id}:{iid}"
+        sel = list(PENDING_INPUT.get(state_key) or [])
+        if r_key in sel:
+            sel = [x for x in sel if x != r_key]
+        elif r_key in REGION_LABELS:
+            sel.append(r_key)
+        PENDING_INPUT[state_key] = sel
+        item = await aggregator.sb_get_knowledge(session, iid)
+        title_s = (item.get("title") or f"#{iid}") if item else f"#{iid}"
+        sel_txt = format_regions_label(",".join(sel)) if sel else "не выбраны (будет Все регионы)"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🌍 <b>Регион действия заметки #{iid}</b>\n"
+            f"• Заметка: <b>{html.escape(title_s)}</b>\n"
+            f"• Выбрано: <b>{html.escape(sel_txt)}</b>\n\n"
+            "Отметь нужные регионы и нажми «💾 Сохранить»:",
+            _build_kb_region_keyboard(iid, sel),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_reg_save:"):
+        iid_s = data.split(":", 1)[1].strip()
+        if not iid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        iid = int(iid_s)
+        sel = list(PENDING_INPUT.pop(f"kb_reg:{user_id}:{iid}", None) or [])
+        new_reg = ",".join(sel) if sel else "all"
+        ok_u = await aggregator.sb_update_knowledge(session, iid, region=new_reg)
+        item = await aggregator.sb_get_knowledge(session, iid)
+        if ok_u and item:
+            t_card, m_card = _render_kb_card(item)
+            await edit_message(session, chat_id, msg_id, f"✅ <b>Регион обновлён: {html.escape(format_regions_label(new_reg))}</b>\n\n" + t_card, m_card)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Регион сохранён!"})
+        else:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ошибка сохранения", "show_alert": True})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_top:"):
+        iid_s = data.split(":", 1)[1].strip()
+        item = await aggregator.sb_get_knowledge(session, int(iid_s)) if iid_s.isdigit() else None
+        if not item:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
+            return
+        iid = int(iid_s)
+        cur_top = item.get("topic") or "general"
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🏷 <b>Тема заметки #{iid}</b>\n"
+            f"• Заметка: <b>{html.escape(item.get('title') or '')}</b>\n\n"
+            "Выбери категорию:",
+            _build_kb_topic_keyboard(iid, cur_top),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_top_set:"):
+        parts = data.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        iid = int(parts[1])
+        t_key = parts[2].strip().lower()
+        if t_key not in KB_TOPIC_LABELS:
+            t_key = "general"
+        ok_u = await aggregator.sb_update_knowledge(session, iid, topic=t_key)
+        item = await aggregator.sb_get_knowledge(session, iid)
+        if ok_u and item:
+            t_card, m_card = _render_kb_card(item)
+            await edit_message(session, chat_id, msg_id, f"🏷 <b>Тема обновлена: {html.escape(KB_TOPIC_LABELS[t_key])}</b>\n\n" + t_card, m_card)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Тема сохранена!"})
+        else:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ошибка сохранения", "show_alert": True})
+        return
+    elif user_id == ADMIN_ID and (data.startswith("mem_kb_del_ask:") or data.startswith("mem_kb_del:")):
+        iid_s = data.split(":", 1)[1].strip()
+        item = await aggregator.sb_get_knowledge(session, int(iid_s)) if iid_s.isdigit() else None
+        if not item:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заметка не найдена", "show_alert": True})
+            return
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"⚠️ <b>Удалить заметку #{item['id']} навсегда?</b>\n\n"
+            f"• <b>{html.escape(item.get('title') or '')}</b>\n\n"
+            "Бот перестанет использовать этот факт при ответах.",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Да, удалить", "callback_data": f"mem_kb_del_go:{item['id']}"},
+                        {"text": "❌ Отмена", "callback_data": f"mem_kb_view:{item['id']}"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_kb_del_go:"):
         iid_s = data.split(":", 1)[1].strip()
         if iid_s.isdigit():
             await aggregator.sb_delete_knowledge(session, int(iid_s))
@@ -4091,8 +4342,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif user_id == ADMIN_ID and data == "mem_gaps":
         gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
-        t_gp, m_gp = _build_memory_gaps_ui(gaps)
+        closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps, closed_count=len(closed_gaps))
         await edit_message(session, chat_id, msg_id, t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_gaps_arch":
+        closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=20)
+        t_ar, m_ar = _build_memory_gaps_archive_ui(closed_gaps)
+        await edit_message(session, chat_id, msg_id, t_ar, m_ar)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data.startswith("mem_gap_view:"):
@@ -4105,25 +4363,42 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         reg_lbl = format_regions_label(gap.get("region") or "all")
         note = (gap.get("reason_note") or "").strip() or "Бот не нашёл точного ответа в текущей базе."
         uname = f"@{gap['username']}" if gap.get("username") else f"ID {gap.get('user_id') or '?'}"
+        is_closed = (gap.get("status") or "open") != "open"
+        status_line = "• <b>Статус:</b> 📦 В архиве (закрыт)\n" if is_closed else "• <b>Статус:</b> 🟢 Открыт\n"
+        if is_closed:
+            gap_kb = {
+                "inline_keyboard": [
+                    [{"text": "↩️ Вернуть в открытые", "callback_data": f"mem_gap_reopen:{gap['id']}"}],
+                    [{"text": "✍️ Записать ответ в память", "callback_data": f"mem_gap_teach:{gap['id']}"}],
+                    [
+                        {"text": "🗑 Удалить навсегда", "callback_data": f"mem_gap_del_ask:{gap['id']}"},
+                        {"text": "⬅️ К архиву", "callback_data": "mem_gaps_arch"},
+                    ],
+                ]
+            }
+        else:
+            gap_kb = {
+                "inline_keyboard": [
+                    [{"text": "✍️ Записать ответ в память", "callback_data": f"mem_gap_teach:{gap['id']}"}],
+                    [{"text": "📡 Добавить канал-источник", "callback_data": "ag_add_start"}],
+                    [
+                        {"text": "✅ Закрыть в архив", "callback_data": f"mem_gap_close:{gap['id']}"},
+                        {"text": "🗑 Удалить", "callback_data": f"mem_gap_del_ask:{gap['id']}"},
+                    ],
+                    [{"text": "⬅️ К пробелам", "callback_data": "mem_gaps"}],
+                ]
+            }
         await edit_message(
             session,
             chat_id,
             msg_id,
             f"❓ <b>Пробел спроса #{gap['id']}</b> (спросили: <b>{gap.get('ask_count', 1)}×</b>)\n\n"
+            f"{status_line}"
             f"• <b>Вопрос райдера:</b> <i>«{html.escape(gap.get('question') or '')}»</i>\n"
             f"• <b>Регион:</b> {html.escape(reg_lbl)} ({html.escape(uname)})\n"
             f"• <b>Причина:</b> {html.escape(rtype_lbl)}\n"
             f"• <b>Что нужно для обучения:</b> {html.escape(note)}",
-            {
-                "inline_keyboard": [
-                    [{"text": "✍️ Записать ответ в память", "callback_data": f"mem_gap_teach:{gap['id']}"}],
-                    [{"text": "📡 Добавить канал-источник", "callback_data": "ag_add_start"}],
-                    [
-                        {"text": "✅ Закрыть пробел", "callback_data": f"mem_gap_close:{gap['id']}"},
-                        {"text": "⬅️ К пробелам", "callback_data": "mem_gaps"},
-                    ],
-                ]
-            },
+            gap_kb,
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -4144,7 +4419,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             chat_id,
             f"✍️ <b>Обучаем бота по пробелу #{gid_s}</b>\n\n"
             f"Вопрос был: <i>«{html.escape(gap.get('question') or '')}»</i>\n\n"
-            "Напиши правильный факт/ответ следующим сообщением — я сохраню его в память <code>bot_knowledge</code> и автоматически закрою этот пробел:",
+            "Напиши правильный факт/ответ следующим сообщением — я сохраню его в память <code>bot_knowledge</code> "
+            "(после сохранения ты сам выберешь охват по регионам и решишь, закрывать ли пробел):",
             reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
             message_thread_id=thread_id,
         )
@@ -4154,9 +4430,53 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if gid_s.isdigit():
             await aggregator.sb_update_gap_status(session, int(gid_s), "resolved")
         gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
-        t_gp, m_gp = _build_memory_gaps_ui(gaps)
-        await edit_message(session, chat_id, msg_id, "✅ Пробел закрыт.\n\n" + t_gp, m_gp)
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Закрыто"})
+        closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps, closed_count=len(closed_gaps))
+        await edit_message(session, chat_id, msg_id, "📦 Пробел перенесён в архив.\n\n" + t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Перенесено в архив"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_reopen:"):
+        gid_s = data.split(":", 1)[1].strip()
+        if gid_s.isdigit():
+            await aggregator.sb_update_gap_status(session, int(gid_s), "open")
+        gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
+        closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps, closed_count=len(closed_gaps))
+        await edit_message(session, chat_id, msg_id, "↩️ Пробел возвращён в открытые!\n\n" + t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Возвращено в открытые"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_del_ask:"):
+        gid_s = data.split(":", 1)[1].strip()
+        gap = await aggregator.sb_get_gap(session, int(gid_s)) if gid_s.isdigit() else None
+        if not gap:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Пробел не найден", "show_alert": True})
+            return
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"⚠️ <b>Удалить пробел #{gap['id']} навсегда?</b>\n\n"
+            f"<i>«{html.escape(gap.get('question') or '')}»</i>",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Да, удалить", "callback_data": f"mem_gap_del_go:{gap['id']}"},
+                        {"text": "❌ Отмена", "callback_data": f"mem_gap_view:{gap['id']}"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_gap_del_go:"):
+        gid_s = data.split(":", 1)[1].strip()
+        if gid_s.isdigit():
+            await aggregator.sb_delete_gap(session, int(gid_s))
+        gaps = await aggregator.sb_list_gaps(session, status="open", limit=20)
+        closed_gaps = await aggregator.sb_list_gaps(session, status="resolved", limit=30)
+        t_gp, m_gp = _build_memory_gaps_ui(gaps, closed_count=len(closed_gaps))
+        await edit_message(session, chat_id, msg_id, "🗑 Пробел удалён навсегда.\n\n" + t_gp, m_gp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Удалено"})
         return
     elif user_id == ADMIN_ID and data == "mem_briefs":
         srcs = await aggregator.sb_list_sources(session, active_only=True)
