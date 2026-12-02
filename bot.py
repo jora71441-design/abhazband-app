@@ -1951,8 +1951,11 @@ async def run_aggregator_and_notify(
             f"• Событий добавлено в индекс: <b>{stats.get('events_indexed', 0)}</b>"
             f"{err_block}{legend}"
         )
+        wd_now = datetime.datetime.now(MSK_TZ).weekday()
+        today_only = [d for d in drafts if _is_draft_scheduled_for_day(d, wd_now)]
+        other_days_cnt = len(drafts) - len(today_only)
         kb_rows: List[List[Dict[str, Any]]] = []
-        for d in drafts[:15]:
+        for d in today_only[:15]:
             d_id = int(d["id"])
             kb_rows.append([
                 {
@@ -1960,9 +1963,13 @@ async def run_aggregator_and_notify(
                     "callback_data": f"ag_open_draft:{d_id}",
                 }
             ])
+        if other_days_cnt > 0:
+            kb_rows.append([
+                {"text": f"📂 Все черновики (ещё {other_days_cnt} на др. дни)", "callback_data": "ag_drafts_all"},
+            ])
         if drafts:
             kb_rows.append([
-                {"text": "📝 Все черновики", "callback_data": "ag_drafts"},
+                {"text": "📝 На сегодня", "callback_data": "ag_drafts"},
                 {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
             ])
         else:
@@ -3334,10 +3341,26 @@ def _format_draft_btn_label(d: dict, published_today: Optional[set] = None, show
     return f"{prefix}#{d_id} {em} {short_t} ({meta_short}){pub_mark}"[:62]
 
 
+def _is_draft_scheduled_for_day(d: dict, weekday: int) -> bool:
+    """Проверяет, выходит ли рубрика черновика в указанный день недели (0=Пн..6=Вс)."""
+    topic = (d.get("topic") or "").strip().lower()
+    reg = (d.get("region") or "all").strip().lower()
+    if topic == "tech":
+        if reg in TECH_PROFILE_WEEKDAYS:
+            return weekday in TECH_PROFILE_WEEKDAYS[reg]
+        return weekday in DIGEST_WEEKDAYS.get("tech", set())
+    return weekday in DIGEST_WEEKDAYS.get(topic, set())
+
+
 def _build_pending_drafts_ui(
     drafts: List[dict],
     published_today: Optional[set] = None,
+    show_all: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
+    now_msk = datetime.datetime.now(MSK_TZ)
+    wd = now_msk.weekday()
+    wd_name = _RU_WEEKDAYS_TITLE[wd]
+
     if not drafts:
         return (
             "📝 <b>Ожидающих черновиков нет.</b>\n\n"
@@ -3349,8 +3372,13 @@ def _build_pending_drafts_ui(
                 ]
             },
         )
+
+    today_drafts = [d for d in drafts if _is_draft_scheduled_for_day(d, wd)]
+    hidden_count = len(drafts) - len(today_drafts)
+    visible = drafts if show_all else today_drafts
+
     kb_rows: List[List[Dict[str, Any]]] = []
-    for d in drafts:
+    for d in visible:
         d_id = int(d["id"])
         kb_rows.append([
             {
@@ -3358,16 +3386,47 @@ def _build_pending_drafts_ui(
                 "callback_data": f"ag_open_draft:{d_id}",
             }
         ])
-    kb_rows.append([
-        {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
-        {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
-    ])
-    text = (
-        f"📝 <b>Ожидающие черновики ({len(drafts)} шт.)</b>\n"
-        "<i>✅ был сегодня — выпуск по этой рубрике уже публиковался сегодня.</i>\n\n"
-        "Нажми на черновик, чтобы открыть его с кнопками <b>«✏️ Редактировать»</b>, "
-        "<b>«✅ В расписание»</b> и <b>«🚀 Отправить сейчас»</b>:"
-    )
+
+    if not show_all and hidden_count > 0:
+        kb_rows.append([
+            {"text": f"📂 Показать все (скрыто на др. дни: {hidden_count})", "callback_data": "ag_drafts_all"},
+        ])
+    elif show_all and hidden_count > 0:
+        kb_rows.append([
+            {"text": f"📅 Только на сегодня ({len(today_drafts)})", "callback_data": "ag_drafts"},
+        ])
+
+    if visible:
+        kb_rows.append([
+            {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
+            {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+        ])
+    else:
+        kb_rows.append([
+            {"text": "🔄 Собрать черновики", "callback_data": "ag_collect"},
+            {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+        ])
+
+    if show_all:
+        text = (
+            f"📂 <b>Все ожидающие черновики ({len(drafts)} шт.)</b>\n"
+            "<i>✅ был сегодня — выпуск по этой рубрике уже публиковался сегодня.</i>\n\n"
+            "Нажми на черновик, чтобы открыть его:"
+        )
+    elif not visible:
+        text = (
+            f"📝 <b>На сегодня ({wd_name}) черновиков нет.</b>\n"
+            f"<i>Скрыто черновиков на другие дни недели: <b>{hidden_count}</b> — они спокойно копятся до своего дня.</i>"
+        )
+    else:
+        hidden_note = f"\n<i>Скрыто на другие дни: {hidden_count} шт.</i>" if hidden_count > 0 else ""
+        text = (
+            f"📝 <b>Черновики на сегодня — {wd_name} ({len(visible)} шт.)</b>"
+            f"{hidden_note}\n"
+            "<i>✅ был сегодня — выпуск по этой рубрике уже публиковался сегодня.</i>\n\n"
+            "Нажми на черновик, чтобы открыть его с кнопками <b>«✏️ Редактировать»</b>, "
+            "<b>«✅ В расписание»</b> и <b>«🚀 Отправить сейчас»</b>:"
+        )
     return text, {"inline_keyboard": kb_rows}
 
 
@@ -4090,7 +4149,7 @@ async def handle_text(session: ClientSession, message: dict):
             return
 
         if text.startswith("/drafts"):
-            drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
+            drafts = await aggregator.sb_list_pending_drafts(session, limit=25)
             pub_today = await sb_get_today_published_keys(session) if drafts else set()
             d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today)
             await send_message(session, chat_id, d_txt, reply_markup=d_kb, message_thread_id=thread_id)
@@ -5632,9 +5691,16 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         return
     elif user_id == ADMIN_ID and data == "ag_drafts":
-        drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
+        drafts = await aggregator.sb_list_pending_drafts(session, limit=25)
         pub_today = await sb_get_today_published_keys(session) if drafts else set()
-        d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today)
+        d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today, show_all=False)
+        await edit_message(session, chat_id, msg_id, d_txt, d_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_drafts_all":
+        drafts = await aggregator.sb_list_pending_drafts(session, limit=25)
+        pub_today = await sb_get_today_published_keys(session) if drafts else set()
+        d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today, show_all=True)
         await edit_message(session, chat_id, msg_id, d_txt, d_kb)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
