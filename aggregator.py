@@ -2008,6 +2008,7 @@ async def answer_concierge_question(
     recent_digests: List[dict],
     camps_data: List[dict],
     rides_data: Dict[str, dict],
+    chat_history: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Optional[str]]:
     """
     Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
@@ -2088,6 +2089,20 @@ async def answer_concierge_question(
             break
     dg_blob = "\n\n---\n\n".join(dg_lines) if dg_lines else "Свежих выпусков дайджеста пока нет."
 
+    history_lines: List[str] = []
+    for h_q, h_a in (chat_history or [])[-4:]:
+        hq_clean = str(h_q or "").strip()[:260]
+        ha_clean = str(h_a or "").strip()[:420]
+        if hq_clean and ha_clean:
+            history_lines.append(f"Райдер: {hq_clean}\nПомощник: {ha_clean}")
+    history_block = (
+        "=== НЕДАВНИЙ ДИАЛОГ С ЭТИМ РАЙДЕРОМ (учитывай контекст, если текущий вопрос — уточнение к предыдущему) ===\n"
+        + "\n---\n".join(history_lines)
+        + "\n\n"
+        if history_lines
+        else ""
+    )
+
     prof_names = {"road": "Шоссе", "gravel": "Гравел", "mtb": "МТБ"}
     prof_str = ", ".join(prof_names.get(p, p) for p in (user_profiles or ["road", "gravel"]))
     is_home_south = (user_region == "sochi_abhazia")
@@ -2149,6 +2164,7 @@ async def answer_concierge_question(
         f"{kb_blob}\n\n"
         "=== СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА ===\n"
         f"{dg_blob}\n\n"
+        f"{history_block}"
         f"ВОПРОС РАЙДЕРА:\n{user_question.strip()}"
     )
 
