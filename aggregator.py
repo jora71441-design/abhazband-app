@@ -1382,18 +1382,28 @@ async def sb_add_knowledge(
 async def sb_update_knowledge(
     session: ClientSession,
     item_id: int,
-    content: str,
+    content: Optional[str] = None,
     title: Optional[str] = None,
+    region: Optional[str] = None,
+    topic: Optional[str] = None,
 ) -> bool:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False
-    clean_body = (content or "").strip()[:2500]
-    if not clean_body:
+    upd: Dict[str, Any] = {}
+    if content is not None:
+        clean_body = content.strip()[:2500]
+        if not clean_body:
+            return False
+        upd["content"] = clean_body
+        upd["title"] = _infer_knowledge_title(clean_body, title or "")
+    elif title is not None and title.strip():
+        upd["title"] = title.strip()[:120]
+    if region is not None:
+        upd["region"] = (region.strip().lower() or "all")[:80]
+    if topic is not None:
+        upd["topic"] = (topic.strip().lower() or "general")[:40]
+    if not upd:
         return False
-    upd: Dict[str, Any] = {
-        "content": clean_body,
-        "title": _infer_knowledge_title(clean_body, title or ""),
-    }
     url = f"{SUPABASE_URL}/rest/v1/bot_knowledge?id=eq.{int(item_id)}"
     try:
         async with session.patch(url, headers=_sb_headers(), json=upd, timeout=15) as resp:
@@ -1546,6 +1556,18 @@ async def sb_update_gap_status(session: ClientSession, gap_id: int, status: str)
         return False
 
 
+async def sb_delete_gap(session: ClientSession, gap_id: int) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/concierge_gaps?id=eq.{int(gap_id)}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_delete_gap error: {exc}")
+        return False
+
+
 async def sb_list_digests_context(session: ClientSession, limit: int = 16) -> List[dict]:
     """Возвращает последние опубликованные выпуски дайджестов для контекста консьержа."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
@@ -1615,8 +1637,9 @@ async def answer_concierge_question(
     # 3. База знаний bot_knowledge
     kb_lines: List[str] = []
     for k in (knowledge_items or [])[:25]:
-        k_reg = k.get("region") or "all"
-        kb_lines.append(f"- [#{k.get('id')} | регион: {k_reg} | тема: {k.get('topic')}] {k.get('title')}: {(k.get('content') or '')[:420]}")
+        k_reg_raw = (k.get("region") or "all").strip().lower()
+        k_reg_disp = "Все регионы (действует везде)" if k_reg_raw == "all" else k_reg_raw
+        kb_lines.append(f"- [#{k.get('id')} | регион: {k_reg_disp} | тема: {k.get('topic')}] {k.get('title')}: {(k.get('content') or '')[:900]}")
     kb_blob = "\n".join(kb_lines) if kb_lines else "Дополнительных заметок в базе знаний пока нет."
 
     # 4. Последние опубликованные дайджесты (берём по 1–2 свежих на рубрику, с учётом региона)
