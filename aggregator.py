@@ -2130,6 +2130,7 @@ async def answer_concierge_question(
     camps_data: List[dict],
     rides_data: Dict[str, dict],
     chat_history: Optional[List[Tuple[str, str]]] = None,
+    user_name: Optional[str] = None,
 ) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Dict[str, Any], Optional[str]]:
     """
     Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
@@ -2224,6 +2225,15 @@ async def answer_concierge_question(
         else ""
     )
 
+    clean_user_name = re.sub(r"[\r\n\t]+", " ", str(user_name or "")).strip()[:60]
+    name_profile_line = f"- Имя: {clean_user_name}\n" if clean_user_name else ""
+    name_style_rule = (
+        f"1.1. ОБРАЩЕНИЕ ПО ИМЕНИ: Пользователя зовут {clean_user_name}. "
+        "Обращайся к нему по имени естественно и дружелюбно (например, в начале ответа или в рекомендации, без навязчивых повторов в каждом предложении).\n"
+        if clean_user_name
+        else ""
+    )
+
     prof_names = {"road": "Шоссе", "gravel": "Гравел", "mtb": "МТБ"}
     prof_str = ", ".join(prof_names.get(p, p) for p in (user_profiles or ["road", "gravel"]))
     is_home_south = (user_region == "sochi_abhazia")
@@ -2252,10 +2262,12 @@ async def answer_concierge_question(
         "Твоя задача — дать конкретный, дружелюбный и честный ответ на вопрос райдера.\n\n"
         f"СЕГОДНЯ: {today_full}.\n"
         f"ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ:\n"
+        f"{name_profile_line}"
         f"- Регион в настройках: {user_region_label} (код: {user_region})\n"
         f"- Дисциплины: {prof_str}\n\n"
         "ЖЁСТКИЕ ПРАВИЛА:\n"
         "1. Всегда пиши название клуба с пробелом: Abhaz Band (никогда не AbhazBand в тексте). Проект по подбору и продаже велосипедов — LifeRideLife (@LifeRideLife).\n"
+        f"{name_style_rule}"
         "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже. НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
         f"{geo_behavior}\n"
         "4. Если пользователь спрашивает про подбор велосипеда/комплектующих — коротко дай полезный ориентир и нативно предложи подбор в LifeRideLife (@LifeRideLife).\n"
