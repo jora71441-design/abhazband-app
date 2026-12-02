@@ -692,8 +692,12 @@ async def fetch_rss_posts(
     label = format_source_label(feed_url, "rss")
     last_err = ""
     for attempt in range(2):
+        req_headers = headers if attempt == 0 else {"User-Agent": USER_AGENT, "Accept": "*/*"}
         try:
-            async with session.get(feed_url, headers=headers, timeout=25) as resp:
+            async with session.get(feed_url, headers=req_headers, timeout=25) as resp:
+                if resp.status == 406 and attempt == 0:
+                    await asyncio.sleep(0.5)
+                    continue
                 if resp.status in (429, 502, 503, 504) and attempt == 0:
                     await asyncio.sleep(2.0)
                     continue
@@ -1002,7 +1006,7 @@ async def generate_multi_topic_drafts_with_gemini(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 3400,
+            "maxOutputTokens": 4500,
             "responseMimeType": "application/json",
         },
     }
@@ -1097,7 +1101,7 @@ async def generate_regional_split_and_events(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 2200,
+            "maxOutputTokens": 3200,
             "responseMimeType": "application/json",
         },
     }
@@ -1215,6 +1219,15 @@ async def sb_upsert_or_merge_draft(
 
 
 # ==================== ОСНОВНОЙ КОНВЕЙЕР СБОРА ====================
+GEMINI_BATCH_SIZE = 15
+
+
+def _chunk_posts(posts: List[dict], batch_size: int = GEMINI_BATCH_SIZE) -> List[List[dict]]:
+    """Разбивает длинный список постов на батчи по batch_size, чтобы Gemini не обрезал JSON."""
+    if not posts:
+        return []
+    size = max(1, int(batch_size))
+    return [posts[i : i + size] for i in range(0, len(posts), size)]
 async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
     """Сканирует все активные sources, группирует по (topic, region), собирает черновики и индексирует события."""
     sources = await sb_list_sources(session, active_only=True)
@@ -1286,75 +1299,91 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         stats["new_posts"] += len(group_posts)
 
         if topic == "auto":
-            multi_map, ev_list, gem_err = await generate_multi_topic_drafts_with_gemini(
-                session, region, group_posts, source_briefs=group_briefs
-            )
-            if gem_err:
-                stats["errors"].append(f"auto/{region}: {gem_err}")
-                continue
-            for src_id, max_id in updates_to_commit:
-                await sb_update_source_last_post(session, src_id, max_id)
-            if ev_list:
-                all_extracted_events.extend(ev_list)
-            if not multi_map:
-                stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
-                continue
-            for raw_sub_key, sub_text in multi_map.items():
-                if ":" in raw_sub_key:
-                    sub_topic, explicit_reg = raw_sub_key.split(":", 1)
-                else:
-                    sub_topic, explicit_reg = raw_sub_key, None
-
-                if sub_topic in ("tech_road", "tech_gravel", "tech"):
-                    t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
-                    blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
-                    if blended:
-                        created_drafts.append(blended)
-                        stats["drafts_created"] += 1
+            batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
+            ok_batches = 0
+            any_drafts_in_group = False
+            for b_idx, batch_posts in enumerate(batches, 1):
+                multi_map, ev_list, gem_err = await generate_multi_topic_drafts_with_gemini(
+                    session, region, batch_posts, source_briefs=group_briefs
+                )
+                if gem_err:
+                    stats["errors"].append(f"auto/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
+                    continue
+                ok_batches += 1
+                if ev_list:
+                    all_extracted_events.extend(ev_list)
+                if not multi_map:
+                    continue
+                any_drafts_in_group = True
+                for raw_sub_key, sub_text in multi_map.items():
+                    if ":" in raw_sub_key:
+                        sub_topic, explicit_reg = raw_sub_key.split(":", 1)
                     else:
-                        saved = await sb_upsert_or_merge_draft(session, "tech", t_prof, sub_text)
-                        if saved:
-                            created_drafts.append(saved)
+                        sub_topic, explicit_reg = raw_sub_key, None
+
+                    if sub_topic in ("tech_road", "tech_gravel", "tech"):
+                        t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
+                        blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
+                        if blended:
+                            created_drafts.append(blended)
                             stats["drafts_created"] += 1
                         else:
-                            stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
-                    continue
+                            saved = await sb_upsert_or_merge_draft(session, "tech", t_prof, sub_text)
+                            if saved:
+                                created_drafts.append(saved)
+                                stats["drafts_created"] += 1
+                            else:
+                                stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
+                        continue
 
-                if sub_topic in REGIONAL_TOPICS:
-                    eff_region = explicit_reg if explicit_reg else (region or "all")
-                else:
-                    eff_region = "all"
+                    if sub_topic in REGIONAL_TOPICS:
+                        eff_region = explicit_reg if explicit_reg else (region or "all")
+                    else:
+                        eff_region = "all"
 
-                saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
-                if saved:
-                    created_drafts.append(saved)
-                    stats["drafts_created"] += 1
-                else:
-                    stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
+                    saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
+                    if saved:
+                        created_drafts.append(saved)
+                        stats["drafts_created"] += 1
+                    else:
+                        stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
+            if ok_batches > 0:
+                for src_id, max_id in updates_to_commit:
+                    await sb_update_source_last_post(session, src_id, max_id)
+                if not any_drafts_in_group:
+                    stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
             continue
 
         if topic in ("local_clubs", "deals", "online"):
-            reg_map, ev_list, gem_err = await generate_regional_split_and_events(
-                session, topic, region, group_posts, source_briefs=group_briefs
-            )
-            if gem_err:
-                stats["errors"].append(f"{topic}/{region}: {gem_err}")
-                continue
-            for src_id, max_id in updates_to_commit:
-                await sb_update_source_last_post(session, src_id, max_id)
-            if ev_list:
-                all_extracted_events.extend(ev_list)
-            if not reg_map:
-                stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
-                continue
-            for r_key, r_text in reg_map.items():
-                t_part, reg_part = r_key.split(":", 1) if ":" in r_key else (topic, region or "all")
-                saved = await sb_upsert_or_merge_draft(session, t_part, reg_part, r_text)
-                if saved:
-                    created_drafts.append(saved)
-                    stats["drafts_created"] += 1
-                else:
-                    stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
+            batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
+            ok_batches = 0
+            any_drafts_in_group = False
+            for b_idx, batch_posts in enumerate(batches, 1):
+                reg_map, ev_list, gem_err = await generate_regional_split_and_events(
+                    session, topic, region, batch_posts, source_briefs=group_briefs
+                )
+                if gem_err:
+                    stats["errors"].append(f"{topic}/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
+                    continue
+                ok_batches += 1
+                if ev_list:
+                    all_extracted_events.extend(ev_list)
+                if not reg_map:
+                    continue
+                any_drafts_in_group = True
+                for r_key, r_text in reg_map.items():
+                    t_part, reg_part = r_key.split(":", 1) if ":" in r_key else (topic, region or "all")
+                    saved = await sb_upsert_or_merge_draft(session, t_part, reg_part, r_text)
+                    if saved:
+                        created_drafts.append(saved)
+                        stats["drafts_created"] += 1
+                    else:
+                        stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
+            if ok_batches > 0:
+                for src_id, max_id in updates_to_commit:
+                    await sb_update_source_last_post(session, src_id, max_id)
+                if not any_drafts_in_group:
+                    stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
             continue
 
         draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
