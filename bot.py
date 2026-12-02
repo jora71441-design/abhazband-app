@@ -1147,6 +1147,25 @@ async def sb_list_recent_digests(session: ClientSession, limit: int = 12) -> Lis
     return []
 
 
+async def sb_get_today_published_keys(session: ClientSession) -> set:
+    """Возвращает множество (topic, region), по которым сегодня (по МСК) уже выходил выпуск в digests."""
+    recents = await sb_list_recent_digests(session, limit=30)
+    today_msk = datetime.datetime.now(MSK_TZ).date()
+    keys = set()
+    for row in recents:
+        dt = _parse_iso_dt(row.get("created_at"))
+        if not dt or dt.date() != today_msk:
+            continue
+        t = (row.get("topic") or "").strip().lower()
+        r = (row.get("region") or "all").strip().lower()
+        if not t:
+            continue
+        keys.add((t, r))
+        if t not in REGIONAL_TOPICS and t != "tech":
+            keys.add((t, "all"))
+    return keys
+
+
 async def sb_cleanup_old_digests(session: ClientSession):
     """Удаляет дайджесты старше DIGEST_RETENTION_DAYS дней, сохраняя самый свежий по каждой теме."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
@@ -1906,45 +1925,55 @@ async def run_aggregator_and_notify(
     thread_id: Optional[int] = None,
     silent_if_empty: bool = False,
 ) -> Dict[str, Any]:
-    """Запускает сбор постов из sources, генерацию черновиков Gemini и отправляет их админу."""
+    """Запускает сбор постов из sources, индексирует события и присылает админу компактную сводку с кнопками черновиков."""
     drafts, stats = await aggregator.collect_and_draft_all(session)
-    for d in drafts:
-        topic = d["topic"]
-        reg = d.get("region") or "all"
-        t_prof = reg if (topic == "tech" and reg in ("road", "gravel")) else None
-        if t_prof:
-            meta_line = f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
-        else:
-            reg_label = format_regions_label(reg)
-            meta_line = f"• Регион: <b>{html.escape(reg_label)}</b>"
-        formatted = format_digest_text(topic, d["content"], tech_profile=t_prof)
-        header = (
-            f"🤖 <b>Черновик дайджеста #{d['id']}</b>\n"
-            f"{meta_line}\n\n"
-        )
-        await send_message(
-            session,
-            chat_id,
-            header + formatted,
-            reply_markup=aggregator.draft_review_keyboard(int(d["id"])),
-            message_thread_id=thread_id,
-            link_preview_options=build_digest_cover_preview(topic),
-        )
-
-    if not silent_if_empty or drafts or stats.get("errors"):
+    if not silent_if_empty or drafts or stats.get("errors") or stats.get("events_indexed"):
+        published_today = await sb_get_today_published_keys(session) if drafts else set()
         err_block = ""
         if stats.get("errors"):
             err_lines = "\n".join(f"  • {html.escape(str(e)[:160])}" for e in stats["errors"][:5])
             err_block = f"\n\n⚠️ <b>Замечания:</b>\n{err_lines}"
+
+        legend = (
+            "\n\n<i>🆕 новый • 🔄 дополнен в копилке • ✅ был сегодня (выпуск уже выходил)</i>\n"
+            "Нажми на любой черновик ниже, чтобы открыть, отредактировать или опубликовать:"
+            if drafts
+            else ""
+        )
         summary = (
             f"📡 <b>Сбор источников завершён</b>\n"
             f"• Каналов проверено: <b>{stats['sources_total']}</b>\n"
             f"• Новых постов обработано: <b>{stats['new_posts']}</b>\n"
-            f"• Собрано черновиков: <b>{stats['drafts_created']}</b>\n"
+            f"• Собрано / обновлено черновиков: <b>{stats['drafts_created']}</b>\n"
             f"• Событий добавлено в индекс: <b>{stats.get('events_indexed', 0)}</b>"
-            f"{err_block}"
+            f"{err_block}{legend}"
         )
-        await send_message(session, chat_id, summary, message_thread_id=thread_id)
+        kb_rows: List[List[Dict[str, Any]]] = []
+        for d in drafts[:15]:
+            d_id = int(d["id"])
+            kb_rows.append([
+                {
+                    "text": _format_draft_btn_label(d, published_today=published_today, show_fresh_mark=True),
+                    "callback_data": f"ag_open_draft:{d_id}",
+                }
+            ])
+        if drafts:
+            kb_rows.append([
+                {"text": "📝 Все черновики", "callback_data": "ag_drafts"},
+                {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
+            ])
+        else:
+            kb_rows.append([
+                {"text": "📝 Черновики", "callback_data": "ag_drafts"},
+                {"text": "🗓 Индекс событий", "callback_data": "mem_events"},
+            ])
+        await send_message(
+            session,
+            chat_id,
+            summary,
+            reply_markup={"inline_keyboard": kb_rows},
+            message_thread_id=thread_id,
+        )
     return stats
 
 
@@ -3167,7 +3196,35 @@ def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
     return {"inline_keyboard": kb_rows}
 
 
-def _build_pending_drafts_ui(drafts: List[dict]) -> Tuple[str, Dict[str, Any]]:
+def _format_draft_btn_label(d: dict, published_today: Optional[set] = None, show_fresh_mark: bool = False) -> str:
+    d_id = int(d["id"])
+    topic = (d.get("topic") or "").strip().lower()
+    em, t_title = TOPIC_META.get(topic, ("📰", topic))
+    short_t = t_title.replace("Веломир: ", "")
+    reg = (d.get("region") or "all").strip().lower()
+    if topic == "tech" and reg in ("road", "gravel"):
+        meta_short = "Шоссе" if reg == "road" else "Гравел"
+    elif reg == "all":
+        meta_short = "Все"
+    else:
+        meta_short = format_regions_label(reg).split(",")[0].split()[-1]
+
+    prefix = ""
+    if show_fresh_mark:
+        prefix = "🔄 " if d.get("was_merged") else "🆕 "
+
+    pub_mark = ""
+    if published_today:
+        if (topic, reg) in published_today or (topic not in REGIONAL_TOPICS and topic != "tech" and (topic, "all") in published_today):
+            pub_mark = " • ✅ был сегодня"
+
+    return f"{prefix}#{d_id} {em} {short_t} ({meta_short}){pub_mark}"[:62]
+
+
+def _build_pending_drafts_ui(
+    drafts: List[dict],
+    published_today: Optional[set] = None,
+) -> Tuple[str, Dict[str, Any]]:
     if not drafts:
         return (
             "📝 <b>Ожидающих черновиков нет.</b>\n\n"
@@ -3182,13 +3239,9 @@ def _build_pending_drafts_ui(drafts: List[dict]) -> Tuple[str, Dict[str, Any]]:
     kb_rows: List[List[Dict[str, Any]]] = []
     for d in drafts:
         d_id = int(d["id"])
-        em, t_title = TOPIC_META.get(d.get("topic", ""), ("📰", d.get("topic", "")))
-        short_t = t_title.replace("Веломир: ", "")
-        reg = d.get("region") or "all"
-        reg_short = "Все" if reg == "all" else REGION_LABELS.get(reg, reg).split()[-1]
         kb_rows.append([
             {
-                "text": f"#{d_id} • {em} {short_t} ({reg_short})",
+                "text": _format_draft_btn_label(d, published_today=published_today, show_fresh_mark=False),
                 "callback_data": f"ag_open_draft:{d_id}",
             }
         ])
@@ -3197,8 +3250,9 @@ def _build_pending_drafts_ui(drafts: List[dict]) -> Tuple[str, Dict[str, Any]]:
         {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
     ])
     text = (
-        f"📝 <b>Ожидающие черновики ({len(drafts)} шт.)</b>\n\n"
-        "Выбери черновик, чтобы открыть его с кнопками <b>«✏️ Редактировать»</b>, "
+        f"📝 <b>Ожидающие черновики ({len(drafts)} шт.)</b>\n"
+        "<i>✅ был сегодня — выпуск по этой рубрике уже публиковался сегодня.</i>\n\n"
+        "Нажми на черновик, чтобы открыть его с кнопками <b>«✏️ Редактировать»</b>, "
         "<b>«✅ В расписание»</b> и <b>«🚀 Отправить сейчас»</b>:"
     )
     return text, {"inline_keyboard": kb_rows}
@@ -3919,7 +3973,8 @@ async def handle_text(session: ClientSession, message: dict):
 
         if text.startswith("/drafts"):
             drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
-            d_txt, d_kb = _build_pending_drafts_ui(drafts)
+            pub_today = await sb_get_today_published_keys(session) if drafts else set()
+            d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today)
             await send_message(session, chat_id, d_txt, reply_markup=d_kb, message_thread_id=thread_id)
             return
 
@@ -5446,7 +5501,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif user_id == ADMIN_ID and data == "ag_drafts":
         drafts = await aggregator.sb_list_pending_drafts(session, limit=15)
-        d_txt, d_kb = _build_pending_drafts_ui(drafts)
+        pub_today = await sb_get_today_published_keys(session) if drafts else set()
+        d_txt, d_kb = _build_pending_drafts_ui(drafts, published_today=pub_today)
         await edit_message(session, chat_id, msg_id, d_txt, d_kb)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
