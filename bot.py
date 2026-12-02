@@ -5714,6 +5714,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             msg_id,
             f"✅ <b>Черновик #{draft_id} опубликован в расписание!</b>\n"
             f"Выпуск #<code>{row['id']}</code> доставится подписчикам в их выбранный час по МСК.{extra_inst_note}",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "📝 К черновикам", "callback_data": "ag_drafts"},
+                        {"text": "🏠 В панель", "callback_data": "sys_status"},
+                    ]
+                ]
+            },
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Поставлено в расписание!"})
         return
@@ -5736,6 +5744,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             chat_id,
             msg_id,
             f"🚀 <b>Выпуск #{row['id']} отправлен!</b>\n• Доставлено: <b>{sent}</b>\n• Заблокировали бота: <b>{blocked}</b>",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "📝 К черновикам", "callback_data": "ag_drafts"},
+                        {"text": "🏠 В панель", "callback_data": "sys_status"},
+                    ]
+                ]
+            },
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправлено!"})
         return
@@ -6025,8 +6041,54 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif user_id == ADMIN_ID and data.startswith("ag_skip:"):
         draft_id = int(data.split(":", 1)[1])
         await aggregator.sb_update_draft_status(session, draft_id, "rejected")
-        await edit_message(session, chat_id, msg_id, f"🗑 <b>Черновик #{draft_id} пропущен.</b>")
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🗑 <b>Черновик #{draft_id} пропущен.</b>",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "↩️ Вернуть черновик", "callback_data": f"ag_unskip:{draft_id}"},
+                        {"text": "📝 К черновикам", "callback_data": "ag_drafts"},
+                    ],
+                    [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Пропущено"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_unskip:"):
+        draft_id = int(data.split(":", 1)[1])
+        await aggregator.sb_update_draft_status(session, draft_id, "pending")
+        draft = await aggregator.sb_get_draft(session, draft_id)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
+            return
+        topic = draft["topic"]
+        reg = draft.get("region") or "all"
+        t_prof = reg if (topic == "tech" and reg in ("road", "gravel")) else None
+        meta_line = (
+            f"• Профиль: <b>{html.escape(TECH_PROFILE_LABELS.get(t_prof, t_prof))}</b>"
+            if t_prof
+            else f"• Регион: <b>{html.escape(format_regions_label(reg))}</b>"
+        )
+        formatted = format_digest_text(topic, draft.get("content") or "", tech_profile=t_prof)
+        header = (
+            f"↩️ <b>Черновик дайджеста #{draft_id} возвращён</b>\n"
+            f"{meta_line}\n\n"
+        )
+        kb = aggregator.draft_review_keyboard(draft_id)
+        kb["inline_keyboard"].append([{"text": "⬅️ К списку черновиков", "callback_data": "ag_drafts"}])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            header + formatted,
+            kb,
+            link_preview_options=build_digest_cover_preview(topic),
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Возвращено в черновики!"})
         return
     elif user_id == ADMIN_ID and data == "dg_adm_start":
         PENDING_INPUT[user_id] = {"mode": "upload_digest"}
