@@ -1967,8 +1967,44 @@ async def aggregator_scheduler_loop():
         await asyncio.sleep(900)
 
 
+async def setup_bot_commands(session: ClientSession) -> None:
+    """Настраивает выпадающее меню команд по /: базовое для всех и расширенное персональное для ADMIN_ID."""
+    user_cmds = [
+        {"command": "start", "description": "🏠 Главное меню Abhaz Band Hub"},
+        {"command": "digest", "description": "📰 Настройки велодайджеста"},
+        {"command": "onboarding", "description": "📍 Сменить регион и рубрики"},
+    ]
+    admin_cmds = [
+        {"command": "panel", "description": "🛠 Панель управления (закрепить в шапке)"},
+        {"command": "drafts", "description": "📝 Ожидающие черновики (песочница)"},
+        {"command": "digest", "description": "📰 Загрузить дайджест вручную / склеить"},
+        {"command": "collect", "description": "🔄 Собрать черновики из источников"},
+        {"command": "memory", "description": "🧠 Память бота, факты и пробелы"},
+        {"command": "learn", "description": "➕ Быстро обучить бота факту"},
+        {"command": "sources", "description": "📡 Список источников и брифов"},
+        {"command": "last", "description": "📚 Последние опубликованные выпуски"},
+        {"command": "cancel", "description": "❌ Сбросить активный режим ввода"},
+        {"command": "start", "description": "🏠 Пользовательский виджет"},
+    ]
+    try:
+        r_usr = await tg_request(
+            session,
+            "setMyCommands",
+            {"commands": user_cmds, "scope": {"type": "all_private_chats"}},
+        )
+        r_adm = await tg_request(
+            session,
+            "setMyCommands",
+            {"commands": admin_cmds, "scope": {"type": "chat", "chat_id": ADMIN_ID}},
+        )
+        logging.info(f"⚙️ setMyCommands: user={r_usr.get('ok')}, admin={r_adm.get('ok')}")
+    except Exception as exc:
+        logging.warning(f"⚠️ Не удалось применить setMyCommands: {exc}")
+
+
 async def setup_bot_settings(session: ClientSession) -> dict:
     """Автонастройка бота через Bot API 10.5 (включаем боковую панель, отключаем создание тем для обычных пользователей)"""
+    await setup_bot_commands(session)
     try:
         res = await tg_request(
             session,
@@ -3570,7 +3606,22 @@ async def handle_text(session: ClientSession, message: dict):
         if text.startswith("/panel"):
             async with ClientSession() as gh_session:
                 st_text = await build_status_text(gh_session)
-            await send_message(session, chat_id, st_text, reply_markup=admin_panel_keyboard(), message_thread_id=thread_id)
+            res_p = await send_message(session, chat_id, st_text, reply_markup=admin_panel_keyboard(), message_thread_id=thread_id)
+            if res_p.get("ok") and isinstance(res_p.get("result"), dict):
+                panel_mid = res_p["result"].get("message_id")
+                if panel_mid:
+                    try:
+                        await tg_request(
+                            session,
+                            "pinChatMessage",
+                            {
+                                "chat_id": chat_id,
+                                "message_id": int(panel_mid),
+                                "disable_notification": True,
+                            },
+                        )
+                    except Exception as exc:
+                        logging.warning(f"Не удалось закрепить /panel: {exc}")
             return
 
         if text.startswith("/preview"):
