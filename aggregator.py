@@ -810,6 +810,69 @@ async def _call_gemini_text(
     return None, last_err
 
 
+def _safe_parse_json(raw_text: str) -> Tuple[Optional[dict], Optional[str]]:
+    """Надёжный разбор JSON от LLM: чистит code-fences, хвостовые запятые и мусор вокруг объекта."""
+    if not raw_text or not isinstance(raw_text, str):
+        return None, "Пустой ответ от модели."
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE).strip()
+
+    # Попытка 1: прямой разбор
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj, None
+    except Exception as exc1:
+        first_err = str(exc1)
+
+    # Попытка 2: вырезаем от первой { до последней } и убираем trailing commas
+    start_i = cleaned.find("{")
+    end_i = cleaned.rfind("}")
+    candidate = cleaned[start_i : end_i + 1] if (start_i != -1 and end_i > start_i) else cleaned
+    candidate = re.sub(r",(\s*[}\]])", r"\1", candidate)
+    # Убираем недопустимые управляющие символы (кроме \t, \n, \r)
+    candidate = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", candidate)
+    try:
+        obj = json.loads(candidate, strict=False)
+        if isinstance(obj, dict):
+            return obj, None
+    except Exception as exc2:
+        second_err = str(exc2)
+
+    return None, f"Ошибка разбора JSON от Gemini: {second_err if 'second_err' in locals() else first_err}"
+
+
+async def _call_gemini_json_with_retry(
+    session: ClientSession,
+    api_key: str,
+    model: str,
+    payload: Dict[str, Any],
+    timeout: int = 50,
+    err_prefix: str = "Gemini API",
+) -> Tuple[Optional[dict], Optional[str]]:
+    """Вызывает Gemini и разбирает JSON; при битом JSON автоматически повторяет 1 раз на запасной модели."""
+    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=timeout, err_prefix=err_prefix)
+    if err or not raw_json:
+        return None, err or "Пустой ответ от Gemini."
+
+    parsed, parse_err = _safe_parse_json(raw_json)
+    if parsed is not None:
+        return parsed, None
+
+    fallback_model = (os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-2.5-flash")
+    primary_clean = (model or "").strip()
+    if fallback_model and fallback_model != primary_clean:
+        logging.warning(f"{err_prefix}: битый JSON от {primary_clean} ({parse_err}), повторяю на {fallback_model}")
+        raw_fb, err_fb = await _call_gemini_text(
+            session, api_key, fallback_model, payload, timeout=timeout, err_prefix=f"{err_prefix} [JSON-retry]"
+        )
+        if not err_fb and raw_fb:
+            parsed_fb, parse_err_fb = _safe_parse_json(raw_fb)
+            if parsed_fb is not None:
+                return parsed_fb, None
+            return None, parse_err_fb
+    return None, parse_err
+
+
 # ==================== GEMINI FLASH РЕДАКТОР ====================
 async def generate_digest_with_gemini(
     session: ClientSession,
@@ -1043,38 +1106,31 @@ async def generate_multi_topic_drafts_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=50, err_prefix="Gemini API")
-    if err or not raw_json:
-        return {}, [], err
-    try:
-        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
-        parsed = json.loads(raw_json)
-        if not isinstance(parsed, dict):
-            return {}, [], "Gemini вернул не JSON-объект."
+    parsed, err = await _call_gemini_json_with_retry(session, api_key, model, payload, timeout=50, err_prefix="Gemini API")
+    if err or not isinstance(parsed, dict):
+        return {}, [], err or "Gemini вернул не JSON-объект."
 
-        raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else parsed
-        raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
+    raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else parsed
+    raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
 
-        result: Dict[str, str] = {}
-        allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
-        for k, v in raw_drafts.items():
-            if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
-                continue
-            key_clean = str(k).strip().lower()
-            base_k = key_clean.split(":", 1)[0].strip()
-            if base_k not in allowed_base_keys:
-                continue
-            cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
-            if ":" in key_clean and base_k in REGIONAL_TOPICS:
-                reg_part = _sanitize_region_code(key_clean.split(":", 1)[1], fallback="all")
-                result[f"{base_k}:{reg_part}"] = cleaned
-            else:
-                result[base_k] = cleaned
+    result: Dict[str, str] = {}
+    allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
+    for k, v in raw_drafts.items():
+        if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
+            continue
+        key_clean = str(k).strip().lower()
+        base_k = key_clean.split(":", 1)[0].strip()
+        if base_k not in allowed_base_keys:
+            continue
+        cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+        if ":" in key_clean and base_k in REGIONAL_TOPICS:
+            reg_part = _sanitize_region_code(key_clean.split(":", 1)[1], fallback="all")
+            result[f"{base_k}:{reg_part}"] = cleaned
+        else:
+            result[base_k] = cleaned
 
-        events_out = _normalize_extracted_events(raw_events, default_region=region or "all")
-        return result, events_out, None
-    except Exception as exc:
-        return {}, [], f"Ошибка разбора JSON от Gemini: {exc}"
+    events_out = _normalize_extracted_events(raw_events, default_region=region or "all")
+    return result, events_out, None
 
 
 async def generate_regional_split_and_events(
@@ -1138,29 +1194,24 @@ async def generate_regional_split_and_events(
             "responseMimeType": "application/json",
         },
     }
-    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini Regional/Events")
-    if err or not raw_json:
-        return {}, [], err
-    try:
-        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
-        parsed = json.loads(raw_json)
-        if not isinstance(parsed, dict):
-            return {}, [], "Некорректный JSON."
-        raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else {}
-        out_drafts: Dict[str, str] = {}
-        for k, v in raw_drafts.items():
-            if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
-                continue
-            cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
-            if ":" in k:
-                b_k, r_k = k.split(":", 1)
-                out_drafts[f"{b_k.strip().lower()}:{_sanitize_region_code(r_k, fallback=region or 'all')}"] = cleaned
-            else:
-                out_drafts[f"{k.strip().lower()}:{region or 'all'}"] = cleaned
-        events_out = _normalize_extracted_events(parsed.get("events"), default_region=region or "all")
-        return out_drafts, events_out, None
-    except Exception as exc:
-        return {}, [], f"Ошибка JSON: {exc}"
+    parsed, err = await _call_gemini_json_with_retry(
+        session, api_key, model, payload, timeout=45, err_prefix="Gemini Regional/Events"
+    )
+    if err or not isinstance(parsed, dict):
+        return {}, [], err or "Некорректный JSON."
+    raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else {}
+    out_drafts: Dict[str, str] = {}
+    for k, v in raw_drafts.items():
+        if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
+            continue
+        cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+        if ":" in k:
+            b_k, r_k = k.split(":", 1)
+            out_drafts[f"{b_k.strip().lower()}:{_sanitize_region_code(r_k, fallback=region or 'all')}"] = cleaned
+        else:
+            out_drafts[f"{k.strip().lower()}:{region or 'all'}"] = cleaned
+    events_out = _normalize_extracted_events(parsed.get("events"), default_region=region or "all")
+    return out_drafts, events_out, None
 
 
 # ==================== РЕЖИМ КОПИЛКИ (ОБЪЕДИНЕНИЕ ЧЕРНОВИКОВ) ====================
@@ -2079,8 +2130,12 @@ async def answer_concierge_question(
         "     * \"knowledge\" — не хватает заметки/FAQ/памятки в базе знаний;\n"
         "     * \"partner\" — спрашивают про сервис/магазин/мастерскую/питание, где нужен партнёр.\n"
         "   - Если данных хватило и ты ответил полноценно — ставь \"gap\": null.\n"
-        "7. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 900–1150 символов), с переносами строк между пунктами.\n"
-        "8. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
+        "7. ОБЯЗАТЕЛЬНЫЕ ССЫЛКИ НА МЕРОПРИЯТИЯ: к КАЖДОМУ упомянутому мероприятию, выезду, гонке, тренировке или акции из блоков ниже, "
+        "если в данных есть ссылка (https://...), ОБЯЗАТЕЛЬНО прикрепляй эту точную ссылку в конце пункта (например: «Подробнее: https://t.me/...»). "
+        "НИКОГДА не удаляй и не скрывай ссылки из источника! Если упоминаешь выезды, кэмпы или фестивали Abhaz Band — "
+        "добавляй ссылку на календарь/запись (https://t.me/AbhazBand_bot?startapp=calendar или @Piti4).\n"
+        "8. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
+        "9. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
         "   \"none\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
         "{\"answer\": \"...\", \"suggested_action\": \"...\", \"gap\": null | {\"needed\": true, \"reason_type\": \"source|knowledge|partner\", \"reason_note\": \"...\"}}\n\n"
@@ -2101,7 +2156,7 @@ async def answer_concierge_question(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 1200,
+            "maxOutputTokens": 1500,
             "responseMimeType": "application/json",
         },
     }
@@ -2110,10 +2165,9 @@ async def answer_concierge_question(
         return None, "none", None, err or "Пустой ответ от помощника."
 
     try:
-        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
-        parsed = json.loads(raw_json)
-        if not isinstance(parsed, dict):
-            return None, "none", None, "Некорректный JSON-ответ консьержа."
+        parsed, parse_err = _safe_parse_json(raw_json)
+        if parse_err or not isinstance(parsed, dict):
+            raise ValueError(parse_err or "Некорректный JSON-ответ консьержа.")
         answer_text = str(parsed.get("answer") or "").strip()
         answer_text = re.sub(r"\*\*(.*?)\*\*", r"\1", answer_text).replace("\\n", "\n").strip()
         if not answer_text:
