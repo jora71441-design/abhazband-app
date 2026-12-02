@@ -18,6 +18,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals"}
+VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
 
 # Стартовая база проверенных RSS-первоисточников (СМИ + YouTube RSS)
 DEFAULT_RSS_SOURCES: List[Tuple[str, str, str]] = [
@@ -840,17 +841,75 @@ async def generate_digest_with_gemini(
     return out_text, None
 
 
+def _sanitize_region_code(raw_reg: Any, fallback: str = "all") -> str:
+    r = str(raw_reg or "").strip().lower()
+    if r in VALID_REGION_CODES:
+        return r
+    return fallback if fallback in VALID_REGION_CODES else "all"
+
+
+def _normalize_extracted_events(raw_events: Any, default_region: str = "all") -> List[Dict[str, Any]]:
+    """Валидирует и нормализует список структурированных событий для таблицы events_index."""
+    if not isinstance(raw_events, list):
+        return []
+    today_date = datetime.datetime.now(MSK_TZ).date()
+    valid_disc = {"road", "gravel", "mtb", "online", "all"}
+    out: List[Dict[str, Any]] = []
+    for ev in raw_events:
+        if not isinstance(ev, dict):
+            continue
+        title = re.sub(r"\*\*(.*?)\*\*", r"\1", str(ev.get("title") or "")).strip()[:180]
+        if len(title) < 4:
+            continue
+        reg = _sanitize_region_code(ev.get("region"), fallback=default_region)
+        disc = str(ev.get("discipline") or "all").strip().lower()
+        if disc not in valid_disc:
+            disc = "all"
+        raw_date = str(ev.get("event_date") or "").strip()[:10]
+        ev_date_iso: Optional[str] = None
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
+            try:
+                d_obj = datetime.date.fromisoformat(raw_date)
+                if d_obj < today_date:
+                    continue
+                ev_date_iso = raw_date
+            except ValueError:
+                ev_date_iso = None
+        date_disp = str(ev.get("date_display") or ev_date_iso or "").strip()[:80]
+        summary = re.sub(r"\*\*(.*?)\*\*", r"\1", str(ev.get("summary") or "")).strip()[:400]
+        src_ch = normalize_channel(str(ev.get("source_channel") or ""))[:64]
+        src_url = str(ev.get("source_url") or "").strip()[:260]
+        norm_t = re.sub(r"[^a-zа-яё0-9]+", "_", title.lower()).strip("_")[:75]
+        dedup_key = f"{reg}:{ev_date_iso or 'nodate'}:{norm_t}"
+        out.append({
+            "dedup_key": dedup_key,
+            "source_channel": src_ch,
+            "source_url": src_url,
+            "region": reg,
+            "discipline": disc,
+            "event_date": ev_date_iso,
+            "date_display": date_disp,
+            "title": title,
+            "summary": summary,
+        })
+    return out
+
+
 async def generate_multi_topic_drafts_with_gemini(
     session: ClientSession,
     region: str,
     posts: List[dict],
     source_briefs: Optional[Dict[str, str]] = None,
-) -> Tuple[Dict[str, str], Optional[str]]:
-    """Автоматически раскладывает пачку постов из канала по подходящим рубрикам (возвращает {topic: text})."""
+) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[str]]:
+    """
+    Автоматически раскладывает пачку постов по рубрикам (с авто-геолокацией для region='all')
+    и извлекает структурированные события для events_index.
+    Возвращает (drafts_map, events_list, err_str).
+    """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
     if not api_key:
-        return {}, "Не задан GEMINI_API_KEY в Environment Variables на Render."
+        return {}, [], "Не задан GEMINI_API_KEY в Environment Variables на Render."
 
     multi_prompts: Dict[str, str] = {k: v for k, v in TOPIC_PROMPTS.items() if k != "tech"}
     multi_prompts["tech_road"] = (
@@ -862,7 +921,31 @@ async def generate_multi_topic_drafts_with_gemini(
         "покрышек 38–50 мм, амортизации, байкпакинг-снаряжения и велокомпьютеров для автономок."
     )
     rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in multi_prompts.items())
-    region_note = f"Регион канала: {region}." if region and region != "all" else "Регион канала: все регионы."
+    is_global_bucket = (not region or region == "all")
+    region_note = (
+        "Регион источника: ОБЩИЙ / ФЕДЕРАЛЬНЫЙ (all) — посты могут относиться к разным городам России и Абхазии."
+        if is_global_bucket
+        else f"Регион источника: {region}."
+    )
+
+    if is_global_bucket:
+        geo_rules = (
+            "3.2. АВТО-ГЕОЛОКАЦИЯ ДЛЯ РЕГИОНАЛЬНЫХ РУБРИК (local_clubs и deals):\n"
+            "   Так как источник федеральный (region=all), обязательно определяй город/регион каждого события или локальной акции "
+            "и записывай в JSON под ключом с кодом региона через двоеточие: \"local_clubs:<код>\" или \"deals:<код>\".\n"
+            "   Доступные коды регионов:\n"
+            "   - \"sochi_abhazia\" (Сочи, Адлер, Сириус, Красная Поляна, Гагра, Сухум, Абхазия)\n"
+            "   - \"msk\" (Москва, Московская область, Крылатское, Подмосковье, Дмитров, Волоколамск, Серпухов, Коломна и др.)\n"
+            "   - \"spb\" (Санкт-Петербург, Ленинградская область, Выборг, Зеленогорск, Пушкин и др.)\n"
+            "   - \"krasnodar\" (Краснодар, Краснодарский край, Геленджик, Новороссийск, Анапа, Горячий Ключ, Адыгея, Ростов-на-Дону)\n"
+            "   - \"other\" (конкретные другие города РФ/СНГ: Казань, Екатеринбург, Нижний Новгород, Самара, Новосибирск, Минск и др.)\n"
+            "   - \"all\" (ТОЛЬКО для федеральных онлайн-акций/доставки по всей РФ без привязки к городу, например \"deals:all\").\n"
+            "   Пример ключей: \"local_clubs:msk\", \"local_clubs:spb\", \"deals:all\".\n"
+        )
+    else:
+        geo_rules = (
+            f"3.2. Регион источника задан ({region}) — используй обычные ключи \"local_clubs\" и \"deals\".\n"
+        )
 
     priority_channels = {"abhazbandnews", "liferidelife"}
     sorted_posts = sorted(posts, key=lambda x: (0 if x.get("channel") in priority_channels else 1))
@@ -883,26 +966,34 @@ async def generate_multi_topic_drafts_with_gemini(
         )
     today_str = _today_msk_str()
     prompt = (
-        "Ты главный редактор велоклуба Abhaz Band. Тебе пришли свежие посты из Telegram-канала.\n"
-        "Твоя задача — разложить полезные посты по подходящим рубрикам и для каждой найденной рубрики "
-        "сформировать готовый текст дайджеста на русском языке.\n\n"
+        "Ты главный редактор велоклуба Abhaz Band. Тебе пришли свежие посты из Telegram-каналов и RSS.\n"
+        "Твоя задача — разложить полезные посты по подходящим рубрикам (с учётом геолокации) и одновременно "
+        "извлечь все предстоящие живые и онлайн-события в структурированный индекс.\n\n"
         f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК).\n"
         "ЖЁСТКИЙ ФИЛЬТР АКТУАЛЬНОСТИ ПО ДАТАМ: полностью отбрасывай любые акции, скидки, распродажи, "
         "выезды, гонки и анонсы, даты проведения которых УЖЕ ПРОШЛИ до сегодняшней даты (например, акции, "
         "закончившиеся вчера или ранее). Оставляй только действующие сегодня/в будущем предложения и актуальные новости.\n\n"
         f"{region_note}{briefs_block}\n\n"
-        "ДОСТУПНЫЕ РУБРИКИ (ключи JSON):\n"
+        "ДОСТУПНЫЕ РУБРИКИ:\n"
         f"{rubrics_desc}\n\n"
         "СТРОГИЕ ПРАВИЛА:\n"
-        "1. Верни ТОЛЬКО валидный JSON-объект вида {\"road\": \"...\", \"tech_road\": \"...\", \"tech_gravel\": \"...\"}.\n"
-        "2. Включай в JSON ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
-        "Если подходящих постов нет вообще — верни пустой объект {}.\n"
-        "3. Если в посте есть скидка, акция, распродажа или промокод — обязательно отправляй его в рубрику \"deals\".\n"
+        "1. Верни ТОЛЬКО валидный JSON-объект вида:\n"
+        "   {\"drafts\": {\"road\": \"...\", \"local_clubs:msk\": \"...\", \"deals:all\": \"...\"}, \"events\": [...]}\n"
+        "2. В объект \"drafts\" включай ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
+        "Если подходящих постов нет вообще — верни {\"drafts\": {}, \"events\": []}.\n"
+        "3. Если в посте есть скидка, акция, распродажа или промокод — обязательно отправляй его в рубрику \"deals\" (или \"deals:<код>\").\n"
         "3.1. ПРИОРИТЕТ: При пересечении мероприятий по датам или похожих предложений ВСЕГДА отдавай приоритет "
         "событиям и продуктам Abhaz Band и Life Ride Life (ставь их первыми, убирай конкурирующие сторонние выезды на ту же дату).\n"
-        "4. Внутри значения каждой рубрики пиши от 1 до 5 пунктов, каждый с новой строки в формате: "
+        f"{geo_rules}"
+        "4. Внутри значения каждой рубрики в \"drafts\" пиши от 1 до 5 пунктов, каждый с новой строки в формате: "
         "Короткий заголовок: 1–2 конкретных предложения без воды + ссылка на оригинальный пост.\n"
-        "5. НЕ используй Markdown (**, __, ##, *) и HTML-теги — только чистый текст.\n\n"
+        "5. НЕ используй Markdown (**, __, ##, *) и HTML-теги — только чистый текст.\n"
+        "6. В массив \"events\" добавь каждый предстоящий заезд, гонку, кофе-райд, кэмп или онлайн-гонку на станке из постов "
+        "(не прошедшие до сегодняшней даты!). Формат каждого элемента:\n"
+        "   {\"title\": \"Название\", \"region\": \"sochi_abhazia|msk|spb|krasnodar|other|all\", "
+        "\"discipline\": \"road|gravel|mtb|online|all\", \"event_date\": \"YYYY-MM-DD или null\", "
+        "\"date_display\": \"5 декабря (сб)\", \"summary\": \"1 короткое предложение с местом/форматом\", "
+        "\"source_channel\": \"username\", \"source_url\": \"https://...\"}\n\n"
         "СЫРЫЕ ПОСТЫ:\n"
         f"{posts_blob}"
     )
@@ -910,28 +1001,129 @@ async def generate_multi_topic_drafts_with_gemini(
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.45,
-            "maxOutputTokens": 3000,
+            "temperature": 0.4,
+            "maxOutputTokens": 3400,
             "responseMimeType": "application/json",
         },
     }
-    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini API")
+    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=50, err_prefix="Gemini API")
     if err or not raw_json:
-        return {}, err
+        return {}, [], err
     try:
         raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
         parsed = json.loads(raw_json)
         if not isinstance(parsed, dict):
-            return {}, "Gemini вернул не JSON-объект."
+            return {}, [], "Gemini вернул не JSON-объект."
+
+        raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else parsed
+        raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
+
         result: Dict[str, str] = {}
-        allowed_multi_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
-        for k, v in parsed.items():
-            if k in allowed_multi_keys and isinstance(v, str) and v.strip() and v.strip().upper() != "EMPTY":
-                cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
-                result[k] = cleaned
-        return result, None
+        allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
+        for k, v in raw_drafts.items():
+            if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
+                continue
+            key_clean = str(k).strip().lower()
+            base_k = key_clean.split(":", 1)[0].strip()
+            if base_k not in allowed_base_keys:
+                continue
+            cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+            if ":" in key_clean and base_k in REGIONAL_TOPICS:
+                reg_part = _sanitize_region_code(key_clean.split(":", 1)[1], fallback="all")
+                result[f"{base_k}:{reg_part}"] = cleaned
+            else:
+                result[base_k] = cleaned
+
+        events_out = _normalize_extracted_events(raw_events, default_region=region or "all")
+        return result, events_out, None
     except Exception as exc:
-        return {}, f"Ошибка разбора JSON от Gemini: {exc}"
+        return {}, [], f"Ошибка разбора JSON от Gemini: {exc}"
+
+
+async def generate_regional_split_and_events(
+    session: ClientSession,
+    topic: str,
+    region: str,
+    posts: List[dict],
+    source_briefs: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[str]]:
+    """
+    Для выделенных источников local_clubs / deals / online:
+    если region == 'all' и topic in REGIONAL_TOPICS — раскладывает по регионам;
+    одновременно извлекает предстоящие события в events_index.
+    """
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-2.5-flash"
+    if not api_key:
+        return {}, [], "Не задан GEMINI_API_KEY."
+
+    topic_guide = TOPIC_PROMPTS.get(topic, "")
+    is_global_regional = (topic in REGIONAL_TOPICS and (not region or region == "all"))
+    posts_blob = "\n\n---\n\n".join(
+        f"Пост {i} (@{p['channel']}, {p['url']}):\n{p['text']}" for i, p in enumerate(posts[:25], 1)
+    )
+    briefs_block = ""
+    if source_briefs:
+        b_lines = "\n".join(f"- @{ch}: {txt}" for ch, txt in source_briefs.items())
+        briefs_block = f"\nПАРТНЁРСКИЕ БРИФЫ:\n{b_lines}\n"
+
+    today_str = _today_msk_str()
+    if is_global_regional:
+        bucket_instr = (
+            f"Разложи пункты рубрики \"{topic}\" по регионам в объекте \"drafts\" с ключами \"{topic}:<код>\", "
+            "где <код> один из: sochi_abhazia, msk, spb, krasnodar, other, all.\n"
+        )
+    else:
+        eff_r = region or "all"
+        bucket_instr = f"Запиши готовый текст рубрики в \"drafts\" под ключом \"{topic}:{eff_r}\".\n"
+
+    prompt = (
+        "Ты главный редактор велоклуба Abhaz Band.\n"
+        f"СЕГОДНЯШНЯЯ ДАТА: {today_str} (МСК). Отбрасывай все прошедшие до сегодняшней даты события и акции.\n"
+        f"РУБРИКА: {topic} ({topic_guide})\n"
+        f"{briefs_block}\n"
+        f"{bucket_instr}"
+        "Также извлеки все предстоящие заезды, гонки, кэмпы и онлайн-заезды в массив \"events\".\n"
+        "Правила текста: 1–5 пунктов, каждый с новой строки (Короткий заголовок: суть + ссылка), без Markdown (**, ##, *) и HTML.\n\n"
+        "ВЕРНИ СТРОГО JSON:\n"
+        "{\"drafts\": {\"...\": \"...\"}, \"events\": [{\"title\": \"...\", \"region\": \"sochi_abhazia|msk|spb|krasnodar|other|all\", "
+        "\"discipline\": \"road|gravel|mtb|online|all\", \"event_date\": \"YYYY-MM-DD или null\", "
+        "\"date_display\": \"5 декабря (сб)\", \"summary\": \"...\", \"source_channel\": \"...\", \"source_url\": \"https://...\"}]}\n\n"
+        "СЫРЫЕ ПОСТЫ:\n"
+        f"{posts_blob}"
+    )
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.4,
+            "maxOutputTokens": 2200,
+            "responseMimeType": "application/json",
+        },
+    }
+    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini Regional/Events")
+    if err or not raw_json:
+        return {}, [], err
+    try:
+        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            return {}, [], "Некорректный JSON."
+        raw_drafts = parsed.get("drafts") if isinstance(parsed.get("drafts"), dict) else {}
+        out_drafts: Dict[str, str] = {}
+        for k, v in raw_drafts.items():
+            if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
+                continue
+            cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+            if ":" in k:
+                b_k, r_k = k.split(":", 1)
+                out_drafts[f"{b_k.strip().lower()}:{_sanitize_region_code(r_k, fallback=region or 'all')}"] = cleaned
+            else:
+                out_drafts[f"{k.strip().lower()}:{region or 'all'}"] = cleaned
+        events_out = _normalize_extracted_events(parsed.get("events"), default_region=region or "all")
+        return out_drafts, events_out, None
+    except Exception as exc:
+        return {}, [], f"Ошибка JSON: {exc}"
 
 
 # ==================== РЕЖИМ КОПИЛКИ (ОБЪЕДИНЕНИЕ ЧЕРНОВИКОВ) ====================
@@ -1024,12 +1216,13 @@ async def sb_upsert_or_merge_draft(
 
 # ==================== ОСНОВНОЙ КОНВЕЙЕР СБОРА ====================
 async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
-    """Сканирует все активные sources, группирует по (topic, region), собирает черновики через Gemini."""
+    """Сканирует все активные sources, группирует по (topic, region), собирает черновики и индексирует события."""
     sources = await sb_list_sources(session, active_only=True)
     stats: Dict[str, Any] = {
         "sources_total": len(sources),
         "new_posts": 0,
         "drafts_created": 0,
+        "events_indexed": 0,
         "errors": [],
     }
     if not sources:
@@ -1045,6 +1238,7 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         grouped.setdefault(key, []).append(src)
 
     created_drafts: List[dict] = []
+    all_extracted_events: List[Dict[str, Any]] = []
 
     for (topic, region), group_sources in grouped.items():
         group_posts: List[dict] = []
@@ -1092,16 +1286,25 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
         stats["new_posts"] += len(group_posts)
 
         if topic == "auto":
-            multi_map, gem_err = await generate_multi_topic_drafts_with_gemini(session, region, group_posts, source_briefs=group_briefs)
+            multi_map, ev_list, gem_err = await generate_multi_topic_drafts_with_gemini(
+                session, region, group_posts, source_briefs=group_briefs
+            )
             if gem_err:
                 stats["errors"].append(f"auto/{region}: {gem_err}")
                 continue
             for src_id, max_id in updates_to_commit:
                 await sb_update_source_last_post(session, src_id, max_id)
+            if ev_list:
+                all_extracted_events.extend(ev_list)
             if not multi_map:
                 stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
                 continue
-            for sub_topic, sub_text in multi_map.items():
+            for raw_sub_key, sub_text in multi_map.items():
+                if ":" in raw_sub_key:
+                    sub_topic, explicit_reg = raw_sub_key.split(":", 1)
+                else:
+                    sub_topic, explicit_reg = raw_sub_key, None
+
                 if sub_topic in ("tech_road", "tech_gravel", "tech"):
                     t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
                     blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
@@ -1116,13 +1319,42 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                         else:
                             stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
                     continue
-                eff_region = region if sub_topic in REGIONAL_TOPICS else "all"
+
+                if sub_topic in REGIONAL_TOPICS:
+                    eff_region = explicit_reg if explicit_reg else (region or "all")
+                else:
+                    eff_region = "all"
+
                 saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
                 if saved:
                     created_drafts.append(saved)
                     stats["drafts_created"] += 1
                 else:
                     stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
+            continue
+
+        if topic in ("local_clubs", "deals", "online"):
+            reg_map, ev_list, gem_err = await generate_regional_split_and_events(
+                session, topic, region, group_posts, source_briefs=group_briefs
+            )
+            if gem_err:
+                stats["errors"].append(f"{topic}/{region}: {gem_err}")
+                continue
+            for src_id, max_id in updates_to_commit:
+                await sb_update_source_last_post(session, src_id, max_id)
+            if ev_list:
+                all_extracted_events.extend(ev_list)
+            if not reg_map:
+                stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
+                continue
+            for r_key, r_text in reg_map.items():
+                t_part, reg_part = r_key.split(":", 1) if ":" in r_key else (topic, region or "all")
+                saved = await sb_upsert_or_merge_draft(session, t_part, reg_part, r_text)
+                if saved:
+                    created_drafts.append(saved)
+                    stats["drafts_created"] += 1
+                else:
+                    stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
             continue
 
         draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
@@ -1156,6 +1388,10 @@ async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dic
                     stats["drafts_created"] += 1
                 else:
                     stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
+
+    if all_extracted_events:
+        indexed_cnt = await sb_upsert_events_index(session, all_extracted_events)
+        stats["events_indexed"] = indexed_cnt
 
     # Убираем дубли, если один и тот же черновик-копилка обновился дважды за один прогон
     dedup_map: Dict[int, dict] = {}
@@ -1583,6 +1819,72 @@ async def sb_list_digests_context(session: ClientSession, limit: int = 16) -> Li
     return []
 
 
+async def sb_upsert_events_index(session: ClientSession, events: List[Dict[str, Any]]) -> int:
+    """Сохраняет или обновляет структурированные события в таблице events_index (безопасно при отсутствии таблицы)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY or not events:
+        return 0
+    deduped: Dict[str, Dict[str, Any]] = {}
+    for ev in events:
+        dk = str(ev.get("dedup_key") or "").strip()
+        if dk:
+            deduped[dk] = ev
+    if not deduped:
+        return 0
+
+    url = f"{SUPABASE_URL}/rest/v1/events_index?on_conflict=dedup_key"
+    rows = list(deduped.values())
+    try:
+        async with session.post(url, headers=_sb_headers(), json=rows, timeout=20) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return len(data) if isinstance(data, list) else len(rows)
+            txt = await resp.text()
+            logging.warning(f"sb_upsert_events_index HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_upsert_events_index error: {exc}")
+    return 0
+
+
+async def sb_list_upcoming_events(
+    session: ClientSession,
+    region: Optional[str] = None,
+    limit: int = 35,
+) -> List[dict]:
+    """Возвращает актуальные (не прошедшие) события из events_index."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    today_iso = datetime.datetime.now(MSK_TZ).date().isoformat()
+    url = (
+        f"{SUPABASE_URL}/rest/v1/events_index"
+        f"?or=(event_date.is.null,event_date.gte.{today_iso})"
+        f"&order=event_date.asc.nullslast,id.desc&limit={int(limit)}"
+    )
+    if region and region != "all":
+        url += f"&region=in.({urllib.parse.quote(region)},all)"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_upcoming_events error: {exc}")
+    return []
+
+
+async def sb_cleanup_past_events(session: ClientSession) -> bool:
+    """Удаляет из events_index события, дата которых уже прошла по МСК."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    today_iso = datetime.datetime.now(MSK_TZ).date().isoformat()
+    url = f"{SUPABASE_URL}/rest/v1/events_index?event_date=lt.{today_iso}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_cleanup_past_events error: {exc}")
+        return False
+
+
 async def answer_concierge_question(
     session: ClientSession,
     user_question: str,
@@ -1596,7 +1898,7 @@ async def answer_concierge_question(
 ) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Optional[str]]:
     """
     Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
-    свежие выпуски digests и расписание Abhaz Band.
+    структурированный индекс событий events_index, свежие выпуски digests и расписание Abhaz Band.
     Возвращает (answer_text, suggested_action, gap_dict_or_none, err_str).
     """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
@@ -1607,7 +1909,7 @@ async def answer_concierge_question(
     today_full = _today_msk_full_str()
     today_date = datetime.datetime.now(MSK_TZ).date()
 
-    # 1. Календарь Abhaz Band (ближайшие будущие события)
+    # 1. Календарь клубных выездов Abhaz Band (строго Абхазия / sochi_abhazia)
     upcoming_rides: List[str] = []
     seen_r = set()
     for dk in sorted(rides_data.keys()):
@@ -1622,19 +1924,34 @@ async def answer_concierge_question(
         if sig in seen_r:
             continue
         seen_r.add(sig)
-        upcoming_rides.append(f"- {r.get('date_display') or dk}: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}")
+        upcoming_rides.append(
+            f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}"
+        )
         if len(upcoming_rides) >= 10:
             break
-    rides_blob = "\n".join(upcoming_rides) if upcoming_rides else "Ближайших записей в календаре пока нет."
+    rides_blob = "\n".join(upcoming_rides) if upcoming_rides else "Ближайших записей в календаре Abhaz Band пока нет."
 
-    # 2. Кэмпы Abhaz Band
+    # 2. Кэмпы Abhaz Band (Абхазия)
     camps_lines = [
-        f"- {c.get('title')} ({c.get('dates')}): {(c.get('desc') or '')[:180]}"
+        f"- {c.get('title')} ({c.get('dates')}) [Абхазия]: {(c.get('desc') or '')[:180]}"
         for c in (camps_data or [])[:8]
     ]
     camps_blob = "\n".join(camps_lines) if camps_lines else "Список кэмпов загружается."
 
-    # 3. База знаний bot_knowledge
+    # 3. Структурированный индекс предстоящих событий по регионам и онлайн (events_index)
+    indexed_events = await sb_list_upcoming_events(session, region=None, limit=45)
+    ev_lines: List[str] = []
+    for ev in indexed_events:
+        ev_reg = (ev.get("region") or "all").strip().lower()
+        ev_disc = ev.get("discipline") or "all"
+        ev_date = ev.get("date_display") or ev.get("event_date") or "дата уточняется"
+        ev_url = f" ({ev['source_url']})" if ev.get("source_url") else ""
+        ev_lines.append(
+            f"- [{ev_reg} | {ev_disc} | {ev_date}] {ev.get('title')}: {(ev.get('summary') or '')[:220]}{ev_url}"
+        )
+    events_index_blob = "\n".join(ev_lines) if ev_lines else "Индекс внешних региональных и онлайн-событий пока пуст."
+
+    # 4. База знаний bot_knowledge
     kb_lines: List[str] = []
     for k in (knowledge_items or [])[:25]:
         k_reg_raw = (k.get("region") or "all").strip().lower()
@@ -1642,17 +1959,12 @@ async def answer_concierge_question(
         kb_lines.append(f"- [#{k.get('id')} | регион: {k_reg_disp} | тема: {k.get('topic')}] {k.get('title')}: {(k.get('content') or '')[:900]}")
     kb_blob = "\n".join(kb_lines) if kb_lines else "Дополнительных заметок в базе знаний пока нет."
 
-    # 4. Последние опубликованные дайджесты (берём по 1–2 свежих на рубрику, с учётом региона)
+    # 5. Последние опубликованные дайджесты
     dg_lines: List[str] = []
     seen_dg_keys: Dict[str, int] = {}
     for d in (recent_digests or []):
         t = d.get("topic") or ""
         reg = (d.get("region") or "all").strip().lower()
-        if t in REGIONAL_TOPICS and reg != "all":
-            r_set = {p.strip() for p in reg.split(",") if p.strip()}
-            if user_region not in r_set and "all" not in r_set:
-                # Всё равно оставим 1 свежий, если юзер явно спрашивает про другой регион
-                pass
         cnt_key = f"{t}:{reg}"
         if seen_dg_keys.get(cnt_key, 0) >= 1:
             continue
@@ -1665,6 +1977,26 @@ async def answer_concierge_question(
 
     prof_names = {"road": "Шоссе", "gravel": "Гравел", "mtb": "МТБ"}
     prof_str = ", ".join(prof_names.get(p, p) for p in (user_profiles or ["road", "gravel"]))
+    is_home_south = (user_region == "sochi_abhazia")
+
+    if is_home_south:
+        geo_behavior = (
+            "3. Пользователь находится в домашнем регионе клуба (Абхазия / Сочи, код sochi_abhazia). "
+            "Показывай выезды и кэмпы Abhaz Band из календаря выше и события sochi_abhazia из events_index как основные локальные варианты."
+        )
+    else:
+        geo_behavior = (
+            f"3. КРИТИЧЕСКОЕ ПРАВИЛО РЕГИОНАЛЬНОСТИ: Пользователь находится в регионе «{user_region_label}» (код: {user_region}), а НЕ в Абхазии!\n"
+            f"   - Если райдер спрашивает про ближайшие выезды, гонки или клубные встречи, ищи их СТРОГО в его регионе ({user_region}) "
+            "в блоках «ИНДЕКС ПРЕДСТОЯЩИХ СОБЫТИЙ», «СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА» (local_clubs) и «БАЗА ЗНАНИЙ» (плюс онлайн-гонки, если речь про станок).\n"
+            f"   - НИКОГДА не выдавай выезды клуба Abhaz Band в Абхазии (Псоу, Мюссера, Рица, Гагра и т.д.) за локальные выезды в {user_region_label}!\n"
+            f"   - В начале ответа нативно подтверди регион (например: «Смотрю по твоему региону — {user_region_label}. Если нужен другой город, просто напиши его или смени кнопкой ниже.»).\n"
+            f"   - Если в регионе {user_region} нашлись подходящие старты/выезды — расскажи о них, а в конце добавь короткую нативную строчку: "
+            "«А если вдруг соберёшься на юг — заглядывай на наш выезд Abhaz Band в Абхазии (<ближайшая дата и название из календаря Abhaz Band>)!».\n"
+            f"   - Если в регионе {user_region} на нужные выходные/даты анонсов пока нет — честно скажи об этом "
+            "(подскажи, что локальные клубы обычно публикуют анонсы на выходные в чт–пт), ОБЯЗАТЕЛЬНО запиши пробел \"gap\" с reason_type=\"source\", "
+            "и в конце добавь короткий тёплый намёк: «А если вдруг соберёшься на юг — присоединяйся на ближайший заезд Abhaz Band в Абхазии (<ближайшая дата и название из календаря Abhaz Band>)!»."
+        )
 
     prompt = (
         "Ты — живой онлайн-помощник и вело-консьерж клуба Abhaz Band (бот Abhaz Band Hub).\n"
@@ -1675,29 +2007,29 @@ async def answer_concierge_question(
         f"- Дисциплины: {prof_str}\n\n"
         "ЖЁСТКИЕ ПРАВИЛА:\n"
         "1. Всегда пиши название клуба с пробелом: Abhaz Band (никогда не AbhazBand в тексте). Проект по подбору и продаже велосипедов — LifeRideLife (@LifeRideLife).\n"
-        "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже (Календарь, Кэмпы, База знаний, Свежие дайджесты). НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
-        "3. Если вопрос касается локальных выездов, клубов, гонок или акций, ОБЯЗАТЕЛЬНО нативно подтверди регион пользователя в начале ответа "
-        "(например: «Смотрю по твоему региону — Москва и МО. Если нужен другой город, просто напиши его или смени кнопкой ниже.»).\n"
+        "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже. НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
+        f"{geo_behavior}\n"
         "4. Если пользователь спрашивает про подбор велосипеда/комплектующих — коротко дай полезный ориентир и нативно предложи подбор в LifeRideLife (@LifeRideLife).\n"
         "5. Если пользователь просит помочь собрать/настроить дайджест под себя — посоветуй конкретные рубрики из доступных (Шоссе, Гравел, Клубы региона, Станок и Онлайн, Питание, Железо и тесты, Фото, Акции и скидки) и предложи открыть настройки кнопкой ниже.\n"
-        "6. ЕСЛИ В ДАННЫХ НИЖЕ НЕТ ТОЧНОГО ОТВЕТА (например, нет анонсов выездов на нужную субботу в регионе пользователя, нет факта о логистике/границе/провозе велосипеда, или спрашивают про локальную мастерскую/клуб, которого нет в базе):\n"
-        "   - Честно и тепло скажи, что именно этих данных в базе сейчас нет (если речь про субботу в середине недели — подскажи, что клубы обычно публикуют анонсы в чт–пт, и бот всё подхватит в дайджесте).\n"
-        "   - ОБЯЗАТЕЛЬНО заполни объект \"gap\" с needed=true, указав тип пробела:\n"
+        "6. ЕСЛИ В ДАННЫХ НИЖЕ НЕТ ТОЧНОГО ОТВЕТА (нет выездов на нужные выходные в регионе пользователя, нет факта о логистике/границе или спрашивают про локальный сервис/клуб, которого нет в базе):\n"
+        "   - Заполни объект \"gap\" с needed=true, указав тип пробела:\n"
         "     * \"source\" — не хватает канала/источника по региону или теме;\n"
         "     * \"knowledge\" — не хватает заметки/FAQ/памятки в базе знаний;\n"
         "     * \"partner\" — спрашивают про сервис/магазин/мастерскую/питание, где нужен партнёр.\n"
         "   - Если данных хватило и ты ответил полноценно — ставь \"gap\": null.\n"
-        "7. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 900–1100 символов), с переносами строк между пунктами.\n"
+        "7. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 900–1150 символов), с переносами строк между пунктами.\n"
         "8. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
         "   \"none\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
         "{\"answer\": \"...\", \"suggested_action\": \"...\", \"gap\": null | {\"needed\": true, \"reason_type\": \"source|knowledge|partner\", \"reason_note\": \"...\"}}\n\n"
+        "=== ИНДЕКС ПРЕДСТОЯЩИХ СОБЫТИЙ ПО РЕГИОНАМ И ОНЛАЙН (events_index) ===\n"
+        f"{events_index_blob}\n\n"
+        "=== КАЛЕНДАРЬ ЗАЕЗДОВ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
+        f"{rides_blob}\n\n"
+        "=== КЭМПЫ И ФЕСТИВАЛИ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
+        f"{camps_blob}\n\n"
         "=== БАЗА ЗНАНИЙ (bot_knowledge) ===\n"
         f"{kb_blob}\n\n"
-        "=== БЛИЖАЙШИЕ ЗАЕЗДЫ ABHAZ BAND ===\n"
-        f"{rides_blob}\n\n"
-        "=== КЭМПЫ ABHAZ BAND ===\n"
-        f"{camps_blob}\n\n"
         "=== СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА ===\n"
         f"{dg_blob}\n\n"
         f"ВОПРОС РАЙДЕРА:\n{user_question.strip()}"
@@ -1741,6 +2073,5 @@ async def answer_concierge_question(
         return answer_text, action, gap_out, None
     except Exception as exc:
         logging.warning(f"answer_concierge_question JSON parse error: {exc}")
-        # Фоллбэк: если модель вернула обычный текст вместо JSON
         fallback = re.sub(r"\*\*(.*?)\*\*", r"\1", raw_json).replace("\\n", "\n").strip()
         return fallback[:1400], "none", None, None
