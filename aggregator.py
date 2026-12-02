@@ -20,6 +20,7 @@ GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").s
 
 REGIONAL_TOPICS = {"local_clubs", "deals"}
 VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
+VALID_WEATHER_CITIES = {"gagra", "sukhum", "adler", "sochi", "krasnaya_polyana", "msk", "spb", "krasnodar"}
 
 # Стартовая база проверенных RSS-первоисточников (СМИ + YouTube RSS)
 DEFAULT_RSS_SOURCES: List[Tuple[str, str, str]] = [
@@ -1649,7 +1650,7 @@ _RU_WEEKDAYS_FULL = [
 def _today_msk_full_str() -> str:
     now = datetime.datetime.now(MSK_TZ)
     wd = _RU_WEEKDAYS_FULL[now.weekday()]
-    return f"{wd}, {now.strftime('%d.%m.%Y')} (МСК)"
+    return f"{wd}, {now.strftime('%d.%m.%Y, %H:%M')} (МСК)"
 
 
 def _infer_knowledge_title(content: str, explicit_title: str = "") -> str:
@@ -1998,6 +1999,126 @@ async def sb_cleanup_past_events(session: ClientSession) -> bool:
         return False
 
 
+# ==================== ПЕРСОНАЛЬНЫЕ НАПОМИНАНИЯ (user_reminders) ====================
+async def sb_add_user_reminder(
+    session: ClientSession,
+    user_id: int,
+    chat_id: int,
+    title: str,
+    remind_at_iso: str,
+    kind: str = "custom",
+    city_key: Optional[str] = None,
+    ride_date: Optional[str] = None,
+) -> Tuple[Optional[dict], str]:
+    """Создаёт персональное напоминание в таблице user_reminders."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    clean_title = (title or "").strip()[:300]
+    if not clean_title:
+        return None, "Пустой текст напоминания."
+    eff_kind = kind if kind in ("ride", "custom") else "custom"
+    eff_city = (city_key or "").strip().lower()
+    if eff_city not in VALID_WEATHER_CITIES:
+        eff_city = None
+    url = f"{SUPABASE_URL}/rest/v1/user_reminders"
+    payload: Dict[str, Any] = {
+        "user_id": int(user_id),
+        "chat_id": int(chat_id),
+        "title": clean_title,
+        "remind_at": remind_at_iso,
+        "kind": eff_kind,
+        "city_key": eff_city,
+        "ride_date": (ride_date or "").strip()[:20] or None,
+        "status": "pending",
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return (data[0] if isinstance(data, list) and data else None), "OK"
+            txt = await resp.text()
+            logging.warning(f"sb_add_user_reminder HTTP {resp.status}: {txt[:200]}")
+            return None, f"Supabase {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        logging.warning(f"sb_add_user_reminder error: {exc}")
+        return None, str(exc)
+
+
+async def sb_list_user_reminders(
+    session: ClientSession,
+    user_id: int,
+    status: str = "pending",
+    limit: int = 20,
+) -> List[dict]:
+    """Возвращает список напоминаний пользователя, отсортированных по времени срабатывания."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = (
+        f"{SUPABASE_URL}/rest/v1/user_reminders"
+        f"?user_id=eq.{int(user_id)}&status=eq.{urllib.parse.quote(status)}"
+        f"&order=remind_at.asc&limit={int(limit)}"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_user_reminders error: {exc}")
+    return []
+
+
+async def sb_cancel_user_reminder(
+    session: ClientSession,
+    reminder_id: int,
+    user_id: Optional[int] = None,
+) -> bool:
+    """Отменяет напоминание пользователя."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/user_reminders?id=eq.{int(reminder_id)}"
+    if user_id is not None:
+        url += f"&user_id=eq.{int(user_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": "cancelled"}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_cancel_user_reminder error: {exc}")
+        return False
+
+
+async def sb_list_due_reminders(session: ClientSession, limit: int = 50) -> List[dict]:
+    """Возвращает все pending-напоминания, время которых уже наступило (UTC)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    url = (
+        f"{SUPABASE_URL}/rest/v1/user_reminders"
+        f"?status=eq.pending&remind_at=lte.{urllib.parse.quote(now_utc)}"
+        f"&order=remind_at.asc&limit={int(limit)}"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_due_reminders error: {exc}")
+    return []
+
+
+async def sb_update_reminder_status(session: ClientSession, reminder_id: int, status: str) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/user_reminders?id=eq.{int(reminder_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": status}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_reminder_status error: {exc}")
+        return False
+
+
 async def answer_concierge_question(
     session: ClientSession,
     user_question: str,
@@ -2009,16 +2130,16 @@ async def answer_concierge_question(
     camps_data: List[dict],
     rides_data: Dict[str, dict],
     chat_history: Optional[List[Tuple[str, str]]] = None,
-) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Optional[str]]:
+) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Dict[str, Any], Optional[str]]:
     """
     Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
     структурированный индекс событий events_index, свежие выпуски digests и расписание Abhaz Band.
-    Возвращает (answer_text, suggested_action, gap_dict_or_none, err_str).
+    Возвращает (answer_text, suggested_action, gap_dict_or_none, extras_dict, err_str).
     """
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-3-flash-preview"
     if not api_key:
-        return None, "none", None, "Не задан GEMINI_API_KEY."
+        return None, "none", None, {}, "Не задан GEMINI_API_KEY."
 
     today_full = _today_msk_full_str()
     today_date = datetime.datetime.now(MSK_TZ).date()
@@ -2149,11 +2270,31 @@ async def answer_concierge_question(
         "если в данных есть ссылка (https://...), ОБЯЗАТЕЛЬНО прикрепляй эту точную ссылку в конце пункта (например: «Подробнее: https://t.me/...»). "
         "НИКОГДА не удаляй и не скрывай ссылки из источника! Если упоминаешь выезды, кэмпы или фестивали Abhaz Band — "
         "добавляй ссылку на календарь/запись (https://t.me/AbhazBand_bot?startapp=calendar или @Piti4).\n"
-        "8. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
-        "9. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
+        "8. ПОГОДА И ПИТАНИЕ ДЛЯ РЕАЛЬНЫХ ВЫЕЗДОВ: если в твоём ответе подобраны или обсуждаются РЕАЛЬНЫЕ УЛИЧНЫЕ велозаезды, гонки или кэмпы "
+        "(НЕ онлайн-тренировки на станке / Zwift / WattAttack!), обязательно:\n"
+        "   - Поставь \"is_outdoor_ride\": true (иначе false).\n"
+        "   - В поле \"weather_city\" укажи код города, ПО КОТОРОМУ ПОЛЬЗОВАТЕЛЬ ИЩЕТ ЗАЕЗДЫ (строго один из: "
+        "\"gagra\", \"sukhum\", \"adler\", \"sochi\", \"krasnaya_polyana\", \"msk\", \"spb\", \"krasnodar\" или null). "
+        "ВАЖНО: ориентируйся именно на город поиска пользователя (если москвич ищет выезд в Москве — ставь \"msk\", даже если в конце упомянута Абхазия; "
+        "если он ищет выезд в Питере — \"spb\"; если в Гагре/Абхазии/Рице — \"gagra\"; если в Адлере — \"adler\"; если в Сочи — \"sochi\"; "
+        "если город не указан — ставь город по региону из настроек пользователя).\n"
+        "   - В конце поля \"answer\" добавь одну короткую живую строчку: "
+        "«Кстати, ниже можно сразу глянуть вело-погоду и прикинуть питание на заезд.»\n"
+        "9. ПЕРСОНАЛЬНЫЕ НАПОМИНАНИЯ В ЛИЧКУ: если пользователь просит о чём-то напомнить («напомни…», «поставь напоминание…», «маякни в пятницу про…», «не дай забыть…»):\n"
+        "   - Определи суть напоминания (\"title\", кратко до 160 симв.) и точную будущую дату/время по МСК (\"remind_at_msk\" в формате \"YYYY-MM-DD HH:MM\"), "
+        "опираясь на текущую дату и время выше (и недавний диалог, если ссылается на упомянутый заезд).\n"
+        "   - Если указан только день без времени: для утра ставь 09:00, дня — 13:00, вечера или «накануне выезда» — 19:00, без уточнения — 10:00.\n"
+        "   - Если напоминание про реальный уличный выезд — поставь \"is_ride\": true и \"city_key\" (код города из списка выше или null), иначе \"is_ride\": false.\n"
+        "   - Заполни \"reminder\": {\"title\": \"...\", \"remind_at_msk\": \"YYYY-MM-DD HH:MM\", \"city_key\": \"...\"|null, \"is_ride\": true|false} и поставь \"gap\": null.\n"
+        "   - В тексте \"answer\" тепло подтверди, что напоминание будет поставлено (что и во сколько по МСК). Если время вообще не указано — уточни у пользователя и ставь \"reminder\": null.\n"
+        "   - Если пользователь НЕ просил напоминание — всегда ставь \"reminder\": null.\n"
+        "10. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
+        "11. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
         "   \"none\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
-        "{\"answer\": \"...\", \"suggested_action\": \"...\", \"gap\": null | {\"needed\": true, \"reason_type\": \"source|knowledge|partner\", \"reason_note\": \"...\"}}\n\n"
+        "{\"answer\": \"...\", \"suggested_action\": \"...\", \"is_outdoor_ride\": true|false, \"weather_city\": \"...\"|null, "
+        "\"reminder\": null | {\"title\": \"...\", \"remind_at_msk\": \"YYYY-MM-DD HH:MM\", \"city_key\": \"...\"|null, \"is_ride\": true|false}, "
+        "\"gap\": null | {\"needed\": true, \"reason_type\": \"source|knowledge|partner\", \"reason_note\": \"...\"}}\n\n"
         "=== ИНДЕКС ПРЕДСТОЯЩИХ СОБЫТИЙ ПО РЕГИОНАМ И ОНЛАЙН (events_index) ===\n"
         f"{events_index_blob}\n\n"
         "=== КАЛЕНДАРЬ ЗАЕЗДОВ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
@@ -2178,7 +2319,7 @@ async def answer_concierge_question(
     }
     raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini Concierge")
     if err or not raw_json:
-        return None, "none", None, err or "Пустой ответ от помощника."
+        return None, "none", None, {}, err or "Пустой ответ от помощника."
 
     try:
         parsed, parse_err = _safe_parse_json(raw_json)
@@ -2187,7 +2328,7 @@ async def answer_concierge_question(
         answer_text = str(parsed.get("answer") or "").strip()
         answer_text = re.sub(r"\*\*(.*?)\*\*", r"\1", answer_text).replace("\\n", "\n").strip()
         if not answer_text:
-            return None, "none", None, "Пустой текст ответа консьержа."
+            return None, "none", None, {}, "Пустой текст ответа консьержа."
         action = str(parsed.get("suggested_action") or "none").strip().lower()
         if action not in ("none", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
             action = "none"
@@ -2202,8 +2343,33 @@ async def answer_concierge_question(
                 "reason_type": rtype,
                 "reason_note": str(gap_raw.get("reason_note") or "").strip()[:350],
             }
-        return answer_text, action, gap_out, None
+
+        is_outdoor = bool(parsed.get("is_outdoor_ride", False))
+        w_city_raw = str(parsed.get("weather_city") or "").strip().lower()
+        w_city = w_city_raw if w_city_raw in VALID_WEATHER_CITIES else None
+
+        rem_out: Optional[Dict[str, Any]] = None
+        rem_raw = parsed.get("reminder")
+        if isinstance(rem_raw, dict):
+            r_title = re.sub(r"\*\*(.*?)\*\*", r"\1", str(rem_raw.get("title") or "")).strip()[:240]
+            r_when = str(rem_raw.get("remind_at_msk") or "").strip()[:16]
+            r_city_raw = str(rem_raw.get("city_key") or "").strip().lower()
+            r_city = r_city_raw if r_city_raw in VALID_WEATHER_CITIES else None
+            if r_title and re.match(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$", r_when):
+                rem_out = {
+                    "title": r_title,
+                    "remind_at_msk": r_when,
+                    "city_key": r_city,
+                    "is_ride": bool(rem_raw.get("is_ride", False)),
+                }
+
+        extras: Dict[str, Any] = {
+            "is_outdoor_ride": is_outdoor,
+            "weather_city": w_city,
+            "reminder": rem_out,
+        }
+        return answer_text, action, gap_out, extras, None
     except Exception as exc:
         logging.warning(f"answer_concierge_question JSON parse error: {exc}")
         fallback = re.sub(r"\*\*(.*?)\*\*", r"\1", raw_json).replace("\\n", "\n").strip()
-        return fallback[:1400], "none", None, None
+        return fallback[:1400], "none", None, {}, None
