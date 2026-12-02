@@ -336,9 +336,60 @@ CAMPS_DATA = []
 PARTNER_CHAT_USERNAMES: set = {"craftgel"}
 PARTNER_CHAT_IDS: set = set()
 
-# Состояние ожидающих действий владельца
+# Состояние ожидающих действий владельца и шага знакомства
 PENDING_INPUT: Dict[Any, Dict[str, Any]] = {}
 PENDING_ROLLBACK: Dict[int, str] = {}
+PENDING_ONBOARDING_NAME: Dict[int, Dict[str, Any]] = {}
+ONBOARDING_NAME_TTL_SEC = 900.0  # 15 минут
+
+
+def _clean_display_name(raw_name: Optional[str]) -> str:
+    """Очищает имя пользователя для безопасного показа и хранения."""
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(raw_name or "")).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = cleaned.strip(" .,!?:;\"'«»()[]<>")
+    return cleaned[:40]
+
+
+def _is_valid_custom_name(raw_text: str) -> Tuple[bool, str]:
+    """Проверяет, что введённый на шаге знакомства текст похож на имя, а не на вопрос или ссылку."""
+    cleaned = _clean_display_name(raw_text)
+    if not cleaned or len(cleaned) < 2:
+        return False, ""
+    if len(cleaned) > 35:
+        return False, ""
+    if "?" in raw_text or "http://" in raw_text.lower() or "https://" in raw_text.lower() or "t.me/" in raw_text.lower():
+        return False, ""
+    if len(cleaned.split()) > 3:
+        return False, ""
+    if not re.search(r"[a-zа-яё]", cleaned, flags=re.IGNORECASE):
+        return False, ""
+    return True, cleaned
+
+
+def _get_user_display_name(sub: Optional[dict], user: Optional[dict] = None) -> str:
+    """Возвращает сохранённое имя из Supabase, либо имя из Telegram-профиля."""
+    if sub and _clean_display_name(sub.get("first_name")):
+        return _clean_display_name(sub.get("first_name"))
+    if user and _clean_display_name(user.get("first_name")):
+        return _clean_display_name(user.get("first_name"))
+    return ""
+
+
+def _derive_topics_from_profiles(profiles: List[str]) -> List[str]:
+    """Подбирает стартовый набор рубрик дайджеста на основе выбранных профилей катания."""
+    p_set = set(profiles or ["road", "gravel"])
+    picked: set = {"local_clubs", "online"}
+    if "road" in p_set:
+        picked.add("road")
+        picked.add("tech")
+    if "gravel" in p_set:
+        picked.add("gravel")
+        picked.add("tech")
+    if "road" not in p_set and "gravel" not in p_set:
+        # Например, выбран только МТБ
+        picked.update({"nutrition", "deals"})
+    return [k for k, _, _ in DIGEST_TOPICS if k in picked]
 CONCIERGE_GUARD: Dict[int, Dict[str, Any]] = {}
 CONCIERGE_COOLDOWN_SEC = 12.0
 CONCIERGE_BURST_WINDOW_SEC = 600.0
@@ -1288,16 +1339,33 @@ def _parse_last_sent_ids(raw_ids: Any) -> Dict[str, int]:
 
 
 async def sb_ensure_subscriber(session: ClientSession, user: dict) -> Optional[dict]:
-    """Регистрирует пользователя в subscribers (если его ещё нет) без перезаписи настроек."""
+    """Регистрирует пользователя в subscribers (если его ещё нет), НЕ перезаписывая настройки и выбранное имя."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY or not user or not user.get("id"):
         return None
     uid = int(user["id"])
+    existing = await sb_get_subscriber(session, uid)
+    tg_username = user.get("username") or ""
+    tg_first_name = _clean_display_name(user.get("first_name") or "")
+
+    if existing:
+        patch_fields: Dict[str, Any] = {}
+        if existing.get("is_blocked"):
+            patch_fields["is_blocked"] = False
+        if tg_username and existing.get("username") != tg_username:
+            patch_fields["username"] = tg_username
+        if not _clean_display_name(existing.get("first_name")) and tg_first_name:
+            patch_fields["first_name"] = tg_first_name
+        if patch_fields:
+            await sb_update_subscriber(session, uid, patch_fields)
+            existing.update(patch_fields)
+        return existing
+
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     url = f"{SUPABASE_URL}/rest/v1/subscribers?on_conflict=user_id"
     payload = {
         "user_id": uid,
-        "username": user.get("username") or "",
-        "first_name": user.get("first_name") or "",
+        "username": tg_username,
+        "first_name": tg_first_name,
         "is_blocked": False,
         "updated_at": now_iso,
     }
@@ -2475,10 +2543,14 @@ async def user_reminders_loop():
                     if city_key not in WEATHER_LOCATIONS:
                         city_key = "gagra" if kind == "ride" else ""
 
+                    sub_rem = await sb_get_subscriber(session, int(rem.get("user_id") or chat_id))
+                    rem_uname = _get_user_display_name(sub_rem)
+                    rem_hi = f"{html.escape(rem_uname)}, " if rem_uname else ""
+
                     kb_rows: List[List[Dict[str, Any]]] = []
                     if kind == "ride":
                         msg_text = (
-                            f"🔔 <b>Напоминание о заезде!</b>\n\n"
+                            f"🔔 <b>{rem_hi}напоминание о заезде!</b>\n\n"
                             f"🚴 <b>{html.escape(title)}</b>\n\n"
                             "<i>Проверь вело-погоду, экипировку, давление в шинах и питание на дистанцию — всё под рукой ниже 👇</i>"
                         )
@@ -2489,7 +2561,7 @@ async def user_reminders_loop():
                         ])
                     else:
                         msg_text = (
-                            f"🔔 <b>Напоминание от Abhaz Band Hub</b>\n\n"
+                            f"🔔 <b>{rem_hi}напоминание от Abhaz Band Hub</b>\n\n"
                             f"📌 {html.escape(title)}"
                         )
                         if city_key:
@@ -2521,7 +2593,7 @@ async def setup_bot_commands(session: ClientSession) -> None:
     user_cmds = [
         {"command": "start", "description": "🏠 Главное меню Abhaz Band Hub"},
         {"command": "digest", "description": "📰 Настройки велодайджеста"},
-        {"command": "onboarding", "description": "📍 Сменить регион и рубрики"},
+        {"command": "onboarding", "description": "👋 Знакомство: имя, город и профиль"},
     ]
     admin_cmds = [
         {"command": "panel", "description": "🛠 Панель управления (закрепить в шапке)"},
@@ -2603,10 +2675,16 @@ def get_invite_friend_ui():
     return text, markup
 
 
-def get_overview_ui():
+def get_overview_ui(user_name: Optional[str] = None):
     cur_y, cur_m = get_allowed_months()[0]
+    clean_n = _clean_display_name(user_name)
+    header_line = (
+        f"🏠 <b>Привет, {html.escape(clean_n)}! Это Abhaz Band Hub</b>\n\n"
+        if clean_n
+        else "🏠 <b>Abhaz Band Hub — твой вело-помощник</b>\n\n"
+    )
     text = (
-        "🏠 <b>Abhaz Band Hub — твой вело-помощник</b>\n\n"
+        header_line +
         "⚡ <b>Спросить помощника</b> — задай любой вопрос своими словами про выезды, кэмпы, станок или питание;\n"
         "📰 <b>Велодайджест</b> — новости шоссе и гравела, локальные выезды, станок, железо, питание и акции под твой регион;\n"
         "📅 <b>Календарь заездов</b> — расписание выездов и событий;\n"
@@ -2646,8 +2724,11 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     region_label = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
     profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
     profiles_str = ", ".join(PROFILE_META[p][1] for p in profiles if p in PROFILE_META)
+    uname_disp = _get_user_display_name(sub)
+    name_line = f"• Имя: <b>{html.escape(uname_disp)}</b>\n" if uname_disp else ""
     text = (
         "⚡ <b>Онлайн-помощник Abhaz Band</b>\n\n"
+        f"{name_line}"
         f"• Твой регион: <b>{html.escape(region_label)}</b>\n"
         f"• Дисциплины: <b>{html.escape(profiles_str)}</b>\n\n"
         "Я умею подбирать выезды под твой регион, показывать живую вело-погоду, находить онлайн-гонки, "
@@ -2743,6 +2824,7 @@ async def handle_concierge_query(
     user_region = (sub.get("region") if sub else None) or "sochi_abhazia"
     user_region_label = REGION_LABELS.get(user_region, REGION_LABELS["sochi_abhazia"])
     user_profiles = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    user_name = _get_user_display_name(sub, user)
 
     low = (query_text or "").strip().lower()
 
@@ -2831,6 +2913,7 @@ async def handle_concierge_query(
         camps_data=CAMPS_DATA,
         rides_data=RIDES_DATA,
         chat_history=chat_hist,
+        user_name=user_name,
     )
 
     if err or not answer_text:
@@ -3342,12 +3425,34 @@ def get_digest_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
     return text, {"inline_keyboard": rows}
 
 
-def get_onboarding_step1_ui() -> Tuple[str, Dict[str, Any]]:
+def get_onboarding_step1_ui(suggested_name: str = "") -> Tuple[str, Dict[str, Any]]:
+    clean_n = _clean_display_name(suggested_name)
+    rows: List[List[Dict[str, Any]]] = []
+    if clean_n:
+        hint = (
+            f"Нажми кнопку ниже, чтобы оставить <b>{html.escape(clean_n)}</b>, "
+            "или просто напиши своё имя сюда в чат:"
+        )
+        rows.append([{"text": f"✅ Оставить «{clean_n[:28]}»", "callback_data": "ob_name_keep"}])
+    else:
+        hint = "Просто напиши своё имя прямо сюда в чат (или пропусти этот шаг):"
+    rows.append([{"text": "⏭ Пропустить и сразу в меню", "callback_data": "ob_skip"}])
     text = (
-        "👋 <b>Привет! Это Abhaz Band Hub — твой вело-помощник.</b>\n"
-        "Здесь уже работают персональный велодайджест, календарь заездов, расписание кэмпов "
-        "и полезные фичи для райдеров.\n\n"
-        "Подстроим ленту под тебя за пару тапов. <b>Где ты чаще катаешь?</b>"
+        "👋 <b>Привет! Я помощник Abhaz Band Hub.</b>\n"
+        "Давай познакомимся за 15 секунд — так я сразу настроюсь под твой город, "
+        "стиль катания и вело-погоду.\n\n"
+        "<b>Шаг 1 из 4 — Как тебя называть?</b>\n"
+        f"{hint}"
+    )
+    return text, {"inline_keyboard": rows}
+
+
+def get_onboarding_step2_region_ui(user_name: str = "") -> Tuple[str, Dict[str, Any]]:
+    clean_n = _clean_display_name(user_name)
+    greet = f"Отлично, <b>{html.escape(clean_n)}</b>! " if clean_n else "Отлично! "
+    text = (
+        "📍 <b>Шаг 2 из 4 — Где ты чаще катаешь?</b>\n\n"
+        f"{greet}Выбери свой регион — я сразу буду искать локальные выезды и показывать живую вело-погоду по твоему городу:"
     )
     rows: List[List[Dict[str, Any]]] = [
         [
@@ -3364,26 +3469,53 @@ def get_onboarding_step1_ui() -> Tuple[str, Dict[str, Any]]:
     return text, {"inline_keyboard": rows}
 
 
-def get_onboarding_step2_ui(selected_topics: List[str]) -> Tuple[str, Dict[str, Any]]:
+def get_onboarding_step3_profile_ui(selected_profiles: List[str], user_name: str = "") -> Tuple[str, Dict[str, Any]]:
+    profs = selected_profiles if selected_profiles else ["road", "gravel"]
     text = (
-        "📰 <b>Шаг 2 из 3 — Рубрики велодайджеста</b>\n\n"
-        "Отметь нужные темы (в «Клубах региона» и «Акциях» потом можно выбрать формат выездов или мгновенные скидки) и нажми <b>«Далее»</b>:"
+        "🚴 <b>Шаг 3 из 4 — На чём катаешь?</b>\n\n"
+        "Отметь один или несколько профилей — под них я автоматически подберу новости, железо и выезды:"
     )
-    rows = _build_topics_rows(selected_topics, "ob_top")
-    rows.append([{"text": "Далее →", "callback_data": "ob_step3"}])
+    prof_row = [
+        {
+            "text": f"{'✅' if key in profs else '⬜'} {em} {title}",
+            "callback_data": f"ob_prof:{key}",
+        }
+        for key, em, title in RIDING_PROFILES
+    ]
+    rows: List[List[Dict[str, Any]]] = [
+        prof_row,
+        [{"text": "Далее →", "callback_data": "ob_step4"}],
+    ]
     return text, {"inline_keyboard": rows}
 
 
-def get_onboarding_step3_ui() -> Tuple[str, Dict[str, Any]]:
+def get_onboarding_manual_topics_ui(selected_topics: List[str]) -> Tuple[str, Dict[str, Any]]:
     text = (
-        "⏰ <b>Шаг 3 из 3 — Удобное время доставки (МСК)</b>\n\n"
-        "В какой час тебе удобно получать персональную сводку?"
+        "⚙️ <b>Ручной выбор рубрик велодайджеста</b>\n\n"
+        "Отметь нужные темы и нажми <b>«Далее к времени →»</b>:"
+    )
+    rows = _build_topics_rows(selected_topics, "ob_top")
+    rows.append([{"text": "Далее к времени →", "callback_data": "ob_step4_keep"}])
+    return text, {"inline_keyboard": rows}
+
+
+def get_onboarding_step4_digest_ui(selected_topics: List[str], user_name: str = "") -> Tuple[str, Dict[str, Any]]:
+    clean_n = _clean_display_name(user_name)
+    name_part = f", {html.escape(clean_n)}" if clean_n else ""
+    t_names = [TOPIC_META[t][1] for t in (selected_topics or []) if t in TOPIC_META]
+    topics_str = ", ".join(t_names) if t_names else "Шоссе, Гравел, Клубы региона"
+    text = (
+        "📰 <b>Шаг 4 из 4 — Персональный велодайджест</b>\n\n"
+        f"Готово{name_part}! Я уже собрал под тебя стартовую ленту без шума:\n"
+        f"• <b>{html.escape(topics_str)}</b>\n\n"
+        "Во сколько по МСК тебе удобно получать свежие выпуски?"
     )
     h_btns = [{"text": f"{h:02d}:00", "callback_data": f"ob_hour:{h}"} for h in DIGEST_HOURS]
     rows = [
         h_btns[:3],
         h_btns[3:],
-        [{"text": "🔕 Без рассылки (только меню)", "callback_data": "ob_hour:off"}],
+        [{"text": "⚙️ Выбрать рубрики вручную", "callback_data": "ob_topics_manual"}],
+        [{"text": "🔕 Без рассылки (только помощник)", "callback_data": "ob_hour:off"}],
     ]
     return text, {"inline_keyboard": rows}
 
@@ -3615,8 +3747,8 @@ async def handle_write_access(session: ClientSession, message: dict):
     inviter = waa.get("inviter") or {}
     inviter_id = inviter.get("id")
 
-    await sb_ensure_subscriber(session, user)
-    t, m = get_overview_ui()
+    sub_waa = await sb_ensure_subscriber(session, user)
+    t, m = get_overview_ui(_get_user_display_name(sub_waa, user))
     await send_message(session, chat_id, t, reply_markup=m)
 
     if inviter_id == ADMIN_ID:
@@ -4008,6 +4140,9 @@ async def handle_text(session: ClientSession, message: dict):
 
     if chat_type != "private":
         return
+
+    if text.startswith("/"):
+        PENDING_ONBOARDING_NAME.pop(user_id, None)
 
     if user_id == ADMIN_ID:
         pending = PENDING_INPUT.get(user_id)
@@ -4762,8 +4897,11 @@ async def handle_text(session: ClientSession, message: dict):
         return
 
     if text.startswith("/onboarding"):
-        await sb_ensure_subscriber(session, user)
-        t_ob, m_ob = get_onboarding_step1_ui()
+        PENDING_INPUT.pop(user_id, None)
+        sub_ob = await sb_ensure_subscriber(session, user)
+        suggested_n = _get_user_display_name(sub_ob, user)
+        t_ob, m_ob = get_onboarding_step1_ui(suggested_n)
+        PENDING_ONBOARDING_NAME[user_id] = {"ts": time.monotonic(), "chat_id": chat_id}
         await send_message(session, chat_id, t_ob, reply_markup=m_ob, message_thread_id=thread_id)
         return
 
@@ -4857,17 +4995,45 @@ async def handle_text(session: ClientSession, message: dict):
                     t_ui, m_ui = get_digest_settings_ui(sub)
                     await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
                 return
+        sub_now = await sb_get_subscriber(session, user_id)
         if text.startswith("/start") and not payload:
-            sub_now = await sb_get_subscriber(session, user_id)
             if sub_now and not sub_now.get("onboarding_done", False):
-                t_ob, m_ob = get_onboarding_step1_ui()
+                suggested_n = _get_user_display_name(sub_now, user)
+                t_ob, m_ob = get_onboarding_step1_ui(suggested_n)
+                PENDING_ONBOARDING_NAME[user_id] = {"ts": time.monotonic(), "chat_id": chat_id}
                 await send_message(session, chat_id, t_ob, reply_markup=m_ob, message_thread_id=thread_id)
                 return
-        text_ui, markup = get_overview_ui()
+        text_ui, markup = get_overview_ui(_get_user_display_name(sub_now, user))
         await send_message(session, chat_id, text_ui, reply_markup=markup, message_thread_id=thread_id)
         return
 
     if text and not text.startswith("/"):
+        ob_state = PENDING_ONBOARDING_NAME.get(user_id)
+        if ob_state:
+            if (time.monotonic() - float(ob_state.get("ts") or 0)) < ONBOARDING_NAME_TTL_SEC:
+                ok_name, clean_n = _is_valid_custom_name(text)
+                if not ok_name:
+                    sub_tmp = await sb_get_subscriber(session, user_id)
+                    sug_n = _get_user_display_name(sub_tmp, user)
+                    retry_rows: List[List[Dict[str, Any]]] = []
+                    if sug_n:
+                        retry_rows.append([{"text": f"✅ Оставить «{sug_n[:28]}»", "callback_data": "ob_name_keep"}])
+                    retry_rows.append([{"text": "⏭ Пропустить знакомство", "callback_data": "ob_skip"}])
+                    await send_message(
+                        session,
+                        chat_id,
+                        "🙂 Похоже, это не имя. Напиши просто имя (1–2 слова) или выбери кнопку ниже:",
+                        reply_markup={"inline_keyboard": retry_rows},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                PENDING_ONBOARDING_NAME.pop(user_id, None)
+                await sb_ensure_subscriber(session, user)
+                await sb_update_subscriber(session, user_id, {"first_name": clean_n})
+                t_step2, m_step2 = get_onboarding_step2_region_ui(clean_n)
+                await send_message(session, chat_id, t_step2, reply_markup=m_step2, message_thread_id=thread_id)
+                return
+            PENDING_ONBOARDING_NAME.pop(user_id, None)
         await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
         return
 
@@ -4907,9 +5073,16 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     chat_id = msg["chat"]["id"]
     msg_id = msg["message_id"]
     thread_id = msg.get("message_thread_id")
+    if user_id:
+        PENDING_ONBOARDING_NAME.pop(user_id, None)
 
     if data == "nav_overview":
-        t, m = get_overview_ui()
+        is_private_cb = (msg.get("chat", {}).get("type") == "private")
+        uname_ov = None
+        if is_private_cb and user_id:
+            sub_ov = await sb_get_subscriber(session, user_id)
+            uname_ov = _get_user_display_name(sub_ov, user)
+        t, m = get_overview_ui(uname_ov)
         await edit_message(session, chat_id, msg_id, t, m)
     elif data == "nav_invite":
         t, m = get_invite_friend_ui()
@@ -5932,57 +6105,102 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Регион: {REGION_LABELS.get(new_reg, new_reg)}"})
         return
     elif data == "ob_skip":
-        await sb_ensure_subscriber(session, user)
+        sub = await sb_ensure_subscriber(session, user)
         await sb_update_subscriber(session, user_id, {"onboarding_done": True})
-        t_ov, m_ov = get_overview_ui()
+        t_ov, m_ov = get_overview_ui(_get_user_display_name(sub, user))
         await edit_message(session, chat_id, msg_id, t_ov, m_ov)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "ob_name_keep":
+        sub = await sb_ensure_subscriber(session, user)
+        uname_ob = _get_user_display_name(sub, user)
+        if uname_ob:
+            await sb_update_subscriber(session, user_id, {"first_name": uname_ob})
+        t_ui, m_ui = get_onboarding_step2_region_ui(uname_ob)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data.startswith("ob_reg:"):
         chosen_reg = data.split(":", 1)[1]
-        await sb_ensure_subscriber(session, user)
+        sub = await sb_ensure_subscriber(session, user)
         if chosen_reg in REGION_LABELS:
             await sb_update_subscriber(session, user_id, {"region": chosen_reg})
-        sub = await sb_get_subscriber(session, user_id)
+        sub = await sb_get_subscriber(session, user_id) or sub
+        profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        uname_ob = _get_user_display_name(sub, user)
+        t_ui, m_ui = get_onboarding_step3_profile_ui(profs, uname_ob)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("ob_prof:"):
+        prof = data.split(":", 1)[1].strip().lower()
+        sub = await sb_ensure_subscriber(session, user)
+        profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        if prof in profs and len(profs) > 1:
+            profs = [p for p in profs if p != prof]
+        elif prof in VALID_PROFILE_KEYS and prof not in profs:
+            profs.append(prof)
+        await sb_update_subscriber(session, user_id, {"riding_profiles": profs})
+        uname_ob = _get_user_display_name(sub, user)
+        t_ui, m_ui = get_onboarding_step3_profile_ui(profs, uname_ob)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "ob_step4":
+        sub = await sb_ensure_subscriber(session, user)
+        profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+        auto_topics = _derive_topics_from_profiles(profs)
+        await sb_update_subscriber(session, user_id, {"digest_topics": auto_topics})
+        uname_ob = _get_user_display_name(sub, user)
+        t_ui, m_ui = get_onboarding_step4_digest_ui(auto_topics, uname_ob)
+        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "ob_topics_manual":
+        sub = await sb_ensure_subscriber(session, user)
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
-        t_ui, m_ui = get_onboarding_step2_ui(topics)
+        t_ui, m_ui = get_onboarding_manual_topics_ui(topics)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data.startswith("ob_top:"):
         topic = data.split(":", 1)[1]
-        await sb_ensure_subscriber(session, user)
-        sub = await sb_get_subscriber(session, user_id)
+        sub = await sb_ensure_subscriber(session, user)
         topics = _parse_topics(sub.get("digest_topics") if sub else None)
         if topic in topics:
             topics = [t for t in topics if t != topic]
         elif topic in VALID_TOPIC_KEYS:
             topics.append(topic)
         await sb_update_subscriber(session, user_id, {"digest_topics": topics})
-        t_ui, m_ui = get_onboarding_step2_ui(topics)
+        t_ui, m_ui = get_onboarding_manual_topics_ui(topics)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
-    elif data == "ob_step3":
-        t_ui, m_ui = get_onboarding_step3_ui()
+    elif data in ("ob_step4_keep", "ob_step3"):
+        sub = await sb_ensure_subscriber(session, user)
+        topics = _parse_topics(sub.get("digest_topics") if sub else None)
+        uname_ob = _get_user_display_name(sub, user)
+        t_ui, m_ui = get_onboarding_step4_digest_ui(topics, uname_ob)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data.startswith("ob_hour:"):
         choice = data.split(":", 1)[1]
-        await sb_ensure_subscriber(session, user)
+        sub = await sb_ensure_subscriber(session, user)
         if choice == "off":
             await sb_update_subscriber(session, user_id, {"digest_enabled": False, "onboarding_done": True})
         elif choice.isdigit() and int(choice) in DIGEST_HOURS:
             await sb_update_subscriber(session, user_id, {"digest_enabled": True, "digest_hour": int(choice), "onboarding_done": True})
         else:
             await sb_update_subscriber(session, user_id, {"onboarding_done": True})
-        t_ov, m_ov = get_overview_ui()
+        uname_ob = _get_user_display_name(sub, user)
+        t_ov, m_ov = get_overview_ui(uname_ob)
+        done_name = f", {html.escape(uname_ob)}" if uname_ob else ""
         await edit_message(
             session,
             chat_id,
             msg_id,
-            f"✅ <b>Готово, всё настроено под тебя!</b>\n\n{t_ov}",
+            f"✅ <b>Готово{done_name}, всё настроено под тебя!</b>\n\n{t_ov}",
             m_ov,
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Настройки сохранены!"})
