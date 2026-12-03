@@ -2562,3 +2562,177 @@ async def answer_concierge_question(
         logging.warning(f"answer_concierge_question JSON parse error: {exc}")
         fallback = re.sub(r"\*\*(.*?)\*\*", r"\1", raw_json).replace("\\n", "\n").strip()
         return fallback[:1400], "none", None, {}, None
+
+
+# ==================== ЛИЧНЫЙ КАБИНЕТ И БОНУСНЫЙ СЧЁТ ====================
+async def sb_list_user_slots(
+    session: ClientSession,
+    telegram_id: int,
+    status: str = "confirmed",
+    limit: int = 15,
+) -> List[dict]:
+    """Возвращает подтверждённые слоты пользователя из user_slots."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = (
+        f"{SUPABASE_URL}/rest/v1/user_slots"
+        f"?telegram_id=eq.{int(telegram_id)}&status=eq.{urllib.parse.quote(status)}"
+        f"&order=id.desc&limit={int(limit)}"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_user_slots error: {exc}")
+    return []
+
+
+async def sb_list_bonus_transactions(
+    session: ClientSession,
+    user_id: int,
+    limit: int = 10,
+) -> List[dict]:
+    """Возвращает последние бонусные операции пользователя."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = (
+        f"{SUPABASE_URL}/rest/v1/bonus_transactions"
+        f"?user_id=eq.{int(user_id)}&order=id.desc&limit={int(limit)}"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_bonus_transactions error: {exc}")
+    return []
+
+
+async def sb_has_bonus_code(
+    session: ClientSession,
+    user_id: int,
+    code: str = "welcome_1000",
+) -> bool:
+    """Проверяет, выдавался ли пользователю бонус с указанным кодом."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = (
+        f"{SUPABASE_URL}/rest/v1/bonus_transactions"
+        f"?user_id=eq.{int(user_id)}&code=eq.{urllib.parse.quote(code)}&select=id&limit=1"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return bool(isinstance(data, list) and data)
+    except Exception as exc:
+        logging.warning(f"sb_has_bonus_code error: {exc}")
+    return False
+
+
+async def sb_get_bonus_balance(session: ClientSession, user_id: int) -> int:
+    """Возвращает текущий бонусный баланс пользователя из subscribers."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return 0
+    url = f"{SUPABASE_URL}/rest/v1/subscribers?user_id=eq.{int(user_id)}&select=bonus_balance&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                if isinstance(data, list) and data:
+                    return int(data[0].get("bonus_balance") or 0)
+    except Exception as exc:
+        logging.warning(f"sb_get_bonus_balance error: {exc}")
+    return 0
+
+
+async def sb_adjust_bonus(
+    session: ClientSession,
+    user_id: int,
+    amount: int,
+    note: str = "",
+    code: str = "manual",
+    expires_days: Optional[int] = None,
+    allow_negative: bool = False,
+) -> Tuple[bool, int, str]:
+    """
+    Начисляет или списывает бонусы с записью в bonus_transactions и обновлением subscribers.bonus_balance.
+    Возвращает (ok, new_balance, status_msg).
+    """
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, 0, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    delta = int(amount)
+    if delta == 0:
+        cur = await sb_get_bonus_balance(session, user_id)
+        return False, cur, "Сумма изменения равна 0."
+
+    cur_balance = await sb_get_bonus_balance(session, user_id)
+    if code == "welcome_1000" and await sb_has_bonus_code(session, user_id, "welcome_1000"):
+        return False, cur_balance, "already_granted"
+
+    new_balance = cur_balance + delta
+    if not allow_negative and new_balance < 0:
+        return False, cur_balance, f"Недостаточно бонусов (доступно {cur_balance} ₽)."
+
+    expires_iso: Optional[str] = None
+    if expires_days and delta > 0:
+        expires_iso = (
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=int(expires_days))
+        ).isoformat()
+
+    tx_headers = dict(_sb_headers())
+    tx_headers["Prefer"] = "return=representation"
+    tx_payload: Dict[str, Any] = {
+        "user_id": int(user_id),
+        "amount": delta,
+        "code": (code or "manual")[:40],
+        "note": (note or ("Начисление" if delta > 0 else "Списание"))[:240],
+        "expires_at": expires_iso,
+    }
+    tx_url = f"{SUPABASE_URL}/rest/v1/bonus_transactions"
+    try:
+        async with session.post(tx_url, headers=tx_headers, json=tx_payload, timeout=15) as resp:
+            if resp.status == 409:
+                return False, cur_balance, "already_granted"
+            if resp.status not in (200, 201):
+                txt = await resp.text()
+                return False, cur_balance, f"Supabase tx {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return False, cur_balance, str(exc)
+
+    patch_url = f"{SUPABASE_URL}/rest/v1/subscribers?user_id=eq.{int(user_id)}"
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        async with session.patch(
+            patch_url,
+            headers=_sb_headers(),
+            json={"bonus_balance": new_balance, "updated_at": now_iso},
+            timeout=15,
+        ) as resp:
+            if resp.status in (200, 204):
+                return True, new_balance, "OK"
+            txt = await resp.text()
+            return False, cur_balance, f"Supabase balance {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return False, cur_balance, str(exc)
+
+
+async def sb_grant_welcome_bonus(
+    session: ClientSession,
+    user_id: int,
+    amount: int = 1000,
+    expires_days: int = 90,
+) -> Tuple[bool, int, str]:
+    """Однократно начисляет приветственный бонус +1 000 ₽ после знакомства."""
+    return await sb_adjust_bonus(
+        session=session,
+        user_id=user_id,
+        amount=amount,
+        note="Приветственный бонус за знакомство в Abhaz Band Hub",
+        code="welcome_1000",
+        expires_days=expires_days,
+        allow_negative=False,
+    )
