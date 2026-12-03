@@ -351,6 +351,16 @@ BUDDY_DISC_META: Dict[str, Tuple[str, str]] = {
     "mtb": ("🚵", "МТБ"),
     "all": ("🚴", "Любой формат"),
 }
+PENDING_PROFILE_NAME: Dict[int, Dict[str, Any]] = {}
+PROFILE_NAME_TTL_SEC = 900.0  # 15 минут
+WELCOME_BONUS_AMOUNT = 1000
+
+
+def _fmt_rub(val: Any) -> str:
+    try:
+        return f"{int(val or 0):,}".replace(",", " ")
+    except (TypeError, ValueError):
+        return "0"
 
 
 def _clean_display_name(raw_name: Optional[str]) -> str:
@@ -1502,7 +1512,8 @@ def build_admin_commands_text() -> str:
         "• <code>/test_105</code> — диагностика Bot API 10.5 и веток\n\n"
         "<b>Слоты («Мой кэмп»):</b>\n"
         "• <code>/grant ID slot_id [тип]</code> — выдать доступ к слоту\n"
-        "• <code>/revoke ID slot_id</code> — отозвать доступ к слоту\n\n"
+        "• <code>/revoke ID slot_id</code> — отозвать доступ к слоту\n"
+        "• <code>/bonus ID +500|-1000 [комментарий]</code> — начислить/списать бонусы\n\n"
         "<b>Агрегатор и дайджест:</b>\n"
         "• <code>/add_source @канал рубрика [регион]</code> — добавить канал\n"
         "• <code>/add_chat @чат рубрика [регион]</code> — добавить партнёрский чат (тихий сбор)\n"
@@ -3242,7 +3253,9 @@ async def setup_bot_commands(session: ClientSession) -> None:
     """Настраивает выпадающее меню команд по /: базовое для всех и расширенное персональное для ADMIN_ID."""
     user_cmds = [
         {"command": "start", "description": "🏠 Главное меню Abhaz Band Hub"},
+        {"command": "profile", "description": "👤 Личный кабинет и бонусы"},
         {"command": "digest", "description": "📰 Настройки велодайджеста"},
+        {"command": "buddies", "description": "🤝 Найти компаньона на выезд"},
         {"command": "onboarding", "description": "👋 Знакомство: имя, город и профиль"},
     ]
     admin_cmds = [
@@ -3348,6 +3361,7 @@ def get_overview_ui(user_name: Optional[str] = None):
         "inline_keyboard": [
             [
                 {"text": "⚡ Спросить помощника", "callback_data": "ai_menu"},
+                {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
             ],
             [
                 {"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{cur_y}:{cur_m}"},
@@ -3367,6 +3381,166 @@ def get_overview_ui(user_name: Optional[str] = None):
         ]
     }
     return text, markup
+
+
+async def build_profile_ui(
+    session: ClientSession,
+    user_id: int,
+    user: Optional[dict] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    sub = await sb_get_subscriber(session, user_id)
+    uname = _get_user_display_name(sub, user) or "Райдер"
+    reg_key = (sub.get("region") if sub else None) or "sochi_abhazia"
+    reg_lbl = REGION_LABELS.get(reg_key, REGION_LABELS["sochi_abhazia"])
+    profs = _parse_profiles(sub.get("riding_profiles") if sub else None)
+    profs_str = ", ".join(PROFILE_META[p][1] for p in profs if p in PROFILE_META)
+
+    dg_en = True if not sub else bool(sub.get("digest_enabled", True))
+    dg_hour = int(sub.get("digest_hour", 10)) if sub else 10
+    dg_topics = _parse_topics(sub.get("digest_topics") if sub else None)
+    dg_str = f"Вкл • {dg_hour:02d}:00 МСК ({len(dg_topics)} рубр.)" if dg_en else "Отключён"
+
+    bonus_bal = int((sub or {}).get("bonus_balance") or 0)
+    has_welcome = await aggregator.sb_has_bonus_code(session, user_id, "welcome_1000")
+    slots = await aggregator.sb_list_user_slots(session, user_id, status="confirmed", limit=15)
+    rems = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
+    buddies = await aggregator.sb_list_ride_buddies(session, user_id=user_id, limit=10)
+
+    bonus_hint = (
+        f"\n\n🎁 <i>Тебя ждёт приветственный бонус <b>+{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽</b> — "
+        "пройди 15-секундное знакомство кнопкой ниже, чтобы активировать счёт!</i>"
+        if not has_welcome
+        else ""
+    )
+
+    text = (
+        f"👤 <b>Личный кабинет — {html.escape(uname)}</b>\n\n"
+        f"• 💰 Бонусный счёт: <b>{_fmt_rub(bonus_bal)} ₽</b>\n"
+        f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>\n"
+        f"• 🚴 Профиль: <b>{html.escape(profs_str)}</b>\n"
+        f"• 📰 Дайджест: <b>{html.escape(dg_str)}</b>\n"
+        f"• 🏕 Подтверждённые слоты: <b>{len(slots)}</b>\n"
+        f"• 🔔 Активные напоминания: <b>{len(rems)}</b>\n"
+        f"• 🤝 Заявки на компаньона: <b>{len(buddies)}</b>"
+        f"{bonus_hint}"
+    )
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if not has_welcome:
+        kb_rows.append([{"text": f"🎁 Забрать +{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽ (знакомство)", "callback_data": "pf_claim_ob"}])
+    kb_rows.extend([
+        [
+            {"text": "✏️ Имя", "callback_data": "pf_name"},
+            {"text": "📍 Регион", "callback_data": "pf_reg"},
+            {"text": "🚴 Профиль", "callback_data": "pf_prof"},
+        ],
+        [
+            {"text": f"💰 Бонусы ({_fmt_rub(bonus_bal)} ₽)", "callback_data": "pf_bonus"},
+            {"text": f"🏕 Мои слоты ({len(slots)})", "callback_data": "pf_slots"},
+        ],
+        [
+            {"text": f"🔔 Напоминания ({len(rems)})", "callback_data": "rem_list"},
+            {"text": f"🤝 Заявки ({len(buddies)})", "callback_data": "bd_mine"},
+        ],
+        [
+            {"text": "📰 Дайджест", "callback_data": "dg_menu"},
+            {"text": "🚀 Мой кэмп", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}},
+        ],
+        [{"text": "🏠 Меню", "callback_data": "nav_overview"}],
+    ])
+    return text, {"inline_keyboard": kb_rows}
+
+
+async def build_bonus_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+    sub = await sb_get_subscriber(session, user_id)
+    bal = int((sub or {}).get("bonus_balance") or 0)
+    has_welcome = await aggregator.sb_has_bonus_code(session, user_id, "welcome_1000")
+    txs = await aggregator.sb_list_bonus_transactions(session, user_id, limit=8)
+
+    lines = [
+        "💰 <b>Бонусный счёт Abhaz Band</b>\n",
+        f"Доступно: <b>{_fmt_rub(bal)} ₽</b>\n",
+        "<b>Как использовать бонусы:</b>",
+        "• 1 бонус = 1 ₽.",
+        "• Можно оплатить часть стоимости кэмпа Abhaz Band, клубного мерча «Велоуют» или подбора в LifeRideLife.",
+        "• При любой заявке в боте баланс автоматически подтягивается — просто скажи организатору, что хочешь списать бонусы.\n",
+    ]
+    if txs:
+        lines.append("<b>Последние операции:</b>")
+        for tx in txs[:6]:
+            amt = int(tx.get("amount") or 0)
+            sign = f"+{_fmt_rub(amt)}" if amt > 0 else f"−{_fmt_rub(abs(amt))}"
+            dt = _parse_iso_dt(tx.get("created_at"))
+            dt_s = dt.strftime("%d.%m") if dt else ""
+            note = html.escape((tx.get("note") or "").strip()[:80])
+            lines.append(f"• <b>{sign} ₽</b> ({dt_s}) — {note}")
+    else:
+        lines.append("<i>Операций пока нет.</i>")
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if not has_welcome:
+        kb_rows.append([{"text": f"🎁 Забрать +{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽", "callback_data": "pf_claim_ob"}])
+    kb_rows.append([
+        {"text": "👤 В кабинет", "callback_data": "pf_home"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+
+async def build_profile_slots_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+    slots = await aggregator.sb_list_user_slots(session, user_id, status="confirmed", limit=15)
+    if not slots:
+        text = (
+            "🏕 <b>Мои подтверждённые слоты</b>\n\n"
+            "Пока подтверждённых слотов нет.\n"
+            "После бронирования и оплаты выезда или кэмпа Abhaz Band здесь и во вкладке <b>«Мой кэмп»</b> "
+            "в мини-аппе откроются GPX-треки, тайминг и чек-лист."
+        )
+    else:
+        lines = [f"🏕 <b>Мои подтверждённые слоты ({len(slots)})</b>\n"]
+        for s in slots:
+            title = html.escape((s.get("slot_title") or s.get("slot_id") or "").strip())
+            stype = html.escape((s.get("slot_type") or "").strip())
+            lines.append(f"• <b>{title}</b> ({stype})")
+        text = "\n".join(lines)
+
+    cur_y, cur_m = get_allowed_months()[0]
+    markup = {
+        "inline_keyboard": [
+            [{"text": "🚀 Открыть «Мой кэмп» в мини-аппе", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}}],
+            [
+                {"text": "📅 Календарь", "callback_data": f"nav_cal:{cur_y}:{cur_m}"},
+                {"text": "🏕 Кэмпы", "callback_data": "nav_camps:0"},
+            ],
+            [
+                {"text": "👤 В кабинет", "callback_data": "pf_home"},
+                {"text": "🏠 Меню", "callback_data": "nav_overview"},
+            ],
+        ]
+    }
+    return text, markup
+
+
+def build_profile_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
+    rows = [
+        [{"text": f"{'✅ ' if k == current_region else ''}{lbl}", "callback_data": f"pf_set_reg:{k}"}]
+        for k, lbl in DIGEST_REGIONS
+    ]
+    rows.append([{"text": "⬅️ Назад в кабинет", "callback_data": "pf_home"}])
+    return "📍 <b>Выбери основной регион профиля:</b>", {"inline_keyboard": rows}
+
+
+def build_profile_disciplines_ui(selected_profiles: List[str]) -> Tuple[str, Dict[str, Any]]:
+    profs = selected_profiles or ["road", "gravel"]
+    prof_row = [
+        {"text": f"{'✅' if key in profs else '⬜'} {em} {title}", "callback_data": f"pf_prof_tog:{key}"}
+        for key, em, title in RIDING_PROFILES
+    ]
+    return (
+        "🚴 <b>Выбери свои дисциплины</b>\n\n"
+        "По ним бот подбирает новости, железо и локальные выезды:",
+        {"inline_keyboard": [prof_row, [{"text": "⬅️ Назад в кабинет", "callback_data": "pf_home"}]]},
+    )
 
 
 def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
@@ -3558,6 +3732,16 @@ async def handle_concierge_query(
         target_reg = detect_explicit_region(low) or user_region
         t_bd, m_bd = await build_buddies_board_ui(session, user_id, target_reg)
         await send_message(session, chat_id, t_bd, reply_markup=m_bd, message_thread_id=thread_id)
+        return
+
+    if any(p in low for p in ("личный кабинет", "мой профиль", "мой аккаунт", "открой профиль")) or low == "профиль":
+        t_pf, m_pf = await build_profile_ui(session, user_id, user)
+        await send_message(session, chat_id, t_pf, reply_markup=m_pf, message_thread_id=thread_id)
+        return
+
+    if any(p in low for p in ("мои бонус", "мой баланс", "сколько бонус", "бонусный счёт", "бонусный счет")):
+        t_bn, m_bn = await build_bonus_ui(session, user_id)
+        await send_message(session, chat_id, t_bn, reply_markup=m_bn, message_thread_id=thread_id)
         return
 
     # Управление профилем живой фразой (0 токенов Gemini)
@@ -4194,7 +4378,7 @@ def get_onboarding_step1_ui(suggested_name: str = "") -> Tuple[str, Dict[str, An
     text = (
         "👋 <b>Привет! Я помощник Abhaz Band Hub.</b>\n"
         "Давай познакомимся за 15 секунд — так я сразу настроюсь под твой город, "
-        "стиль катания и вело-погоду.\n\n"
+        "стиль катания и вело-погоду, а после знакомства начислю <b>+1 000 ₽</b> на твой бонусный счёт в Личном кабинете!\n\n"
         "<b>Шаг 1 из 4 — Как тебя называть?</b>\n"
         f"{hint}"
     )
@@ -4479,13 +4663,15 @@ async def _dispatch_booking_lead(
             [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{req_uid}:{slot_id[:28]}"}],
         ]
     }
+    bal_lead = await aggregator.sb_get_bonus_balance(session, int(req_uid)) if req_uid else 0
     await send_message(
         session,
         ADMIN_ID,
         f"🚴 <b>Новая заявка из {html.escape(source_label)} ({html.escape(cat_label)})!</b>\n"
         f"• Программа: <b>{html.escape(title)}</b>\n"
         f"• Слот ID: <code>{html.escape(slot_id)}</code>\n"
-        f"• Участник: {uname} (ID: <code>{req_uid}</code>)",
+        f"• Участник: {uname} (ID: <code>{req_uid}</code>)\n"
+        f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal_lead)} ₽</b>",
         reply_markup=approve_markup,
         message_thread_id=LEADS_TOPIC_ID,
     )
@@ -4898,6 +5084,7 @@ async def handle_text(session: ClientSession, message: dict):
     if text.startswith("/"):
         PENDING_ONBOARDING_NAME.pop(user_id, None)
         PENDING_BUDDY_INPUT.pop(user_id, None)
+        PENDING_PROFILE_NAME.pop(user_id, None)
 
     if user_id == ADMIN_ID:
         pending = PENDING_INPUT.get(user_id)
@@ -5236,6 +5423,57 @@ async def handle_text(session: ClientSession, message: dict):
             ok, err = await supabase_revoke_slot(session, target_uid, slot_id)
             msg_out = f"🚫 Доступ к <code>{html.escape(slot_id)}</code> отозван у <code>{target_uid}</code>." if ok else f"⚠️ Ошибка: <code>{html.escape(err)}</code>"
             await send_message(session, chat_id, msg_out, message_thread_id=thread_id)
+            return
+
+        if text.startswith("/bonus"):
+            parts = text.split(maxsplit=3)
+            if len(parts) < 3:
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/bonus &lt;user_id&gt; &lt;+500|-1000&gt; [комментарий]</code>\n"
+                    "Пример: <code>/bonus 123456789 -1000 Списание на кэмп</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            try:
+                t_uid = int(parts[1])
+                delta = int(parts[2].replace("+", ""))
+            except ValueError:
+                await send_message(session, chat_id, "⚠️ user_id и сумма должны быть целыми числами.", message_thread_id=thread_id)
+                return
+            note = parts[3].strip() if len(parts) >= 4 else ("Начисление от клуба" if delta > 0 else "Списание бонусов")
+            ok_b, new_bal, msg_b = await aggregator.sb_adjust_bonus(
+                session,
+                t_uid,
+                delta,
+                note=note,
+                code="admin_adjust",
+                expires_days=90 if delta > 0 else None,
+            )
+            if not ok_b:
+                await send_message(session, chat_id, f"⚠️ Не удалось изменить баланс: <code>{html.escape(msg_b)}</code>", message_thread_id=thread_id)
+                return
+            sign = f"+{_fmt_rub(delta)}" if delta > 0 else f"−{_fmt_rub(abs(delta))}"
+            await send_message(
+                session,
+                chat_id,
+                f"✅ Баланс <code>{t_uid}</code> обновлён: <b>{sign} ₽</b>\n"
+                f"• Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
+                f"• Комментарий: {html.escape(note)}",
+                message_thread_id=thread_id,
+            )
+            try:
+                await send_message(
+                    session,
+                    t_uid,
+                    f"💰 <b>Обновление бонусного счёта Abhaz Band</b>\n\n"
+                    f"• Операция: <b>{sign} ₽</b> ({html.escape(note)})\n"
+                    f"• Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>",
+                    reply_markup={"inline_keyboard": [[{"text": "👤 Открыть Личный кабинет", "callback_data": "pf_home"}]]},
+                )
+            except Exception:
+                pass
             return
 
         if text.startswith("/panel"):
@@ -5651,6 +5889,12 @@ async def handle_text(session: ClientSession, message: dict):
         await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
         return
 
+    if text.startswith("/profile"):
+        await sb_ensure_subscriber(session, user)
+        t_pf, m_pf = await build_profile_ui(session, user_id, user)
+        await send_message(session, chat_id, t_pf, reply_markup=m_pf, message_thread_id=thread_id)
+        return
+
     if text.startswith("/buddies"):
         sub_bd = await sb_ensure_subscriber(session, user)
         u_reg = (sub_bd.get("region") if sub_bd else None) or "sochi_abhazia"
@@ -5813,6 +6057,26 @@ async def handle_text(session: ClientSession, message: dict):
                 await _finalize_buddy_request(session, chat_id, user, bd_state, clean_det, thread_id=thread_id)
                 return
             PENDING_BUDDY_INPUT.pop(user_id, None)
+        pf_state = PENDING_PROFILE_NAME.get(user_id)
+        if pf_state:
+            if (time.monotonic() - float(pf_state.get("ts") or 0)) < PROFILE_NAME_TTL_SEC:
+                ok_n, clean_n = _is_valid_custom_name(text)
+                if not ok_n:
+                    await send_message(
+                        session,
+                        chat_id,
+                        "🙂 Напиши просто имя (1–2 слова) или вернись в кабинет:",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ В кабинет", "callback_data": "pf_home"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                PENDING_PROFILE_NAME.pop(user_id, None)
+                await sb_ensure_subscriber(session, user)
+                await sb_update_subscriber(session, user_id, {"first_name": clean_n})
+                t_pf, m_pf = await build_profile_ui(session, user_id, user)
+                await send_message(session, chat_id, f"✅ Имя обновлено!\n\n{t_pf}", reply_markup=m_pf, message_thread_id=thread_id)
+                return
+            PENDING_PROFILE_NAME.pop(user_id, None)
         await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
         return
 
@@ -5856,6 +6120,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         PENDING_ONBOARDING_NAME.pop(user_id, None)
         if not data.startswith("bd_"):
             PENDING_BUDDY_INPUT.pop(user_id, None)
+        if not data.startswith("pf_"):
+            PENDING_PROFILE_NAME.pop(user_id, None)
 
     if data == "nav_overview":
         is_private_cb = (msg.get("chat", {}).get("type") == "private")
@@ -5942,6 +6208,80 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 "Нажми на нужный город ниже, чтобы повторить:",
                 build_weather_keyboard(city_key),
             )
+        return
+    elif data == "pf_home":
+        PENDING_PROFILE_NAME.pop(user_id, None)
+        await sb_ensure_subscriber(session, user)
+        t_pf, m_pf = await build_profile_ui(session, user_id, user)
+        await edit_message(session, chat_id, msg_id, t_pf, m_pf)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_bonus":
+        await sb_ensure_subscriber(session, user)
+        t_bn, m_bn = await build_bonus_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_bn, m_bn)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_slots":
+        await sb_ensure_subscriber(session, user)
+        t_sl, m_sl = await build_profile_slots_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_sl, m_sl)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_claim_ob":
+        sub_ob = await sb_ensure_subscriber(session, user)
+        t_ob, m_ob = get_onboarding_step1_ui(_get_user_display_name(sub_ob, user))
+        PENDING_ONBOARDING_NAME[user_id] = {"ts": time.monotonic(), "chat_id": chat_id}
+        await edit_message(session, chat_id, msg_id, t_ob, m_ob)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_name":
+        PENDING_PROFILE_NAME[user_id] = {"ts": time.monotonic()}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "✏️ <b>Смена имени</b>\n\nНапиши новое имя прямо сюда в чат:",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "pf_home"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_reg":
+        sub_r = await sb_get_subscriber(session, user_id)
+        cur_r = (sub_r.get("region") if sub_r else None) or "sochi_abhazia"
+        t_rg, m_rg = build_profile_region_ui(cur_r)
+        await edit_message(session, chat_id, msg_id, t_rg, m_rg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("pf_set_reg:"):
+        new_r = data.split(":", 1)[1].strip().lower()
+        if new_r in REGION_LABELS:
+            await sb_ensure_subscriber(session, user)
+            await sb_update_subscriber(session, user_id, {"region": new_r})
+        t_pf, m_pf = await build_profile_ui(session, user_id, user)
+        await edit_message(session, chat_id, msg_id, t_pf, m_pf)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Регион обновлён"})
+        return
+    elif data == "pf_prof":
+        sub_p = await sb_get_subscriber(session, user_id)
+        profs = _parse_profiles(sub_p.get("riding_profiles") if sub_p else None)
+        t_pr, m_pr = build_profile_disciplines_ui(profs)
+        await edit_message(session, chat_id, msg_id, t_pr, m_pr)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("pf_prof_tog:"):
+        prof = data.split(":", 1)[1].strip().lower()
+        await sb_ensure_subscriber(session, user)
+        sub_p = await sb_get_subscriber(session, user_id)
+        profs = _parse_profiles(sub_p.get("riding_profiles") if sub_p else None)
+        if prof in profs and len(profs) > 1:
+            profs = [p for p in profs if p != prof]
+        elif prof in VALID_PROFILE_KEYS and prof not in profs:
+            profs.append(prof)
+        await sb_update_subscriber(session, user_id, {"riding_profiles": profs})
+        t_pr, m_pr = build_profile_disciplines_ui(profs)
+        await edit_message(session, chat_id, msg_id, t_pr, m_pr)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Профиль обновлён"})
         return
     elif data == "bd_board_me":
         PENDING_BUDDY_INPUT.pop(user_id, None)
@@ -6732,13 +7072,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             ]
         }
 
+        bal_lead = await aggregator.sb_get_bonus_balance(session, int(req_uid)) if req_uid else 0
         await send_message(
             session,
             ADMIN_ID,
             f"🚴 <b>Новая заявка из пульта ({cat})!</b>\n"
             f"• Программа: <b>{html.escape(title)}</b>\n"
             f"• Слот ID: <code>{html.escape(slot_id)}</code>\n"
-            f"• Участник: {uname} (ID: <code>{req_uid}</code>)",
+            f"• Участник: {uname} (ID: <code>{req_uid}</code>)\n"
+            f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal_lead)} ₽</b>",
             reply_markup=approve_markup,
             message_thread_id=LEADS_TOPIC_ID,
         )
@@ -7132,7 +7474,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         sub = await sb_ensure_subscriber(session, user)
         await sb_update_subscriber(session, user_id, {"onboarding_done": True})
         t_ov, m_ov = get_overview_ui(_get_user_display_name(sub, user))
-        await edit_message(session, chat_id, msg_id, t_ov, m_ov)
+        has_w = await aggregator.sb_has_bonus_code(session, user_id, "welcome_1000")
+        skip_note = (
+            f"🎁 <b>Кстати, твой приветственный бонус +{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽ всё ещё ждёт тебя!</b>\n"
+            "Забери его в любой момент за 15 секунд в разделе <b>«👤 Личный кабинет»</b>.\n\n"
+            if not has_w
+            else ""
+        )
+        await edit_message(session, chat_id, msg_id, skip_note + t_ov, m_ov)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data == "ob_name_keep":
@@ -7217,17 +7566,33 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await sb_update_subscriber(session, user_id, {"digest_enabled": True, "digest_hour": int(choice), "onboarding_done": True})
         else:
             await sb_update_subscriber(session, user_id, {"onboarding_done": True})
+        granted, new_bal, _ = await aggregator.sb_grant_welcome_bonus(
+            session,
+            user_id,
+            WELCOME_BONUS_AMOUNT,
+            expires_days=90,
+        )
         uname_ob = _get_user_display_name(sub, user)
         t_ov, m_ov = get_overview_ui(uname_ob)
         done_name = f", {html.escape(uname_ob)}" if uname_ob else ""
+        bonus_line = (
+            f"🎁 <b>На твой бонусный счёт начислено +{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽!</b> "
+            f"(Баланс: {_fmt_rub(new_bal)} ₽ — смотри в «👤 Личный кабинет»)\n\n"
+            if granted
+            else ""
+        )
         await edit_message(
             session,
             chat_id,
             msg_id,
-            f"✅ <b>Готово{done_name}, всё настроено под тебя!</b>\n\n{t_ov}",
+            f"✅ <b>Готово{done_name}, всё настроено под тебя!</b>\n\n{bonus_line}{t_ov}",
             m_ov,
         )
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Настройки сохранены!"})
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "🎁 +1 000 ₽ начислены!" if granted else "Настройки сохранены!"},
+        )
         return
     elif data == "dg_latest":
         await sb_ensure_subscriber(session, user)
