@@ -656,6 +656,9 @@ def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[st
     markup = {
         "inline_keyboard": [
             [
+                {"text": "🚀 Открыть мини-апп Abhaz Band Hub", "web_app": {"url": f"{MINIAPP_URL}/"}},
+            ],
+            [
                 {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
                 {"text": "🌤 Вело-погода", "callback_data": "ai_q:weather"},
             ],
@@ -665,7 +668,7 @@ def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[st
             ],
             [
                 {"text": "📰 Велодайджест", "callback_data": "dg_menu"},
-                {"text": "🏠 В меню", "callback_data": "nav_overview"},
+                {"text": "🏠 Меню", "callback_data": "nav_overview"},
             ],
         ]
     }
@@ -689,6 +692,113 @@ def detect_weather_city(low_text: str, user_region: str) -> str:
     if explicit:
         return explicit
     return REGION_TO_DEFAULT_WEATHER_CITY.get(user_region or "sochi_abhazia", "gagra")
+
+
+REGION_EXPLICIT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "sochi_abhazia": (
+        "абхаз", "гагр", "пицунд", "сухум", "риц", "мюссер", "псоу", "гудаут", "афон", "очамчир",
+        "сочи", "адлер", "сириус", "имеретин", "красная полян", "красной полян", "поляне", "хост", "дагом",
+    ),
+    "msk": (
+        "москв", "мск", "подмосков", "крылатск", "дмитров", "серпухов", "коломн", "волоколамск", "одинцов", "химк",
+    ),
+    "spb": (
+        "питер", "спб", "петербург", "ленобл", "выборг", "зеленогорск", "пушкин", "гатчин", "кронштадт",
+    ),
+    "krasnodar": (
+        "краснодар", "геленджик", "новоросс", "анап", "горячий ключ", "адыге", "ростов-на-дону", "ростове",
+    ),
+}
+
+REGION_SHORT_ACCUSATIVE: Dict[str, str] = {
+    "sochi_abhazia": "Абхазию / Сочи",
+    "msk": "Москву и МО",
+    "spb": "Санкт-Петербург",
+    "krasnodar": "Краснодар / Юг",
+}
+
+CONCIERGE_MICRO_TIPS: Tuple[str, ...] = (
+    "💡 Не нужно менять город в настройках — просто спроси «погода в Адлере» или «выезды в Москве».",
+    "💡 Все заезды, календарь, кэмпы, GPX-треки и bike-fit удобно смотреть в мини-аппе 🚀 Abhaz Band Hub (кнопка «Экосистема» внизу слева).",
+    "💡 Напиши «Напомни в пятницу в 19:00 про этот выезд» — и я пришлю напоминание в личку.",
+    "💡 Хочешь прикинуть гели на дистанцию? Просто напиши «посчитай питание на 3 часа».",
+    "💡 Полное расписание, маршруты на карте и клубный мерч всегда под рукой в быстром мини-аппе «Экосистема» (синяя кнопка внизу слева).",
+    "💡 Профилем можно управлять прямо в чате: напиши «Зови меня…», «Сделай основным городом Москву» или «Присылай дайджест в 18».",
+)
+_CONCIERGE_TIP_COUNTER: Dict[int, int] = {}
+
+
+def _next_concierge_tip(user_id: int) -> str:
+    idx = _CONCIERGE_TIP_COUNTER.get(user_id, 0)
+    _CONCIERGE_TIP_COUNTER[user_id] = idx + 1
+    return CONCIERGE_MICRO_TIPS[idx % len(CONCIERGE_MICRO_TIPS)]
+
+
+def detect_explicit_region(low_text: str) -> Optional[str]:
+    """Определяет регион из текста запроса (только при явном упоминании города/региона)."""
+    t = (low_text or "").strip().lower()
+    if not t:
+        return None
+    for reg_key, aliases in REGION_EXPLICIT_ALIASES.items():
+        if any(a in t for a in aliases):
+            return reg_key
+    return None
+
+
+def parse_natural_name_change(raw_text: str) -> Optional[str]:
+    """Распознаёт живую просьбу сменить имя (0 токенов Gemini)."""
+    t = (raw_text or "").strip()
+    if not t or len(t) > 70 or "?" in t:
+        return None
+    m = re.match(
+        r"^(?:пожалуйста[,\s]+)?(?:зови\s+меня|называй\s+меня|обращайся\s+ко\s+мне|меня\s+зовут|смени\s+имя\s+на|поменяй\s+имя\s+на)\s+(.+)$",
+        t,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    candidate = m.group(1).strip()
+    ok, clean_n = _is_valid_custom_name(candidate)
+    return clean_n if ok else None
+
+
+def parse_natural_region_change(low_text: str) -> Optional[str]:
+    """Распознаёт живую просьбу переключить основной город/регион (0 токенов Gemini)."""
+    t = (low_text or "").strip().lower()
+    if not t or len(t) > 100 or "?" in t:
+        return None
+    intent_markers = (
+        "я переехал", "переехал в", "переехала в", "теперь живу", "я живу в", "мой город",
+        "сделай основным", "смени город на", "поменяй город на", "переключи город на",
+        "смени регион на", "поменяй регион на", "переключи регион на", "выбери регион",
+        "поставь город", "поставь регион",
+    )
+    if not any(m in t for m in intent_markers):
+        return None
+    return detect_explicit_region(t)
+
+
+def parse_natural_digest_hour_change(low_text: str) -> Optional[int]:
+    """Распознаёт живую просьбу сменить час доставки дайджеста (0 токенов Gemini)."""
+    t = (low_text or "").strip().lower()
+    if not t or len(t) > 90 or "?" in t:
+        return None
+    if not any(w in t for w in ("дайджест", "доставк", "присылай", "рассылк")):
+        return None
+    if not any(w in t for w in ("в ", "на ", "утра", "вечера", "дня", ":00")):
+        return None
+    m = re.search(r"\b(?:в|на)\s*(\d{1,2})(?::00)?\b", t)
+    if not m:
+        m = re.search(r"\b(\d{1,2})(?::00)\b", t)
+    if not m:
+        return None
+    h = int(m.group(1))
+    if "вечер" in t and 1 <= h <= 11:
+        h += 12
+    if h < 0 or h > 23:
+        return None
+    # Подбираем ближайший доступный слот из DIGEST_HOURS = [8, 10, 12, 18, 21]
+    return min(DIGEST_HOURS, key=lambda slot: abs(slot - h))
 
 
 def _wmo_desc(code: Any) -> Tuple[str, str]:
@@ -2846,14 +2956,14 @@ def get_overview_ui(user_name: Optional[str] = None):
     )
     text = (
         header_line +
-        "⚡ <b>Спросить помощника</b> — задай любой вопрос своими словами про выезды, кэмпы, станок или питание;\n"
-        "📰 <b>Велодайджест</b> — новости шоссе и гравела, локальные выезды, станок, железо, питание и акции под твой регион;\n"
-        "📅 <b>Календарь заездов</b> — расписание выездов и событий;\n"
-        "🏕 <b>Ближайшие кэмпы</b> — даты и форматы сборов в Абхазии;\n"
-        "🛠 <b>Полезные фичи</b> — онлайн bike-fit, расчёт давления и инструменты райдера;\n"
-        "🚀 <b>Abhaz Band Hub</b> — полная экосистема клуба в одном окне;\n"
-        "💬 <b>Вопрос организатору (@Piti4)</b> — прямая связь по слотам, кэмпам и вопросам.\n\n"
-        "<i>💡 Со мной можно общаться как удобно: жми кнопки ниже или просто напиши свой вопрос прямо сюда в чат!</i>"
+        "Не обязательно искать в меню — <b>просто напиши мне в чат</b>, например:\n"
+        "• <i>«Где покатать в субботу в Москве?»</i>\n"
+        "• <i>«Погода в Гагре на выходные»</i>\n"
+        "• <i>«Посчитай питание на 100 км»</i>\n"
+        "• <i>«Напомни в пятницу в 19:00 про выезд»</i>\n\n"
+        "🚀 <b>Все заезды, календарь, кэмпы, GPX-треки и фичи</b> удобно смотреть в один тап в нашем быстром мини-аппе "
+        "<b>Abhaz Band Hub</b> (кнопка <b>«Экосистема»</b> внизу слева).\n\n"
+        "<i>А если удобнее кнопками — всё под рукой ниже 👇</i>"
     )
     markup = {
         "inline_keyboard": [
@@ -2925,6 +3035,7 @@ def _build_concierge_reply_keyboard(
     is_outdoor_ride: bool = False,
     weather_city: Optional[str] = None,
     created_reminder_id: Optional[int] = None,
+    quick_switch_region: Optional[str] = None,
 ) -> Dict[str, Any]:
     cur_y, cur_m = get_allowed_months()[0]
     rows: List[List[Dict[str, Any]]] = []
@@ -2949,9 +3060,15 @@ def _build_concierge_reply_keyboard(
     if action == "nutrition":
         rows.append([{"text": "⚡ Открыть калькулятор питания", "callback_data": "nt_start"}])
     elif action == "camps":
-        rows.append([{"text": "🏕 Ближайшие кэмпы Abhaz Band", "callback_data": "nav_camps:0"}])
+        rows.append([
+            {"text": "🏕 Кэмпы", "callback_data": "nav_camps:0"},
+            {"text": "🚀 В мини-аппе", "web_app": {"url": f"{MINIAPP_URL}/?tab=camps"}},
+        ])
     elif action == "calendar":
-        rows.append([{"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{cur_y}:{cur_m}"}])
+        rows.append([
+            {"text": "📅 Календарь", "callback_data": f"nav_cal:{cur_y}:{cur_m}"},
+            {"text": "🚀 В мини-аппе", "web_app": {"url": f"{MINIAPP_URL}/?tab=calendar"}},
+        ])
     elif action == "digest":
         rows.append([{"text": "📰 Настроить велодайджест", "callback_data": "dg_menu"}])
     elif action == "region":
@@ -2961,12 +3078,15 @@ def _build_concierge_reply_keyboard(
     elif action == "piti4":
         rows.append([{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}])
 
-    if include_region_btn and action != "region":
+    if quick_switch_region and quick_switch_region in REGION_SHORT_ACCUSATIVE:
+        acc_lbl = REGION_SHORT_ACCUSATIVE[quick_switch_region]
+        rows.append([{"text": f"📍 Сделать {acc_lbl} основным", "callback_data": f"dg_set_reg_quick:{quick_switch_region}"}])
+    elif include_region_btn and action != "region":
         rows.append([{"text": "📍 Сменить регион", "callback_data": "dg_reg_menu"}])
 
     rows.append([
         {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
-        {"text": "🏠 В меню", "callback_data": "nav_overview"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
     ])
     return {"inline_keyboard": rows}
 
@@ -3052,6 +3172,68 @@ async def handle_concierge_query(
         await send_message(session, chat_id, t_rem, reply_markup=m_rem, message_thread_id=thread_id)
         return
 
+    # Управление профилем живой фразой (0 токенов Gemini)
+    new_nat_name = parse_natural_name_change(query_text)
+    if new_nat_name:
+        await sb_update_subscriber(session, user_id, {"first_name": new_nat_name})
+        await send_message(
+            session,
+            chat_id,
+            f"✅ Договорились, <b>{html.escape(new_nat_name)}</b>! Теперь буду обращаться к тебе именно так.",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
+                        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                    ]
+                ]
+            },
+            message_thread_id=thread_id,
+        )
+        return
+
+    new_nat_reg = parse_natural_region_change(low)
+    if new_nat_reg and new_nat_reg in REGION_LABELS:
+        await sb_update_subscriber(session, user_id, {"region": new_nat_reg})
+        new_reg_lbl = REGION_LABELS[new_nat_reg]
+        def_city = REGION_TO_DEFAULT_WEATHER_CITY.get(new_nat_reg, "gagra")
+        await send_message(
+            session,
+            chat_id,
+            f"📍 Готово! Твой основной регион теперь — <b>{html.escape(new_reg_lbl)}</b>.\n\n"
+            "Теперь я автоматически ищу выезды, вело-погоду и локальный дайджест по нему. "
+            "А если понадобится другой город — просто назови его в вопросе!",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": f"🌤 Погода ({WEATHER_LOCATIONS[def_city]['short']})", "callback_data": f"ai_wx:{def_city}"},
+                        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                    ]
+                ]
+            },
+            message_thread_id=thread_id,
+        )
+        return
+
+    new_nat_hour = parse_natural_digest_hour_change(low)
+    if new_nat_hour is not None:
+        await sb_update_subscriber(session, user_id, {"digest_hour": new_nat_hour, "digest_enabled": True})
+        await send_message(
+            session,
+            chat_id,
+            f"⏰ Готово! Поставил доставку велодайджеста на <b>{new_nat_hour:02d}:00 МСК</b>.",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "📰 Настройки дайджеста", "callback_data": "dg_menu"},
+                        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                    ]
+                ]
+            },
+            message_thread_id=thread_id,
+        )
+        return
+
     # 2. Умный антиспам перед обращением к Gemini
     allowed, _reason, deny_msg = check_concierge_spam(user_id, query_text)
     if not allowed:
@@ -3076,13 +3258,17 @@ async def handle_concierge_query(
     knowledge_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
     recent_digests = await aggregator.sb_list_digests_context(session, limit=16)
 
+    explicit_region = detect_explicit_region(low)
+    effective_region = explicit_region or user_region
+    effective_region_label = REGION_LABELS.get(effective_region, user_region_label)
+
     chat_hist = get_concierge_history(user_id)
     record_concierge_ai_call(user_id, query_text)
     answer_text, action, gap_info, extras, err = await aggregator.answer_concierge_question(
         session=session,
         user_question=query_text,
-        user_region=user_region,
-        user_region_label=user_region_label,
+        user_region=effective_region,
+        user_region_label=effective_region_label,
         user_profiles=user_profiles,
         knowledge_items=knowledge_items,
         recent_digests=recent_digests,
@@ -3090,6 +3276,7 @@ async def handle_concierge_query(
         rides_data=RIDES_DATA,
         chat_history=chat_hist,
         user_name=user_name,
+        explicit_query_region=explicit_region,
     )
 
     if err or not answer_text:
@@ -3144,31 +3331,33 @@ async def handle_concierge_query(
         elif dt_msk:
             rem_extra_note = "\n\n⚠️ <i>Указанное время уже прошло — напиши будущую дату/время по МСК, и я сразу поставлю напоминание.</i>"
 
-    # 4. Петля самообучения: если помощнику не хватило данных — фиксируем пробел
+    # 4. Петля самообучения: если помощнику не хватило данных — фиксируем пробел под фактическим регионом запроса
     if gap_info and gap_info.get("needed") and not created_rem_id:
         await aggregator.sb_log_concierge_gap(
             session=session,
             user_id=user_id,
             username=user.get("username") or "",
-            region=user_region,
+            region=effective_region,
             question=query_text,
             reason_type=gap_info.get("reason_type") or "knowledge",
             reason_note=gap_info.get("reason_note") or "",
         )
 
     is_outdoor = bool(extras.get("is_outdoor_ride")) if isinstance(extras, dict) else False
-    # Приоритет города для кнопки погоды: 1) явно названный в запросе -> 2) определённый консьержем (с учётом диалога) -> 3) регион пользователя
+    # Приоритет города для кнопки погоды: 1) явно названный в запросе -> 2) определённый консьержем (с учётом диалога) -> 3) активный регион
     eff_weather_city = (
         detect_explicit_weather_city(low)
         or (extras.get("weather_city") if isinstance(extras, dict) else None)
-        or REGION_TO_DEFAULT_WEATHER_CITY.get(user_region, "gagra")
+        or REGION_TO_DEFAULT_WEATHER_CITY.get(effective_region, "gagra")
     )
 
     is_geo_q = any(
         w in low
         for w in ("выезд", "заезд", "суббот", "воскрес", "выходн", "клуб", "город", "регион", "акци", "скидк", "коферайд", "где кат")
     )
-    footer = "\n\n<i>💬 Можешь уточнить вопрос текстом прямо сюда в чат или воспользоваться кнопками ниже.</i>"
+    quick_switch_reg = explicit_region if (explicit_region and explicit_region != user_region) else None
+    micro_tip = _next_concierge_tip(user_id)
+    footer = f"\n\n<i>{html.escape(micro_tip)}</i>"
     full_reply = f"⚡ <b>Помощник Abhaz Band</b>\n\n{html.escape(answer_text)}{rem_extra_note}{footer}"
     await send_message(
         session,
@@ -3180,6 +3369,7 @@ async def handle_concierge_query(
             is_outdoor_ride=is_outdoor,
             weather_city=eff_weather_city,
             created_reminder_id=created_rem_id,
+            quick_switch_region=quick_switch_reg,
         ),
         message_thread_id=thread_id,
     )
@@ -3785,7 +3975,7 @@ def get_calendar_ui(year: int, month: int):
         markup["inline_keyboard"].append(row)
 
     markup["inline_keyboard"].append([
-        {"text": "🏠 Обзор", "callback_data": "nav_overview"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
         {"text": "🗺 Полный календарь →", "web_app": {"url": f"{MINIAPP_URL}/?tab=calendar"}},
     ])
 
@@ -3829,7 +4019,7 @@ def get_ride_ui(date_str: str):
 
 def get_camps_ui(idx: int):
     if not CAMPS_DATA:
-        return "Данные кэмпов загружаются...", {"inline_keyboard": [[{"text": "🏠 Обзор", "callback_data": "nav_overview"}]]}
+        return "Данные кэмпов загружаются...", {"inline_keyboard": [[{"text": "🏠 Меню", "callback_data": "nav_overview"}]]}
 
     idx = idx % len(CAMPS_DATA)
     camp = CAMPS_DATA[idx]
@@ -6294,6 +6484,35 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_ui, m_ui = get_digest_settings_ui(sub)
         await edit_message(session, chat_id, msg_id, t_ui, m_ui)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Регион: {REGION_LABELS.get(new_reg, new_reg)}"})
+        return
+    elif data.startswith("dg_set_reg_quick:"):
+        new_reg = data.split(":", 1)[1].strip().lower()
+        if new_reg in REGION_LABELS:
+            await sb_ensure_subscriber(session, user)
+            await sb_update_subscriber(session, user_id, {"region": new_reg})
+            reg_lbl = REGION_LABELS[new_reg]
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"📍 Основной регион: {reg_lbl}!", "show_alert": False},
+            )
+            await send_message(
+                session,
+                chat_id,
+                f"📍 <b>Основной регион обновлён:</b> {html.escape(reg_lbl)}\n"
+                "Теперь локальные выезды, вело-погода и дайджест будут подбираться по нему автоматически.",
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "🚀 Открыть Экосистему", "web_app": {"url": f"{MINIAPP_URL}/"}},
+                            {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                        ]
+                    ]
+                },
+                message_thread_id=thread_id,
+            )
+        else:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data == "ob_skip":
         sub = await sb_ensure_subscriber(session, user)
