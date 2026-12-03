@@ -613,6 +613,65 @@ def is_weather_query(low_text: str) -> bool:
     return any(w in t for w in ("погод", "прогноз", "дожд", "ветер", "ветр", "температур", "градус", "осадк"))
 
 
+def is_capabilities_query(low_text: str) -> bool:
+    """Определяет прямой вопрос о возможностях бота (0 токенов Gemini — стабильный развёрнутый ответ)."""
+    t = re.sub(r"[?!.,:;()\"'«»]+", " ", (low_text or "").strip().lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t or len(t) > 55:
+        return False
+    triggers = (
+        "что ты умеешь",
+        "что умеешь",
+        "что умеет бот",
+        "что ты можешь",
+        "чем можешь помочь",
+        "чем ты можешь помочь",
+        "чем поможешь",
+        "твои функции",
+        "твои возможности",
+        "какие у тебя функции",
+        "расскажи о себе",
+        "как тобой пользоваться",
+        "как пользоваться ботом",
+    )
+    if any(tr in t for tr in triggers):
+        return True
+    return t in ("помощь", "help", "возможности", "функции", "инструкция")
+
+
+def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[str, Dict[str, Any]]:
+    clean_n = _clean_display_name(user_name)
+    greet = f"{html.escape(clean_n)}, вот" if clean_n else "Вот"
+    text = (
+        f"⚡ <b>Что умеет Abhaz Band Hub</b>\n\n"
+        f"{greet} всё, чем я могу быть тебе полезен прямо здесь:\n\n"
+        f"• <b>🤖 ИИ-помощник (консьерж)</b> — просто пиши вопросы в чат своими словами: подберу выезды по твоему региону ({html.escape(region_label)}), онлайн-гонки, кэмпы и отвечу по базе клуба со ссылками.\n"
+        "• <b>🌤 Живая вело-погода</b> — температура, ветер, риск дождя и совет по экипировке для Гагры, Адлера, Сочи, Красной Поляны, Москвы, СПб и Краснодара.\n"
+        "• <b>🔔 Персональные напоминания в личку</b> — нажми «Напомнить» в календаре заездов или просто напиши: <i>«Напомни в пятницу в 18:00 про выезд»</i>.\n"
+        "• <b>📰 Персональный велодайджест</b> — новости шоссе и гравела, железо, питание, клубы региона и акции в удобный тебе час по МСК.\n"
+        "• <b>⚡ Калькулятор питания</b> — за 15 секунд посчитает гели и углеводы на гонку, заезд или кэмп.\n"
+        "• <b>📅 Календарь, кэмпы и Abhaz Band Hub</b> — расписание выездов и сборов в Абхазии, bike-fit, давление в шинах и подбор велосипедов LifeRideLife.\n\n"
+        "<i>💬 Пробуй прямо сейчас — жми любую кнопку ниже или просто напиши свой вопрос в чат!</i>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": "⚡ Быстрые запросы", "callback_data": "ai_menu"},
+                {"text": "🌤 Вело-погода", "callback_data": "ai_q:weather"},
+            ],
+            [
+                {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+                {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
+            ],
+            [
+                {"text": "📰 Велодайджест", "callback_data": "dg_menu"},
+                {"text": "🏠 В меню", "callback_data": "nav_overview"},
+            ],
+        ]
+    }
+    return text, markup
+
+
 def detect_explicit_weather_city(low_text: str) -> Optional[str]:
     """Возвращает код города ТОЛЬКО если он явно упомянут в тексте запроса, иначе None."""
     t = (low_text or "").strip().lower()
@@ -679,9 +738,37 @@ def build_weather_keyboard(current_city: str) -> Dict[str, Any]:
     return {"inline_keyboard": rows}
 
 
-async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[Optional[str], Optional[str]]:
-    """Получает живой вело-прогноз через бесплатный Open-Meteo API (0 токенов Gemini)."""
-    meta = WEATHER_LOCATIONS.get(city_key) or WEATHER_LOCATIONS["gagra"]
+WEATHER_CACHE: Dict[str, Tuple[float, str]] = {}
+WEATHER_CACHE_TTL_SEC = 900.0  # 15 минут
+WEATHER_HTTP_HEADERS = {
+    "User-Agent": "AbhazBandHubBot/1.0 (https://t.me/AbhazBand_bot)",
+    "Accept": "application/json",
+}
+
+
+def _wttr_code_emoji(code_raw: Any) -> str:
+    try:
+        c = int(code_raw)
+    except (TypeError, ValueError):
+        return "🌤"
+    if c == 113:
+        return "☀️"
+    if c == 116:
+        return "⛅"
+    if c in (119, 122):
+        return "☁️"
+    if c in (143, 248, 260):
+        return "🌫"
+    if c in (200, 386, 389, 392, 395):
+        return "⛈"
+    if c in (179, 182, 185, 227, 230, 323, 326, 329, 332, 335, 338, 368, 371):
+        return "❄️"
+    if c in (176, 263, 266, 293, 296, 353):
+        return "🌦"
+    return "🌧"
+
+
+async def _fetch_weather_open_meteo(session: ClientSession, meta: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     params = {
         "latitude": meta["lat"],
         "longitude": meta["lon"],
@@ -693,7 +780,7 @@ async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[
     }
     url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
     try:
-        async with session.get(url, timeout=12) as resp:
+        async with session.get(url, headers=WEATHER_HTTP_HEADERS, timeout=10) as resp:
             if resp.status != 200:
                 return None, f"Open-Meteo HTTP {resp.status}"
             data = await resp.json()
@@ -720,7 +807,6 @@ async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[
         wind_part = f", ветер {float(c_wind):.1f} м/с" if c_wind is not None else ""
         lines.append(f"<b>Сейчас:</b> {c_em} {round(float(c_temp)):+d}°C{app_part} • {c_desc}{wind_part}\n")
 
-    # Выбираем: сегодня (0), завтра (1), и ближайшие Сб/Вс (без дублей)
     selected_indices: List[int] = []
     for idx, ds in enumerate(dates):
         try:
@@ -746,7 +832,6 @@ async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[
         except Exception:
             continue
 
-    # Практический велосовет по завтрашнему (или сегодняшнему) дню
     tip_idx = 1 if len(t_maxs) > 1 else 0
     if tip_idx < len(t_maxs) and t_maxs[tip_idx] is not None:
         tip_t = float(t_maxs[tip_idx])
@@ -756,6 +841,82 @@ async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[
 
     lines.append("\n<i>Выбери другой город кнопкой ниже или напиши вопрос помощнику:</i>")
     return "\n".join(lines), None
+
+
+async def _fetch_weather_wttr(session: ClientSession, meta: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Резервный источник вело-погоды через wttr.in (если Open-Meteo недоступен или дал 429)."""
+    url = f"https://wttr.in/{meta['lat']},{meta['lon']}?format=j1&lang=ru"
+    try:
+        async with session.get(url, headers=WEATHER_HTTP_HEADERS, timeout=10) as resp:
+            if resp.status != 200:
+                return None, f"wttr.in HTTP {resp.status}"
+            data = await resp.json(content_type=None)
+    except Exception as exc:
+        return None, f"Ошибка wttr.in: {exc}"
+
+    cur_list = data.get("current_condition") or []
+    cur = cur_list[0] if cur_list else {}
+    days = data.get("weather") or []
+
+    c_em = _wttr_code_emoji(cur.get("weatherCode"))
+    ru_desc_list = cur.get("lang_ru") or cur.get("weatherDesc") or []
+    c_desc = (ru_desc_list[0].get("value") if ru_desc_list and isinstance(ru_desc_list[0], dict) else "") or "Переменная погода"
+    c_temp = cur.get("temp_C")
+    c_app = cur.get("FeelsLikeC")
+    c_wind_kmh = cur.get("windspeedKmph")
+
+    lines = [f"🌤 <b>Вело-погода — {html.escape(meta['title'])}</b>\n"]
+    if c_temp is not None:
+        app_part = f" (ощущ. {round(float(c_app)):+d}°)" if c_app is not None else ""
+        wind_part = f", ветер {float(c_wind_kmh) / 3.6:.1f} м/с" if c_wind_kmh is not None else ""
+        lines.append(f"<b>Сейчас:</b> {c_em} {round(float(c_temp)):+d}°C{app_part} • {html.escape(c_desc)}{wind_part}\n")
+
+    lines.append("<b>Прогноз на ближайшие дни:</b>")
+    tip_t, tip_r, tip_w = 15.0, 0, 0.0
+    for idx, day in enumerate(days[:3]):
+        try:
+            d_obj = datetime.date.fromisoformat(day.get("date") or "")
+            day_tag = "Сегодня" if idx == 0 else ("Завтра" if idx == 1 else f"{_RU_SHORT_WD[d_obj.weekday()]}, {d_obj.strftime('%d.%m')}")
+            tmax = round(float(day.get("maxtempC", 0)))
+            tmin = round(float(day.get("mintempC", 0)))
+            hourly = day.get("hourly") or []
+            rain = max((int(h.get("chanceofrain", 0) or 0) for h in hourly), default=0)
+            wind = max((float(h.get("windspeedKmph", 0) or 0) / 3.6 for h in hourly), default=0.0)
+            mid_code = (hourly[len(hourly) // 2].get("weatherCode") if hourly else 116)
+            em = _wttr_code_emoji(mid_code)
+            lines.append(f"• <b>{day_tag}:</b> {em} {tmin:+d}…{tmax:+d}°C • 💧 {rain}% • 💨 {wind:.0f} м/с")
+            if idx == 1 or (idx == 0 and len(days) == 1):
+                tip_t, tip_r, tip_w = float(tmax), rain, wind
+        except Exception:
+            continue
+
+    lines.append(f"\n🚴 <b>Экипировка:</b> {html.escape(_cycling_weather_tip(tip_t, tip_r, tip_w))}")
+    lines.append("\n<i>Выбери другой город кнопкой ниже или напиши вопрос помощнику:</i>")
+    return "\n".join(lines), None
+
+
+async def fetch_cycling_weather(session: ClientSession, city_key: str) -> Tuple[Optional[str], Optional[str]]:
+    """Получает живой вело-прогноз: кэш 15 мин -> Open-Meteo -> резерв wttr.in (0 токенов Gemini)."""
+    eff_key = city_key if city_key in WEATHER_LOCATIONS else "gagra"
+    now = time.monotonic()
+    cached = WEATHER_CACHE.get(eff_key)
+    if cached and (now - cached[0]) < WEATHER_CACHE_TTL_SEC:
+        return cached[1], None
+
+    meta = WEATHER_LOCATIONS[eff_key]
+    txt, err1 = await _fetch_weather_open_meteo(session, meta)
+    if txt:
+        WEATHER_CACHE[eff_key] = (now, txt)
+        return txt, None
+
+    logging.warning(f"Open-Meteo fallback ({eff_key}): {err1} -> trying wttr.in")
+    txt2, err2 = await _fetch_weather_wttr(session, meta)
+    if txt2:
+        WEATHER_CACHE[eff_key] = (now, txt2)
+        return txt2, None
+
+    logging.warning(f"Weather all providers failed ({eff_key}): {err1} | {err2}")
+    return None, f"{err1}; {err2}"
 
 
 # ==================== ОКНО КАЛЕНДАРЯ (4 МЕСЯЦА ВПЕРЁД) ====================
@@ -2853,6 +3014,11 @@ async def handle_concierge_query(
         await send_message(session, chat_id, t_dg, reply_markup=m_dg, message_thread_id=thread_id)
         return
 
+    if is_capabilities_query(low):
+        t_cap, m_cap = get_capabilities_ui(user_name, user_region_label)
+        await send_message(session, chat_id, t_cap, reply_markup=m_cap, message_thread_id=thread_id)
+        return
+
     if is_weather_query(low):
         city_key = detect_weather_city(low, user_region)
         try:
@@ -2870,6 +3036,16 @@ async def handle_concierge_query(
             )
             return
         logging.warning(f"Weather fetch failed ({city_key}): {wx_err}")
+        c_title = WEATHER_LOCATIONS.get(city_key, WEATHER_LOCATIONS["gagra"])["title"]
+        await send_message(
+            session,
+            chat_id,
+            f"⚠️ <b>Не удалось загрузить прогноз для {html.escape(c_title)}</b> — погодные сервисы временно не отвечают.\n\n"
+            "Попробуй нажать на город ниже через пару секунд:",
+            reply_markup=build_weather_keyboard(city_key),
+            message_thread_id=thread_id,
+        )
+        return
 
     if any(p in low for p in ("мои напоминани", "список напоминан", "покажи напоминан", "какие напоминан")):
         t_rem, m_rem = await build_user_reminders_ui(session, user_id)
@@ -5142,10 +5318,25 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         city_key = data.split(":", 1)[1].strip().lower()
         if city_key not in WEATHER_LOCATIONS:
             city_key = "gagra"
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Прогноз: {WEATHER_LOCATIONS[city_key]['short']}"})
-        wx_text, _ = await fetch_cycling_weather(session, city_key)
+        wx_text, wx_err = await fetch_cycling_weather(session, city_key)
         if wx_text:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Прогноз: {WEATHER_LOCATIONS[city_key]['short']}"})
             await edit_message(session, chat_id, msg_id, wx_text, build_weather_keyboard(city_key))
+        else:
+            logging.warning(f"ai_wx callback failed ({city_key}): {wx_err}")
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "Погодный сервис временно не отвечает, попробуй через пару секунд.", "show_alert": True},
+            )
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"⚠️ <b>Не удалось загрузить прогноз ({html.escape(WEATHER_LOCATIONS[city_key]['title'])})</b> — серверы погоды временно не отвечают.\n\n"
+                "Нажми на нужный город ниже, чтобы повторить:",
+                build_weather_keyboard(city_key),
+            )
         return
     elif data == "rem_list":
         await sb_ensure_subscriber(session, user)
