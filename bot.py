@@ -341,6 +341,16 @@ PENDING_INPUT: Dict[Any, Dict[str, Any]] = {}
 PENDING_ROLLBACK: Dict[int, str] = {}
 PENDING_ONBOARDING_NAME: Dict[int, Dict[str, Any]] = {}
 ONBOARDING_NAME_TTL_SEC = 900.0  # 15 минут
+PENDING_BUDDY_INPUT: Dict[int, Dict[str, Any]] = {}
+BUDDY_INPUT_TTL_SEC = 900.0  # 15 минут
+RIDE_BUDDIES_MAX_ACTIVE = 3
+BUDDY_JOINED_CACHE: set = set()
+BUDDY_DISC_META: Dict[str, Tuple[str, str]] = {
+    "road": ("🛣️", "Шоссе"),
+    "gravel": ("🪨", "Гравел"),
+    "mtb": ("🚵", "МТБ"),
+    "all": ("🚴", "Любой формат"),
+}
 
 
 def _clean_display_name(raw_name: Optional[str]) -> str:
@@ -637,6 +647,31 @@ def is_capabilities_query(low_text: str) -> bool:
     if any(tr in t for tr in triggers):
         return True
     return t in ("помощь", "help", "возможности", "функции", "инструкция")
+
+
+def is_buddy_query(low_text: str) -> bool:
+    """Определяет запрос на поиск компаньона / попутчика для выезда (0 токенов Gemini)."""
+    t = (low_text or "").strip().lower()
+    if not t or len(t) > 140:
+        return False
+    return any(
+        kw in t
+        for kw in (
+            "компаньон",
+            "попутчик",
+            "напарник",
+            "с кем покат",
+            "с кем кат",
+            "ищу компани",
+            "найти компани",
+            "покататься вместе",
+            "покатать вместе",
+            "вместе покат",
+            "вместе кат",
+            "компанию на выезд",
+            "компанию покат",
+        )
+    )
 
 
 def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[str, Dict[str, Any]]:
@@ -2529,6 +2564,7 @@ async def digest_scheduler_loop():
                 if last_cleanup_day != now_msk.date():
                     await sb_cleanup_old_digests(session)
                     await aggregator.sb_cleanup_past_events(session)
+                    await aggregator.sb_cleanup_past_ride_buddies(session)
                     last_cleanup_day = now_msk.date()
         except Exception as exc:
             logging.error(f"Ошибка digest_scheduler_loop: {exc}")
@@ -2795,6 +2831,349 @@ async def build_user_reminders_ui(session: ClientSession, user_id: int) -> Tuple
     return "\n".join(lines), {"inline_keyboard": kb_rows}
 
 
+
+def _format_buddy_date_label(date_iso: str) -> str:
+    try:
+        d_obj = datetime.date.fromisoformat(str(date_iso)[:10])
+    except Exception:
+        return str(date_iso or "")
+    today = datetime.datetime.now(MSK_TZ).date()
+    wd = _RU_SHORT_WD[d_obj.weekday()]
+    dd_mm = d_obj.strftime("%d.%m")
+    if d_obj == today:
+        return f"Сегодня ({wd}, {dd_mm})"
+    if d_obj == today + datetime.timedelta(days=1):
+        return f"Завтра ({wd}, {dd_mm})"
+    return f"{wd}, {dd_mm}"
+
+
+def _format_buddy_short_date(date_iso: str) -> str:
+    try:
+        d_obj = datetime.date.fromisoformat(str(date_iso)[:10])
+        return d_obj.strftime("%d.%m")
+    except Exception:
+        return str(date_iso or "")[:5]
+
+
+async def _find_upcoming_club_rides_hint(session: ClientSession, region: str) -> List[str]:
+    """Ищет ближайшие клубные/региональные выезды на 7 дней вперёд, чтобы сразу подсказать готовую компанию."""
+    today = datetime.datetime.now(MSK_TZ).date()
+    week_end = today + datetime.timedelta(days=7)
+    hints: List[str] = []
+    seen = set()
+
+    if region == "sochi_abhazia":
+        if not RIDES_DATA:
+            await load_remote_data()
+        for dk in sorted(RIDES_DATA.keys()):
+            try:
+                d_obj = datetime.date.fromisoformat(dk)
+            except Exception:
+                continue
+            if today <= d_obj <= week_end:
+                r = RIDES_DATA[dk]
+                sig = r.get("title")
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                hints.append(f"• <b>{html.escape(_format_buddy_date_label(dk))}</b> — {html.escape(r.get('title') or '')} (Abhaz Band)")
+                if len(hints) >= 2:
+                    break
+
+    if len(hints) < 2:
+        ev_items = await aggregator.sb_list_upcoming_events(session, region=region, limit=12)
+        for ev in ev_items:
+            if (ev.get("region") or "all") != region:
+                continue
+            if (ev.get("discipline") or "") == "online":
+                continue
+            ev_d = ev.get("event_date")
+            if ev_d:
+                try:
+                    d_obj = datetime.date.fromisoformat(str(ev_d)[:10])
+                    if not (today <= d_obj <= week_end):
+                        continue
+                except Exception:
+                    pass
+            title = (ev.get("title") or "").strip()
+            if not title or title in seen:
+                continue
+            seen.add(title)
+            d_lbl = _format_buddy_date_label(ev_d) if ev_d else (ev.get("date_display") or "скоро")
+            hints.append(f"• <b>{html.escape(str(d_lbl))}</b> — {html.escape(title)}")
+            if len(hints) >= 2:
+                break
+    return hints
+
+
+async def build_buddies_board_ui(
+    session: ClientSession,
+    user_id: int,
+    region: str,
+) -> Tuple[str, Dict[str, Any]]:
+    """Главный экран «🤝 Найти компаньона» для выбранного региона."""
+    eff_reg = region if region in REGION_LABELS else "sochi_abhazia"
+    reg_label = REGION_LABELS.get(eff_reg, REGION_LABELS["sochi_abhazia"])
+    buddies = await aggregator.sb_list_ride_buddies(session, region=eff_reg, limit=12)
+    club_hints = await _find_upcoming_club_rides_hint(session, eff_reg)
+
+    lines = [f"🤝 <b>Найти компаньона — {html.escape(reg_label)}</b>\n"]
+    if club_hints:
+        lines.append("<b>🔥 Ближайшие выезды в регионе (там уже будет компания):</b>")
+        lines.extend(club_hints)
+        lines.append("")
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if buddies:
+        lines.append(f"<b>🚴 Ищут компанию сейчас ({len(buddies)}):</b>")
+        for b in buddies[:8]:
+            bid = int(b["id"])
+            b_uid = int(b.get("user_id") or 0)
+            b_name = _clean_display_name(b.get("display_name") or "Райдер") or "Райдер"
+            d_em, d_lbl = BUDDY_DISC_META.get(b.get("discipline") or "road", ("🚴", "Выезд"))
+            dt_lbl = _format_buddy_date_label(b.get("ride_date") or "")
+            det = (b.get("details") or "").strip()
+            own_mark = " <i>(твоя заявка)</i>" if b_uid == user_id else ""
+            lines.append(
+                f"• {d_em} <b>{html.escape(dt_lbl)}</b> • {html.escape(b_name)}{own_mark}\n"
+                f"  <i>{html.escape(det)}</i>"
+            )
+            short_d = _format_buddy_short_date(b.get("ride_date") or "")
+            if b_uid == user_id:
+                kb_rows.append([{"text": f"🗑 Снять мою ({short_d} • {d_lbl})", "callback_data": f"bd_del:{bid}:{eff_reg}"}])
+            else:
+                kb_rows.append([{"text": f"👋 Поеду с {b_name[:18]} ({short_d} • {d_em})", "callback_data": f"bd_join:{bid}"}])
+    else:
+        lines.append(
+            "Пока активных заявок на совместный выезд в этом регионе нет.\n"
+            "Оставь свою за 10 секунд — и как только кто-то в этом регионе тоже соберётся на эту дату, "
+            "<b>я автоматически пришлю обоим уведомление в личку!</b>"
+        )
+
+    kb_rows.append([{"text": "➕ Оставить заявку на выезд", "callback_data": f"bd_new:{eff_reg}"}])
+    kb_rows.append([
+        {"text": "📋 Мои заявки", "callback_data": "bd_mine"},
+        {"text": "📍 Другой регион", "callback_data": "bd_reg_menu"},
+    ])
+    kb_rows.append([
+        {"text": "⚡ Помощник", "callback_data": "ai_menu"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+async def build_my_buddies_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+    items = await aggregator.sb_list_ride_buddies(session, user_id=user_id, limit=10)
+    if not items:
+        return (
+            "📋 <b>Мои заявки на совместный выезд</b>\n\n"
+            "У тебя пока нет активных заявок.\n"
+            "Создай заявку — и бот сам подберёт попутчиков по твоему городу и дате!",
+            {
+                "inline_keyboard": [
+                    [{"text": "🤝 Найти компаньона", "callback_data": "bd_board_me"}],
+                    [{"text": "🏠 Меню", "callback_data": "nav_overview"}],
+                ]
+            },
+        )
+    lines = [f"📋 <b>Мои активные заявки ({len(items)})</b>\n"]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for b in items:
+        bid = int(b["id"])
+        reg_lbl = REGION_LABELS.get(b.get("region") or "", b.get("region") or "")
+        d_em, d_lbl = BUDDY_DISC_META.get(b.get("discipline") or "road", ("🚴", "Выезд"))
+        dt_lbl = _format_buddy_date_label(b.get("ride_date") or "")
+        lines.append(
+            f"• {d_em} <b>{html.escape(dt_lbl)}</b> • {html.escape(reg_lbl)}\n"
+            f"  <i>{html.escape((b.get('details') or '').strip())}</i>"
+        )
+        short_d = _format_buddy_short_date(b.get("ride_date") or "")
+        kb_rows.append([{"text": f"🗑 Снять ({short_d} • {d_lbl})", "callback_data": f"bd_del_mine:{bid}"}])
+    kb_rows.append([
+        {"text": "🤝 К списку попутчиков", "callback_data": "bd_board_me"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+def build_buddy_region_ui(current_region: str) -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "📍 <b>Выбери регион для поиска компаньона</b>\n\n"
+        "Показать попутчиков или оставить заявку можно в любом регионе — менять основной город в профиле не обязательно:"
+    )
+    rows = [
+        [
+            {
+                "text": f"{'✅ ' if key == current_region else ''}{label}",
+                "callback_data": f"bd_board:{key}",
+            }
+        ]
+        for key, label in DIGEST_REGIONS
+    ]
+    rows.append([{"text": "🏠 Меню", "callback_data": "nav_overview"}])
+    return text, {"inline_keyboard": rows}
+
+
+def build_buddy_date_ui(region: str) -> Tuple[str, Dict[str, Any]]:
+    reg_lbl = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
+    today = datetime.datetime.now(MSK_TZ).date()
+    date_btns: List[Dict[str, Any]] = []
+    for offset in range(6):
+        d = today + datetime.timedelta(days=offset)
+        d_iso = d.isoformat()
+        date_btns.append({"text": _format_buddy_date_label(d_iso), "callback_data": f"bd_date:{d_iso}"})
+    rows: List[List[Dict[str, Any]]] = [
+        date_btns[0:2],
+        date_btns[2:4],
+        date_btns[4:6],
+        [{"text": "❌ Отмена", "callback_data": f"bd_board:{region}"}],
+    ]
+    text = (
+        f"➕ <b>Новая заявка на выезд — {html.escape(reg_lbl)}</b>\n\n"
+        "<b>Шаг 1 из 3 — На какой день планируешь выезд?</b>"
+    )
+    return text, {"inline_keyboard": rows}
+
+
+def build_buddy_disc_ui(region: str, ride_date_iso: str) -> Tuple[str, Dict[str, Any]]:
+    reg_lbl = REGION_LABELS.get(region, REGION_LABELS["sochi_abhazia"])
+    dt_lbl = _format_buddy_date_label(ride_date_iso)
+    text = (
+        f"➕ <b>Новая заявка — {html.escape(reg_lbl)} • {html.escape(dt_lbl)}</b>\n\n"
+        "<b>Шаг 2 из 3 — На чём поедешь?</b>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": "🛣️ Шоссе", "callback_data": "bd_disc:road"},
+                {"text": "🪨 Гравел", "callback_data": "bd_disc:gravel"},
+            ],
+            [
+                {"text": "🚵 МТБ", "callback_data": "bd_disc:mtb"},
+                {"text": "🚴 Любой формат", "callback_data": "bd_disc:all"},
+            ],
+            [{"text": "❌ Отмена", "callback_data": f"bd_board:{region}"}],
+        ]
+    }
+    return text, markup
+
+
+def _format_user_contact_html(user_id: int, display_name: str, username: str) -> str:
+    clean_n = html.escape(_clean_display_name(display_name) or "Райдер")
+    clean_u = (username or "").strip().lstrip("@")
+    if clean_u:
+        return f"<b>{clean_n}</b> (@{html.escape(clean_u)})"
+    return f'<a href="tg://user?id={int(user_id)}"><b>{clean_n}</b></a>'
+
+
+async def _finalize_buddy_request(
+    session: ClientSession,
+    chat_id: int,
+    user: dict,
+    state: Dict[str, Any],
+    details_text: str,
+    thread_id: Optional[int] = None,
+) -> None:
+    user_id = int(user.get("id") or chat_id)
+    sub = await sb_ensure_subscriber(session, user)
+    display_name = _get_user_display_name(sub, user) or "Райдер"
+    username = (user.get("username") or "").strip().lstrip("@")
+    region = state.get("region") or (sub.get("region") if sub else None) or "sochi_abhazia"
+    discipline = state.get("discipline") or "road"
+    ride_date_iso = state.get("ride_date") or datetime.datetime.now(MSK_TZ).date().isoformat()
+
+    saved, err = await aggregator.sb_add_ride_buddy(
+        session=session,
+        user_id=user_id,
+        chat_id=chat_id,
+        display_name=display_name,
+        username=username,
+        region=region,
+        discipline=discipline,
+        ride_date_iso=ride_date_iso,
+        details=details_text,
+    )
+    if not saved:
+        await send_message(
+            session,
+            chat_id,
+            f"⚠️ Не удалось сохранить заявку: <code>{html.escape(err[:160])}</code>",
+            reply_markup={"inline_keyboard": [[{"text": "🤝 К попутчикам", "callback_data": f"bd_board:{region}"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+
+    new_bid = int(saved["id"])
+    reg_lbl = REGION_LABELS.get(region, region)
+    d_em, d_lbl = BUDDY_DISC_META.get(discipline, ("🚴", "Выезд"))
+    dt_lbl = _format_buddy_date_label(ride_date_iso)
+    short_d = _format_buddy_short_date(ride_date_iso)
+
+    # Авто-матчинг: ищем других райдеров в том же регионе на ту же дату с совместимым профилем
+    matches = await aggregator.sb_find_buddy_matches(
+        session=session,
+        region=region,
+        discipline=discipline,
+        ride_date_iso=ride_date_iso,
+        exclude_user_id=user_id,
+    )
+
+    kb_author: List[List[Dict[str, Any]]] = []
+    if matches:
+        match_lines = ["\n🔥 <b>Авто-матчинг! На этот день уже есть попутчики:</b>"]
+        for m in matches[:5]:
+            m_id = int(m["id"])
+            m_name = _clean_display_name(m.get("display_name") or "Райдер") or "Райдер"
+            m_em, _ = BUDDY_DISC_META.get(m.get("discipline") or "road", ("🚴", "Выезд"))
+            match_lines.append(f"• {m_em} <b>{html.escape(m_name)}</b>: <i>{html.escape((m.get('details') or '').strip())}</i>")
+            kb_author.append([{"text": f"👋 Поеду с {m_name[:18]} ({short_d})", "callback_data": f"bd_join:{m_id}"}])
+
+            # Отправляем проактивный пуш-матч уже ждущему райдеру
+            m_chat = int(m.get("chat_id") or m.get("user_id") or 0)
+            if m_chat:
+                push_kb: List[List[Dict[str, Any]]] = [
+                    [{"text": f"👋 Поеду с {display_name[:18]} ({short_d})", "callback_data": f"bd_join:{new_bid}"}],
+                    [{"text": "🤝 Все попутчики", "callback_data": f"bd_board:{region}"}],
+                ]
+                try:
+                    await send_message(
+                        session,
+                        m_chat,
+                        f"🤝 <b>Нашёлся попутчик на {html.escape(dt_lbl)}!</b>\n\n"
+                        f"• Регион: <b>{html.escape(reg_lbl)}</b> • {d_em} {html.escape(d_lbl)}\n"
+                        f"• Райдер: <b>{html.escape(display_name)}</b>\n"
+                        f"• Детали: <i>{html.escape(details_text.strip()[:280])}</i>\n\n"
+                        "Нажми кнопку ниже, чтобы обменяться контактами и договориться о старте 👇",
+                        reply_markup={"inline_keyboard": push_kb},
+                    )
+                except Exception as exc:
+                    logging.warning(f"buddy auto-match push error ({m_chat}): {exc}")
+        match_block = "\n".join(match_lines)
+    else:
+        match_block = (
+            f"\n<i>🔔 Как только кто-то ещё в регионе «{html.escape(reg_lbl)}» соберётся на {html.escape(dt_lbl)} — "
+            "я сразу пришлю тебе уведомление в личку!</i>"
+        )
+
+    kb_author.append([
+        {"text": "🤝 Все попутчики", "callback_data": f"bd_board:{region}"},
+        {"text": "🗑 Снять заявку", "callback_data": f"bd_del:{new_bid}:{region}"},
+    ])
+    kb_author.append([{"text": "🏠 Меню", "callback_data": "nav_overview"}])
+
+    await send_message(
+        session,
+        chat_id,
+        f"✅ <b>Заявка на совместный выезд опубликована!</b>\n\n"
+        f"• Дата: <b>{html.escape(dt_lbl)}</b>\n"
+        f"• Регион: <b>{html.escape(reg_lbl)}</b> • {d_em} {html.escape(d_lbl)}\n"
+        f"• Детали: <i>{html.escape(details_text.strip()[:280])}</i>"
+        f"{match_block}",
+        reply_markup={"inline_keyboard": kb_author},
+        message_thread_id=thread_id,
+    )
+
+
 async def user_reminders_loop():
     """Фоновый цикл отправки персональных напоминаний пользователям (проверка раз в 60 сек)."""
     await asyncio.sleep(20)
@@ -3017,8 +3396,11 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
                 {"text": "⚡ Питание на заезд", "callback_data": "ai_q:nutrition"},
             ],
             [
-                {"text": "🏕 Кэмпы Abhaz Band", "callback_data": "ai_q:camps"},
+                {"text": "🤝 Найти компаньона", "callback_data": "bd_board_me"},
                 {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+            ],
+            [
+                {"text": "🏕 Кэмпы Abhaz Band", "callback_data": "ai_q:camps"},
             ],
             [
                 {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
@@ -3170,6 +3552,12 @@ async def handle_concierge_query(
     if any(p in low for p in ("мои напоминани", "список напоминан", "покажи напоминан", "какие напоминан")):
         t_rem, m_rem = await build_user_reminders_ui(session, user_id)
         await send_message(session, chat_id, t_rem, reply_markup=m_rem, message_thread_id=thread_id)
+        return
+
+    if is_buddy_query(low):
+        target_reg = detect_explicit_region(low) or user_region
+        t_bd, m_bd = await build_buddies_board_ui(session, user_id, target_reg)
+        await send_message(session, chat_id, t_bd, reply_markup=m_bd, message_thread_id=thread_id)
         return
 
     # Управление профилем живой фразой (0 токенов Gemini)
@@ -4509,6 +4897,7 @@ async def handle_text(session: ClientSession, message: dict):
 
     if text.startswith("/"):
         PENDING_ONBOARDING_NAME.pop(user_id, None)
+        PENDING_BUDDY_INPUT.pop(user_id, None)
 
     if user_id == ADMIN_ID:
         pending = PENDING_INPUT.get(user_id)
@@ -5262,6 +5651,13 @@ async def handle_text(session: ClientSession, message: dict):
         await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
         return
 
+    if text.startswith("/buddies"):
+        sub_bd = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_bd.get("region") if sub_bd else None) or "sochi_abhazia"
+        t_bd, m_bd = await build_buddies_board_ui(session, user_id, u_reg)
+        await send_message(session, chat_id, t_bd, reply_markup=m_bd, message_thread_id=thread_id)
+        return
+
     if text.startswith("/onboarding"):
         PENDING_INPUT.pop(user_id, None)
         sub_ob = await sb_ensure_subscriber(session, user)
@@ -5400,6 +5796,23 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, t_step2, reply_markup=m_step2, message_thread_id=thread_id)
                 return
             PENDING_ONBOARDING_NAME.pop(user_id, None)
+        bd_state = PENDING_BUDDY_INPUT.get(user_id)
+        if bd_state:
+            if (time.monotonic() - float(bd_state.get("ts") or 0)) < BUDDY_INPUT_TTL_SEC:
+                clean_det = text.strip()
+                if len(clean_det) < 4:
+                    await send_message(
+                        session,
+                        chat_id,
+                        "🙂 Напиши чуть подробнее (хотя бы маршрут/район и примерный темп или время старта) — или нажми отмену:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"bd_board:{bd_state.get('region') or 'sochi_abhazia'}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                PENDING_BUDDY_INPUT.pop(user_id, None)
+                await _finalize_buddy_request(session, chat_id, user, bd_state, clean_det, thread_id=thread_id)
+                return
+            PENDING_BUDDY_INPUT.pop(user_id, None)
         await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
         return
 
@@ -5441,6 +5854,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     thread_id = msg.get("message_thread_id")
     if user_id:
         PENDING_ONBOARDING_NAME.pop(user_id, None)
+        if not data.startswith("bd_"):
+            PENDING_BUDDY_INPUT.pop(user_id, None)
 
     if data == "nav_overview":
         is_private_cb = (msg.get("chat", {}).get("type") == "private")
@@ -5527,6 +5942,205 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 "Нажми на нужный город ниже, чтобы повторить:",
                 build_weather_keyboard(city_key),
             )
+        return
+    elif data == "bd_board_me":
+        PENDING_BUDDY_INPUT.pop(user_id, None)
+        sub_b = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_b.get("region") if sub_b else None) or "sochi_abhazia"
+        t_bd, m_bd = await build_buddies_board_ui(session, user_id, u_reg)
+        await edit_message(session, chat_id, msg_id, t_bd, m_bd)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("bd_board:"):
+        PENDING_BUDDY_INPUT.pop(user_id, None)
+        target_reg = data.split(":", 1)[1].strip().lower()
+        if target_reg not in REGION_LABELS:
+            target_reg = "sochi_abhazia"
+        await sb_ensure_subscriber(session, user)
+        t_bd, m_bd = await build_buddies_board_ui(session, user_id, target_reg)
+        await edit_message(session, chat_id, msg_id, t_bd, m_bd)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "bd_reg_menu":
+        PENDING_BUDDY_INPUT.pop(user_id, None)
+        sub_b = await sb_get_subscriber(session, user_id)
+        cur_reg = (sub_b.get("region") if sub_b else None) or "sochi_abhazia"
+        t_rg, m_rg = build_buddy_region_ui(cur_reg)
+        await edit_message(session, chat_id, msg_id, t_rg, m_rg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "bd_mine":
+        PENDING_BUDDY_INPUT.pop(user_id, None)
+        await sb_ensure_subscriber(session, user)
+        t_m, m_m = await build_my_buddies_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_m, m_m)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("bd_new:"):
+        target_reg = data.split(":", 1)[1].strip().lower()
+        if target_reg not in REGION_LABELS:
+            target_reg = "sochi_abhazia"
+        await sb_ensure_subscriber(session, user)
+        my_active = await aggregator.sb_list_ride_buddies(session, user_id=user_id, limit=RIDE_BUDDIES_MAX_ACTIVE + 1)
+        if user_id != ADMIN_ID and len(my_active) >= RIDE_BUDDIES_MAX_ACTIVE:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {
+                    "callback_query_id": cb_id,
+                    "text": f"У тебя уже {RIDE_BUDDIES_MAX_ACTIVE} активных заявки. Сними старую в «📋 Мои заявки».",
+                    "show_alert": True,
+                },
+            )
+            return
+        PENDING_BUDDY_INPUT[user_id] = {"ts": time.monotonic(), "region": target_reg, "step": "date"}
+        t_dt, m_dt = build_buddy_date_ui(target_reg)
+        await edit_message(session, chat_id, msg_id, t_dt, m_dt)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("bd_date:"):
+        d_iso = data.split(":", 1)[1].strip()[:10]
+        st_b = PENDING_BUDDY_INPUT.get(user_id) or {}
+        target_reg = st_b.get("region") or "sochi_abhazia"
+        PENDING_BUDDY_INPUT[user_id] = {
+            "ts": time.monotonic(),
+            "region": target_reg,
+            "ride_date": d_iso,
+            "step": "disc",
+        }
+        t_dc, m_dc = build_buddy_disc_ui(target_reg, d_iso)
+        await edit_message(session, chat_id, msg_id, t_dc, m_dc)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("bd_disc:"):
+        disc = data.split(":", 1)[1].strip().lower()
+        if disc not in BUDDY_DISC_META:
+            disc = "road"
+        st_b = PENDING_BUDDY_INPUT.get(user_id)
+        if not st_b or not st_b.get("ride_date"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        target_reg = st_b.get("region") or "sochi_abhazia"
+        d_iso = st_b["ride_date"]
+        PENDING_BUDDY_INPUT[user_id] = {
+            "ts": time.monotonic(),
+            "region": target_reg,
+            "ride_date": d_iso,
+            "discipline": disc,
+            "step": "details",
+        }
+        reg_lbl = REGION_LABELS.get(target_reg, target_reg)
+        d_em, d_lbl = BUDDY_DISC_META[disc]
+        dt_lbl = _format_buddy_date_label(d_iso)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"➕ <b>Новая заявка — {html.escape(reg_lbl)} • {html.escape(dt_lbl)} • {d_em} {html.escape(d_lbl)}</b>\n\n"
+            "<b>Шаг 3 из 3 — Напиши в 1–2 строки детали выезда прямо сюда в чат:</b>\n"
+            "<i>Например: «Старт в 09:00 от Крылатского, 80 км, темп 28–30»</i>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"bd_board:{target_reg}"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду детали выезда в чат"})
+        return
+    elif data.startswith("bd_del:"):
+        parts = data.split(":", 2)
+        bid_s = parts[1] if len(parts) >= 2 else ""
+        ret_reg = parts[2] if len(parts) >= 3 else "sochi_abhazia"
+        if bid_s.isdigit():
+            await aggregator.sb_cancel_ride_buddy(session, int(bid_s), user_id=user_id)
+        t_bd, m_bd = await build_buddies_board_ui(session, user_id, ret_reg)
+        await edit_message(session, chat_id, msg_id, t_bd, m_bd)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Заявка снята"})
+        return
+    elif data.startswith("bd_del_mine:"):
+        bid_s = data.split(":", 1)[1].strip()
+        if bid_s.isdigit():
+            await aggregator.sb_cancel_ride_buddy(session, int(bid_s), user_id=user_id)
+        t_m, m_m = await build_my_buddies_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_m, m_m)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Заявка снята"})
+        return
+    elif data.startswith("bd_join:"):
+        bid_s = data.split(":", 1)[1].strip()
+        if not bid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заявка не найдена", "show_alert": True})
+            return
+        bid = int(bid_s)
+        buddy = await aggregator.sb_get_ride_buddy(session, bid)
+        if not buddy or buddy.get("status") != "active":
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Эта заявка уже неактивна.", "show_alert": True})
+            return
+        author_uid = int(buddy.get("user_id") or 0)
+        if author_uid == user_id:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Это твоя собственная заявка 🙂", "show_alert": False})
+            return
+        join_key = (user_id, bid)
+        if join_key in BUDDY_JOINED_CACHE:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ты уже откликнулся на этот выезд — автор получил твои контакты!", "show_alert": True})
+            return
+
+        sub_resp = await sb_ensure_subscriber(session, user)
+        resp_name = _get_user_display_name(sub_resp, user) or "Райдер"
+        resp_uname = (user.get("username") or "").strip().lstrip("@")
+        resp_profs = _parse_profiles(sub_resp.get("riding_profiles") if sub_resp else None)
+        resp_prof_str = ", ".join(PROFILE_META[p][1] for p in resp_profs if p in PROFILE_META)
+
+        author_chat = int(buddy.get("chat_id") or author_uid)
+        author_name = _clean_display_name(buddy.get("display_name") or "Райдер") or "Райдер"
+        author_uname = (buddy.get("username") or "").strip().lstrip("@")
+        dt_lbl = _format_buddy_date_label(buddy.get("ride_date") or "")
+        reg_lbl = REGION_LABELS.get(buddy.get("region") or "", buddy.get("region") or "")
+
+        resp_contact_html = _format_user_contact_html(user_id, resp_name, resp_uname)
+        author_kb: List[List[Dict[str, Any]]] = []
+        if resp_uname:
+            author_kb.append([{"text": f"💬 Написать {resp_name[:20]}", "url": f"https://t.me/{resp_uname}"}])
+        author_kb.append([{"text": "📋 Мои заявки", "callback_data": "bd_mine"}])
+
+        res_dm = await send_message(
+            session,
+            author_chat,
+            f"👋 <b>{html.escape(author_name)}, на твой выезд нашёлся компаньон!</b>\n\n"
+            f"• Выезд: <b>{html.escape(dt_lbl)}</b> • {html.escape(reg_lbl)}\n"
+            f"• Откликнулся: {resp_contact_html} ({html.escape(resp_prof_str)})\n\n"
+            "Спишитесь в личке, чтобы договориться о точке старта и времени!",
+            reply_markup={"inline_keyboard": author_kb},
+        )
+        if not res_dm.get("ok"):
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "Не удалось достучаться до автора заявки (возможно, он остановил бота).", "show_alert": True},
+            )
+            return
+
+        BUDDY_JOINED_CACHE.add(join_key)
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": f"👋 Отклик отправлен {author_name}!", "show_alert": False},
+        )
+        user_confirm_kb: List[List[Dict[str, Any]]] = []
+        if author_uname:
+            user_confirm_kb.append([{"text": f"💬 Написать {author_name[:20]}", "url": f"https://t.me/{author_uname}"}])
+            contact_note = f"Можешь сразу написать автору: @{html.escape(author_uname)} или нажать кнопку ниже 👇"
+        else:
+            contact_note = f"У автора скрыт @username, но я уже передал ему твой контакт — {html.escape(author_name)} сам напишет тебе в личку!"
+        user_confirm_kb.append([
+            {"text": "🤝 Все попутчики", "callback_data": f"bd_board:{buddy.get('region') or 'sochi_abhazia'}"},
+            {"text": "🏠 Меню", "callback_data": "nav_overview"},
+        ])
+        await send_message(
+            session,
+            chat_id,
+            f"✅ <b>Отклик отправлен!</b>\n\n"
+            f"• Выезд: <b>{html.escape(dt_lbl)}</b> • {html.escape(reg_lbl)}\n"
+            f"• Автор: <b>{html.escape(author_name)}</b> — <i>{html.escape((buddy.get('details') or '').strip())}</i>\n\n"
+            f"{contact_note}",
+            reply_markup={"inline_keyboard": user_confirm_kb},
+            message_thread_id=thread_id,
+        )
         return
     elif data == "rem_list":
         await sb_ensure_subscriber(session, user)
