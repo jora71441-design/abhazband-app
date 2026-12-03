@@ -1999,6 +1999,168 @@ async def sb_cleanup_past_events(session: ClientSession) -> bool:
         return False
 
 
+
+
+# ==================== ПОИСК КОМПАНЬОНА И АВТО-МАТЧИНГ (ride_buddies) ====================
+VALID_BUDDY_DISCIPLINES = {"road", "gravel", "mtb", "all"}
+
+
+async def sb_add_ride_buddy(
+    session: ClientSession,
+    user_id: int,
+    chat_id: int,
+    display_name: str,
+    username: str,
+    region: str,
+    discipline: str,
+    ride_date_iso: str,
+    details: str,
+    city_note: str = "",
+) -> Tuple[Optional[dict], str]:
+    """Создаёт активную заявку на поиск компаньона в таблице ride_buddies."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    clean_details = re.sub(r"[\r\n\t]+", " ", str(details or "")).strip()[:280]
+    if not clean_details:
+        return None, "Пустое описание выезда."
+    eff_reg = _sanitize_region_code(region, fallback="sochi_abhazia")
+    if eff_reg == "all":
+        eff_reg = "sochi_abhazia"
+    eff_disc = (discipline or "road").strip().lower()
+    if eff_disc not in VALID_BUDDY_DISCIPLINES:
+        eff_disc = "road"
+    url = f"{SUPABASE_URL}/rest/v1/ride_buddies"
+    payload = {
+        "user_id": int(user_id),
+        "chat_id": int(chat_id),
+        "display_name": (display_name or "Райдер").strip()[:60],
+        "username": (username or "").strip().lstrip("@")[:80],
+        "region": eff_reg,
+        "city_note": (city_note or "").strip()[:80],
+        "discipline": eff_disc,
+        "ride_date": ride_date_iso[:10],
+        "details": clean_details,
+        "status": "active",
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return (data[0] if isinstance(data, list) and data else None), "OK"
+            txt = await resp.text()
+            logging.warning(f"sb_add_ride_buddy HTTP {resp.status}: {txt[:200]}")
+            return None, f"Supabase {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        logging.warning(f"sb_add_ride_buddy error: {exc}")
+        return None, str(exc)
+
+
+async def sb_list_ride_buddies(
+    session: ClientSession,
+    region: Optional[str] = None,
+    user_id: Optional[int] = None,
+    ride_date_iso: Optional[str] = None,
+    limit: int = 25,
+) -> List[dict]:
+    """Возвращает актуальные (не прошедшие) активные заявки из ride_buddies."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    today_iso = datetime.datetime.now(MSK_TZ).date().isoformat()
+    url = (
+        f"{SUPABASE_URL}/rest/v1/ride_buddies"
+        f"?status=eq.active&ride_date=gte.{today_iso}"
+        f"&order=ride_date.asc,id.desc&limit={int(limit)}"
+    )
+    if region and region != "all":
+        url += f"&region=eq.{urllib.parse.quote(region)}"
+    if user_id is not None:
+        url += f"&user_id=eq.{int(user_id)}"
+    if ride_date_iso:
+        url += f"&ride_date=eq.{urllib.parse.quote(ride_date_iso[:10])}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_ride_buddies error: {exc}")
+    return []
+
+
+async def sb_get_ride_buddy(session: ClientSession, buddy_id: int) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/ride_buddies?id=eq.{int(buddy_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_ride_buddy error: {exc}")
+    return None
+
+
+async def sb_cancel_ride_buddy(
+    session: ClientSession,
+    buddy_id: int,
+    user_id: Optional[int] = None,
+) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/ride_buddies?id=eq.{int(buddy_id)}"
+    if user_id is not None:
+        url += f"&user_id=eq.{int(user_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": "cancelled"}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_cancel_ride_buddy error: {exc}")
+        return False
+
+
+async def sb_find_buddy_matches(
+    session: ClientSession,
+    region: str,
+    discipline: str,
+    ride_date_iso: str,
+    exclude_user_id: int,
+) -> List[dict]:
+    """Ищет совпадения (авто-матчинг): тот же регион, та же дата, совместимая дисциплина, другой райдер."""
+    same_day = await sb_list_ride_buddies(
+        session,
+        region=region,
+        ride_date_iso=ride_date_iso,
+        limit=20,
+    )
+    eff_disc = (discipline or "road").strip().lower()
+    matches: List[dict] = []
+    seen_users = set()
+    for item in same_day:
+        uid = int(item.get("user_id") or 0)
+        if not uid or uid == int(exclude_user_id) or uid in seen_users:
+            continue
+        item_disc = (item.get("discipline") or "road").strip().lower()
+        if eff_disc == "all" or item_disc == "all" or item_disc == eff_disc:
+            seen_users.add(uid)
+            matches.append(item)
+    return matches
+
+
+async def sb_cleanup_past_ride_buddies(session: ClientSession) -> bool:
+    """Автоматически закрывает прошедшие заявки в ride_buddies (ride_date < сегодня по МСК)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    today_iso = datetime.datetime.now(MSK_TZ).date().isoformat()
+    url = f"{SUPABASE_URL}/rest/v1/ride_buddies?status=eq.active&ride_date=lt.{today_iso}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"status": "expired"}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_cleanup_past_ride_buddies error: {exc}")
+        return False
+
+
 # ==================== ПЕРСОНАЛЬНЫЕ НАПОМИНАНИЯ (user_reminders) ====================
 async def sb_add_user_reminder(
     session: ClientSession,
