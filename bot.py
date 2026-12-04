@@ -3422,9 +3422,22 @@ async def build_profile_ui(
         else ""
     )
 
+    tot_sum = sum(int(s.get("total_amount") or 0) for s in slots)
+    paid_sum = sum(int(s.get("paid_amount") or 0) for s in slots)
+    pay_line = ""
+    if tot_sum > 0:
+        rem_sum = max(0, tot_sum - paid_sum)
+        if rem_sum == 0:
+            pay_line = f"• 💳 Оплата по слотам: <b>{_fmt_rub(paid_sum)} ₽ — оплачено полностью ✅</b>\n"
+        else:
+            pay_line = f"• 💳 Оплата по слотам: <b>{_fmt_rub(paid_sum)} из {_fmt_rub(tot_sum)} ₽</b> (остаток: <b>{_fmt_rub(rem_sum)} ₽</b>)\n"
+    elif paid_sum > 0:
+        pay_line = f"• 💳 Внесено по слотам: <b>{_fmt_rub(paid_sum)} ₽</b>\n"
+
     text = (
         f"👤 <b>Личный кабинет — {html.escape(uname)}</b>\n\n"
         f"• 💰 Бонусный счёт: <b>{_fmt_rub(bonus_bal)} ₽</b>\n"
+        f"{pay_line}"
         f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>\n"
         f"• 🚴 Профиль: <b>{html.escape(profs_str)}</b>\n"
         f"• 📰 Дайджест: <b>{html.escape(dg_str)}</b>\n"
@@ -3506,12 +3519,36 @@ async def build_profile_slots_ui(session: ClientSession, user_id: int) -> Tuple[
             "в мини-аппе откроются GPX-треки, тайминг и чек-лист."
         )
     else:
+        payments = await aggregator.sb_list_slot_payments(session, telegram_id=user_id, limit=12)
         lines = [f"🏕 <b>Мои подтверждённые слоты ({len(slots)})</b>\n"]
         for s in slots:
             title = html.escape((s.get("slot_title") or s.get("slot_id") or "").strip())
             stype = html.escape((s.get("slot_type") or "").strip())
+            tot = int(s.get("total_amount") or 0)
+            paid = int(s.get("paid_amount") or 0)
+            tariff = (s.get("tariff_note") or "").strip()
             lines.append(f"• <b>{title}</b> ({stype})")
-        text = "\n".join(lines)
+            if tariff:
+                lines.append(f"  🏷 Тариф: <i>{html.escape(tariff)}</i>")
+            if tot > 0:
+                rem = max(0, tot - paid)
+                if rem == 0:
+                    lines.append(f"  💳 Оплачено полностью: <b>{_fmt_rub(paid)} ₽</b> ✅")
+                else:
+                    lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b> из <b>{_fmt_rub(tot)} ₽</b>")
+                    lines.append(f"  ⏳ Остаток к доплате: <b>{_fmt_rub(rem)} ₽</b>")
+            elif paid > 0:
+                lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b>")
+        if payments:
+            lines.append("\n<b>История платежей:</b>")
+            for p in payments[:6]:
+                amt = int(p.get("amount") or 0)
+                sign = f"+{_fmt_rub(amt)}" if amt > 0 else f"−{_fmt_rub(abs(amt))}"
+                dt = _parse_iso_dt(p.get("created_at"))
+                dt_s = dt.strftime("%d.%m") if dt else ""
+                note = html.escape((p.get("note") or "").strip()[:60])
+                lines.append(f"• <b>{sign} ₽</b> ({dt_s}) — {note}")
+        text = "\n".join(lines)[:4000]
 
     cur_y, cur_m = get_allowed_months()[0]
     markup = {
@@ -3979,8 +4016,11 @@ async def build_admin_riders_home_ui(session: ClientSession) -> Tuple[str, Dict[
     kb_rows: List[List[Dict[str, Any]]] = [
         [
             {"text": "🔍 Найти райдера", "callback_data": "adm_usr_search"},
-            {"text": "📜 Последние операции", "callback_data": "adm_bonus_log"},
-        ]
+            {"text": "💳 Оплаты по слотам", "callback_data": "adm_slot_pay_all"},
+        ],
+        [
+            {"text": "📜 Журнал бонусов", "callback_data": "adm_bonus_log"},
+        ],
     ]
     for r in recent[:10]:
         uid = int(r["user_id"])
@@ -4038,6 +4078,18 @@ async def build_admin_rider_card_ui(session: ClientSession, target_uid: int) -> 
     if slots:
         slot_titles = ", ".join(html.escape((s.get("slot_title") or s.get("slot_id") or "")[:40]) for s in slots[:3])
         lines.append(f"• Подтверждено: <i>{slot_titles}</i>")
+        for s in slots[:3]:
+            s_tot = int(s.get("total_amount") or 0)
+            s_paid = int(s.get("paid_amount") or 0)
+            s_tar = (s.get("tariff_note") or "").strip()
+            if s_tot > 0 or s_paid > 0 or s_tar:
+                s_rem = max(0, s_tot - s_paid)
+                tar_part = f" • {html.escape(s_tar)}" if s_tar else ""
+                if s_tot > 0:
+                    rem_part = " ✅" if s_rem == 0 else f" (остаток: <b>{_fmt_rub(s_rem)} ₽</b>)"
+                    lines.append(f"  💳 Оплата: <b>{_fmt_rub(s_paid)} / {_fmt_rub(s_tot)} ₽</b>{rem_part}{tar_part}")
+                else:
+                    lines.append(f"  💳 Внесено: <b>{_fmt_rub(s_paid)} ₽</b>{tar_part}")
     if txs:
         lines.append("\n<b>Последние бонусные операции:</b>")
         for tx in txs[:5]:
@@ -4057,8 +4109,13 @@ async def build_admin_rider_card_ui(session: ClientSession, target_uid: int) -> 
             {"text": "−500 ₽", "callback_data": f"adm_bn_q:{target_uid}:-500"},
             {"text": "−1 000 ₽", "callback_data": f"adm_bn_q:{target_uid}:-1000"},
         ],
-        [{"text": "✏️ Своя сумма (с комментарием)", "callback_data": f"adm_bn_custom:{target_uid}"}],
+        [{"text": "✏️ Своя сумма бонусов", "callback_data": f"adm_bn_custom:{target_uid}"}],
     ]
+    if slots:
+        if len(slots) == 1:
+            kb_rows.append([{"text": "💳 Оплата по слоту", "callback_data": f"adm_sp_view:{slots[0]['id']}"}])
+        else:
+            kb_rows.append([{"text": f"💳 Оплата по слотам ({len(slots)})", "callback_data": f"adm_sp_pick:{target_uid}"}])
     if sub.get("username"):
         kb_rows.append([{"text": f"💬 Написать @{sub['username']}", "url": f"https://t.me/{sub['username']}"}])
     kb_rows.append([
@@ -4100,6 +4157,169 @@ async def build_admin_bonus_log_ui(session: ClientSession) -> Tuple[str, Dict[st
         ]
     }
     return "\n".join(lines)[:4000], markup
+
+
+async def _notify_rider_slot_payment(
+    session: ClientSession,
+    slot: dict,
+    delta: int,
+    note: str,
+) -> None:
+    """Отправляет райдеру уведомление в ЛС о зачислении оплаты по слоту."""
+    t_uid = int(slot.get("telegram_id") or 0)
+    if not t_uid:
+        return
+    title = html.escape((slot.get("slot_title") or slot.get("slot_id") or "Слот Abhaz Band").strip())
+    tariff = (slot.get("tariff_note") or "").strip()
+    tot = int(slot.get("total_amount") or 0)
+    paid = int(slot.get("paid_amount") or 0)
+    sign = f"+{_fmt_rub(delta)}" if delta > 0 else f"−{_fmt_rub(abs(delta))}"
+    tariff_line = f"• Тариф: <i>{html.escape(tariff)}</i>\n" if tariff else ""
+    if tot > 0:
+        rem = max(0, tot - paid)
+        status_line = (
+            "• Статус: <b>Оплачено полностью ✅</b>"
+            if rem == 0
+            else f"• Остаток к доплате: <b>{_fmt_rub(rem)} ₽</b>"
+        )
+        total_line = f"• Итого внесено: <b>{_fmt_rub(paid)} ₽ из {_fmt_rub(tot)} ₽</b>\n{status_line}"
+    else:
+        total_line = f"• Итого внесено: <b>{_fmt_rub(paid)} ₽</b>"
+
+    msg = (
+        f"💳 <b>Зачислена оплата — {title}</b>\n\n"
+        f"{tariff_line}"
+        f"• Внесено сейчас: <b>{sign} ₽</b> ({html.escape(note)})\n"
+        f"{total_line}"
+    )
+    try:
+        await send_message_to_user_topic(
+            session,
+            t_uid,
+            "slots",
+            msg,
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "🏕 Мои слоты", "callback_data": "pf_slots"},
+                        {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
+                    ]
+                ]
+            },
+        )
+    except Exception as exc:
+        logging.warning(f"_notify_rider_slot_payment({t_uid}) error: {exc}")
+
+
+async def build_admin_slot_payment_ui(session: ClientSession, slot_row_id: int) -> Tuple[str, Dict[str, Any]]:
+    slot = await aggregator.sb_get_user_slot_by_id(session, slot_row_id)
+    if not slot:
+        return (
+            f"⚠️ Слот #{slot_row_id} не найден.",
+            {"inline_keyboard": [[{"text": "💳 Все оплаты", "callback_data": "adm_slot_pay_all"}]]},
+        )
+    t_uid = int(slot["telegram_id"])
+    sub = await sb_get_subscriber(session, t_uid)
+    r_name = _clean_display_name((sub or {}).get("first_name")) or (f"@{slot['username']}" if slot.get("username") else f"ID {t_uid}")
+    title = (slot.get("slot_title") or slot.get("slot_id") or "").strip()
+    tariff = (slot.get("tariff_note") or "").strip() or "не указан"
+    tot = int(slot.get("total_amount") or 0)
+    paid = int(slot.get("paid_amount") or 0)
+    rem = max(0, tot - paid) if tot > 0 else 0
+    txs = await aggregator.sb_list_slot_payments(session, slot_row_id=slot_row_id, limit=8)
+
+    lines = [
+        f"💳 <b>Оплата по слоту — {html.escape(r_name)}</b>\n",
+        f"• Программа: <b>{html.escape(title)}</b>",
+        f"• Тариф: <i>{html.escape(tariff)}</i>",
+        f"• Общая стоимость: <b>{_fmt_rub(tot)} ₽</b>" if tot > 0 else "• Общая стоимость: <i>не задана</i>",
+        f"• Внесено: <b>{_fmt_rub(paid)} ₽</b>",
+    ]
+    if tot > 0:
+        if rem == 0:
+            lines.append("• Остаток: <b>0 ₽ (оплачено полностью ✅)</b>")
+        else:
+            lines.append(f"• Остаток к доплате: <b>{_fmt_rub(rem)} ₽</b>")
+
+    if txs:
+        lines.append("\n<b>История платежей по слоту:</b>")
+        for p in txs[:6]:
+            amt = int(p.get("amount") or 0)
+            sign = f"+{_fmt_rub(amt)}" if amt > 0 else f"−{_fmt_rub(abs(amt))}"
+            dt = _parse_iso_dt(p.get("created_at"))
+            dt_s = dt.strftime("%d.%m") if dt else ""
+            note = html.escape((p.get("note") or "").strip()[:60])
+            lines.append(f"• <b>{sign} ₽</b> ({dt_s}) — {note}")
+
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [{"text": "✏️ Задать стоимость и тариф", "callback_data": f"adm_sp_terms:{slot_row_id}"}],
+        [{"text": "➕ Внести оплату", "callback_data": f"adm_sp_add:{slot_row_id}"}],
+    ]
+    if rem > 0:
+        kb_rows.append([{"text": f"✅ Закрыть остаток ({_fmt_rub(rem)} ₽)", "callback_data": f"adm_sp_close:{slot_row_id}"}])
+    kb_rows.append([
+        {"text": "👤 К карточке райдера", "callback_data": f"adm_usr_view:{t_uid}"},
+        {"text": "💳 Все оплаты", "callback_data": "adm_slot_pay_all"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+async def build_admin_slot_payments_overview_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    slots = await aggregator.sb_list_all_slots_with_payments(session, limit=40)
+    if not slots:
+        return (
+            "💳 <b>Подтверждённых слотов пока нет.</b>",
+            {
+                "inline_keyboard": [
+                    [{"text": "⬅️ К райдерам", "callback_data": "adm_usr_home"}],
+                    [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+
+    total_cost = sum(int(s.get("total_amount") or 0) for s in slots)
+    total_paid = sum(int(s.get("paid_amount") or 0) for s in slots)
+    total_rem = sum(max(0, int(s.get("total_amount") or 0) - int(s.get("paid_amount") or 0)) for s in slots if int(s.get("total_amount") or 0) > 0)
+
+    # Сначала с остатком к доплате, затем без заданной цены, затем полностью оплаченные
+    def _sort_key(s: dict) -> Tuple[int, int]:
+        tot = int(s.get("total_amount") or 0)
+        paid = int(s.get("paid_amount") or 0)
+        rem = max(0, tot - paid) if tot > 0 else 0
+        if rem > 0:
+            return (0, -rem)
+        if tot == 0:
+            return (1, 0)
+        return (2, 0)
+
+    ordered = sorted(slots, key=_sort_key)
+    lines = [
+        f"💳 <b>Оплаты по слотам ({len(slots)} шт.)</b>\n",
+        f"• Сумма по тарифам: <b>{_fmt_rub(total_cost)} ₽</b>",
+        f"• Внесено всего: <b>{_fmt_rub(total_paid)} ₽</b>",
+        f"• Остаток к доплате: <b>{_fmt_rub(total_rem)} ₽</b>\n",
+        "<i>Нажми на участника, чтобы задать тариф или внести оплату:</i>",
+    ]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for s in ordered[:15]:
+        sid = int(s["id"])
+        who = _clean_display_name(s.get("first_name")) or (f"@{s['username']}" if s.get("username") else f"ID {s.get('telegram_id')}")
+        tot = int(s.get("total_amount") or 0)
+        paid = int(s.get("paid_amount") or 0)
+        if tot > 0:
+            rem = max(0, tot - paid)
+            st_lbl = "✅ оплачен" if rem == 0 else f"долг {_fmt_rub(rem)} ₽"
+        elif paid > 0:
+            st_lbl = f"внесено {_fmt_rub(paid)} ₽"
+        else:
+            st_lbl = "тариф не задан"
+        kb_rows.append([{"text": f"💳 {who[:18]} • {st_lbl}", "callback_data": f"adm_sp_view:{sid}"}])
+
+    kb_rows.append([
+        {"text": "🔄 Обновить", "callback_data": "adm_slot_pay_all"},
+        {"text": "⬅️ К райдерам", "callback_data": "adm_usr_home"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
 
 async def build_admin_buddies_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
@@ -5593,6 +5813,68 @@ async def handle_text(session: ClientSession, message: dict):
                     chat_id,
                     f"✅ <b>Операция выполнена: {sign} ₽</b> ({html.escape(note)})\n\n{t_card}",
                     reply_markup=m_card,
+                    message_thread_id=thread_id,
+                )
+                return
+            if mode == "adm_sp_terms":
+                slot_row_id = int(pending.get("slot_row_id") or 0)
+                parts = text.split(maxsplit=1)
+                raw_tot = (parts[0] if parts else "").replace(" ", "").replace("₽", "")
+                try:
+                    tot_val = int(raw_tot)
+                except ValueError:
+                    PENDING_INPUT[user_id] = {"mode": "adm_sp_terms", "slot_row_id": slot_row_id}
+                    await send_message(
+                        session,
+                        chat_id,
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>95000 Одноместное размещение</code>:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{slot_row_id}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                tar_note = parts[1].strip() if len(parts) > 1 else None
+                ok_t, _, msg_t = await aggregator.sb_update_slot_terms(session, slot_row_id, tot_val, tariff_note=tar_note)
+                if not ok_t:
+                    await send_message(session, chat_id, f"⚠️ Ошибка сохранения тарифа: <code>{html.escape(msg_t)}</code>", message_thread_id=thread_id)
+                    return
+                t_sp, m_sp = await build_admin_slot_payment_ui(session, slot_row_id)
+                await send_message(session, chat_id, f"✅ <b>Стоимость и тариф сохранены!</b>\n\n{t_sp}", reply_markup=m_sp, message_thread_id=thread_id)
+                return
+            if mode == "adm_sp_add":
+                slot_row_id = int(pending.get("slot_row_id") or 0)
+                parts = text.split(maxsplit=1)
+                raw_amt = (parts[0] if parts else "").replace("+", "").replace(" ", "").replace("₽", "")
+                try:
+                    delta = int(raw_amt)
+                except ValueError:
+                    PENDING_INPUT[user_id] = {"mode": "adm_sp_add", "slot_row_id": slot_row_id}
+                    await send_message(
+                        session,
+                        chat_id,
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>75000 Предоплата</code> (или <code>-5000 Корректировка</code>):",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{slot_row_id}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                note = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ("Оплата по слоту" if delta > 0 else "Корректировка оплаты")
+                ok_p, updated_slot, msg_p = await aggregator.sb_add_slot_payment(session, slot_row_id, delta, note=note)
+                if not ok_p or not updated_slot:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Не удалось провести оплату: <code>{html.escape(msg_p)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ К слоту", "callback_data": f"adm_sp_view:{slot_row_id}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                await _notify_rider_slot_payment(session, updated_slot, delta, note)
+                sign = f"+{_fmt_rub(delta)}" if delta > 0 else f"−{_fmt_rub(abs(delta))}"
+                t_sp, m_sp = await build_admin_slot_payment_ui(session, slot_row_id)
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ <b>Оплата {sign} ₽ проведена, уведомление отправлено райдеру!</b>\n\n{t_sp}",
+                    reply_markup=m_sp,
                     message_thread_id=thread_id,
                 )
                 return
@@ -8290,6 +8572,102 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_usr_view:{t_uid}"}]]},
             message_thread_id=thread_id,
         )
+        return
+    elif user_id == ADMIN_ID and data == "adm_slot_pay_all":
+        PENDING_INPUT.pop(user_id, None)
+        t_all, m_all = await build_admin_slot_payments_overview_ui(session)
+        await edit_message(session, chat_id, msg_id, t_all, m_all)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_sp_pick:"):
+        uid_s = data.split(":", 1)[1].strip()
+        if not uid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        t_uid = int(uid_s)
+        slots_u = await aggregator.sb_list_user_slots(session, t_uid, status="confirmed", limit=15)
+        kb_p: List[List[Dict[str, Any]]] = []
+        for s in slots_u:
+            sid = int(s["id"])
+            stitle = (s.get("slot_title") or s.get("slot_id") or "")[:28]
+            spaid = int(s.get("paid_amount") or 0)
+            stot = int(s.get("total_amount") or 0)
+            lbl = f"{stitle} ({_fmt_rub(spaid)}/{_fmt_rub(stot)} ₽)" if stot > 0 else stitle
+            kb_p.append([{"text": f"💳 {lbl}", "callback_data": f"adm_sp_view:{sid}"}])
+        kb_p.append([{"text": "⬅️ К карточке райдера", "callback_data": f"adm_usr_view:{t_uid}"}])
+        await edit_message(session, chat_id, msg_id, "💳 <b>Выбери слот для учёта оплаты:</b>", {"inline_keyboard": kb_p})
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_sp_view:"):
+        PENDING_INPUT.pop(user_id, None)
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный слот", "show_alert": True})
+            return
+        t_sp, m_sp = await build_admin_slot_payment_ui(session, int(sid_s))
+        await edit_message(session, chat_id, msg_id, t_sp, m_sp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_sp_terms:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный слот", "show_alert": True})
+            return
+        sid = int(sid_s)
+        PENDING_INPUT[user_id] = {"mode": "adm_sp_terms", "slot_row_id": sid}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду стоимость и тариф"})
+        await send_message(
+            session,
+            chat_id,
+            "✏️ <b>Задать общую стоимость и тариф</b>\n\n"
+            "Напиши одной строкой сумму и (опционально) описание тарифа:\n"
+            "<i>Пример:</i> <code>95000 Одноместное размещение</code>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{sid}"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_sp_add:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный слот", "show_alert": True})
+            return
+        sid = int(sid_s)
+        PENDING_INPUT[user_id] = {"mode": "adm_sp_add", "slot_row_id": sid}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду сумму оплаты"})
+        await send_message(
+            session,
+            chat_id,
+            "➕ <b>Внести оплату по слоту</b>\n\n"
+            "Напиши сумму и комментарий (райдер сразу получит уведомление в ЛС):\n"
+            "• <code>75000 Предоплата</code>\n"
+            "• <code>20000 Доплата остатка</code>\n"
+            "• <code>-5000 Корректировка</code>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{sid}"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_sp_close:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный слот", "show_alert": True})
+            return
+        sid = int(sid_s)
+        slot_cur = await aggregator.sb_get_user_slot_by_id(session, sid)
+        if not slot_cur:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Слот не найден", "show_alert": True})
+            return
+        rem = max(0, int(slot_cur.get("total_amount") or 0) - int(slot_cur.get("paid_amount") or 0))
+        if rem <= 0:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Остаток уже равен 0 ₽!", "show_alert": True})
+            return
+        ok_p, updated_slot, msg_p = await aggregator.sb_add_slot_payment(session, sid, rem, note="Доплата остатка")
+        if not ok_p or not updated_slot:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": msg_p[:140], "show_alert": True})
+            return
+        await _notify_rider_slot_payment(session, updated_slot, rem, "Доплата остатка")
+        t_sp, m_sp = await build_admin_slot_payment_ui(session, sid)
+        await edit_message(session, chat_id, msg_id, f"✅ <b>Остаток {_fmt_rub(rem)} ₽ закрыт, уведомление отправлено райдеру!</b>\n\n{t_sp}", m_sp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Остаток закрыт!"})
         return
     elif user_id == ADMIN_ID and data == "adm_bonus_log":
         t_log, m_log = await build_admin_bonus_log_ui(session)
