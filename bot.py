@@ -105,8 +105,14 @@ ALLOWED_COVER_UPLOAD_NAMES = set(DIGEST_COVER_FILES.values()) | {
 COVER_RUNTIME_VERSIONS: Dict[str, str] = {}
 
 
+def _canonical_digest_topic(topic: str) -> str:
+    """Нормализует внутренние типы черновиков (например, deals_urgent -> deals) к рубрике публикации."""
+    t = (topic or "").strip().lower()
+    return "deals" if t == "deals_urgent" else t
+
+
 def get_digest_cover_url(topic: str) -> Optional[str]:
-    fname = DIGEST_COVER_FILES.get(topic)
+    fname = DIGEST_COVER_FILES.get(_canonical_digest_topic(topic))
     if not fname:
         return None
     ver = COVER_RUNTIME_VERSIONS.get(fname, DIGEST_COVER_VERSION)
@@ -2318,7 +2324,10 @@ def format_digest_text(
     published_at: Optional[datetime.datetime] = None,
     tech_profile: Optional[str] = None,
 ) -> str:
-    em, title = TOPIC_META.get(topic, ("📰", "Велодайджест"))
+    if topic == "deals_urgent":
+        em, title = "🔥", "Срочные акции и скидки (1–3 дня)"
+    else:
+        em, title = TOPIC_META.get(topic, ("📰", "Велодайджест"))
     if topic == "tech" and tech_profile in ("road", "gravel"):
         prof_name = "Шоссе" if tech_profile == "road" else "Гравел"
         title = f"{title} ({prof_name})"
@@ -2809,6 +2818,20 @@ async def build_admin_daily_reminder_ui(session: ClientSession) -> Tuple[str, Di
     ]
     kb_rows: List[List[Dict[str, Any]]] = []
     seen_draft_ids = set()
+
+    urgent_drafts = [d for d in pending_drafts if (d.get("topic") or "").strip().lower() == "deals_urgent"]
+    if urgent_drafts:
+        u_ids = ", ".join(f"#{d['id']}" for d in urgent_drafts[:4])
+        lines.append(f"• 🔥 Срочные акции (1–3 дня) — <b>📝 ждут публикации ({u_ids})</b>")
+        for d in urgent_drafts[:4]:
+            did = int(d["id"])
+            seen_draft_ids.add(did)
+            kb_rows.append([
+                {
+                    "text": _format_draft_btn_label(d, published_today=published_today, show_fresh_mark=False),
+                    "callback_data": f"ag_open_draft:{did}",
+                }
+            ])
 
     for t_key, t_prof, label in today_slots:
         if t_key == "tech" and t_prof:
@@ -5425,8 +5448,11 @@ def _build_del_sources_keyboard(srcs: List[dict]) -> Dict[str, Any]:
 def _format_draft_btn_label(d: dict, published_today: Optional[set] = None, show_fresh_mark: bool = False) -> str:
     d_id = int(d["id"])
     topic = (d.get("topic") or "").strip().lower()
-    em, t_title = TOPIC_META.get(topic, ("📰", topic))
-    short_t = t_title.replace("Веломир: ", "")
+    if topic == "deals_urgent":
+        em, short_t = "🔥", "Срочная акция"
+    else:
+        em, t_title = TOPIC_META.get(topic, ("📰", topic))
+        short_t = t_title.replace("Веломир: ", "")
     reg = (d.get("region") or "all").strip().lower()
     if topic == "tech" and reg in ("road", "gravel"):
         meta_short = "Шоссе" if reg == "road" else "Гравел"
@@ -5440,7 +5466,7 @@ def _format_draft_btn_label(d: dict, published_today: Optional[set] = None, show
         prefix = "🔄 " if d.get("was_merged") else "🆕 "
 
     pub_mark = ""
-    if published_today:
+    if published_today and topic != "deals_urgent":
         if (topic, reg) in published_today or (topic not in REGIONAL_TOPICS and topic != "tech" and (topic, "all") in published_today):
             pub_mark = " • ✅ был сегодня"
 
@@ -5450,6 +5476,8 @@ def _format_draft_btn_label(d: dict, published_today: Optional[set] = None, show
 def _is_draft_scheduled_for_day(d: dict, weekday: int) -> bool:
     """Проверяет, выходит ли рубрика черновика в указанный день недели (0=Пн..6=Вс)."""
     topic = (d.get("topic") or "").strip().lower()
+    if topic == "deals_urgent":
+        return True
     reg = (d.get("region") or "all").strip().lower()
     if topic == "tech":
         if reg in TECH_PROFILE_WEEKDAYS:
@@ -5749,8 +5777,9 @@ async def handle_text(session: ClientSession, message: dict):
                 reg = draft.get("region") or "all"
                 reg_label = format_regions_label(reg)
                 formatted = format_digest_text(topic, text)
+                draft_kind_lbl = "🔥 Срочный черновик (1–3 дня)" if topic == "deals_urgent" else "🤖 Черновик дайджеста"
                 header = (
-                    f"🤖 <b>Черновик дайджеста #{draft_id} (обновлён)</b>\n"
+                    f"<b>{draft_kind_lbl} #{draft_id} (обновлён)</b>\n"
                     f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
                 )
                 await send_message(
@@ -8919,7 +8948,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not draft:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
             return
-        topic = draft.get("topic") or "road"
+        topic = _canonical_digest_topic(draft.get("topic") or "road")
         reg = draft.get("region") or "all"
         lookup_reg = reg if (topic == "tech" and reg in ("road", "gravel")) else (None if reg == "all" else reg.split(",")[0].strip())
         latest = await sb_get_latest_digest(session, topic, region=lookup_reg)
@@ -8957,8 +8986,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         reg = draft.get("region") or "all"
         reg_label = format_regions_label(reg)
         formatted = format_digest_text(topic, draft.get("content") or "")
+        draft_kind_lbl = "🔥 Срочный черновик (1–3 дня)" if topic == "deals_urgent" else "🤖 Черновик дайджеста"
         header = (
-            f"🤖 <b>Черновик дайджеста #{draft_id}</b>\n"
+            f"<b>{draft_kind_lbl} #{draft_id}</b>\n"
             f"• Регион: <b>{html.escape(reg_label)}</b>\n\n"
         )
         kb = aggregator.draft_review_keyboard(draft_id)
@@ -9052,14 +9082,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not draft:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
             return
-        row, err = await sb_save_digest(session, draft["topic"], draft["content"], region=draft.get("region") or "all")
+        pub_topic = _canonical_digest_topic(draft["topic"])
+        row, err = await sb_save_digest(session, pub_topic, draft["content"], region=draft.get("region") or "all")
         if not row:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:100]}", "show_alert": True})
             return
         await aggregator.sb_update_draft_status(session, draft_id, "approved")
         await sb_cleanup_old_digests(session)
         extra_inst_note = ""
-        if draft.get("topic") == "deals":
+        if pub_topic == "deals":
             now_h = datetime.datetime.now(MSK_TZ).hour
             if 9 <= now_h < 22:
                 i_sent, i_blk = await deliver_digest_batch(session, "deals", row, max_hour=None, instant_only=True)
@@ -9089,14 +9120,15 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not draft:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик не найден", "show_alert": True})
             return
-        row, err = await sb_save_digest(session, draft["topic"], draft["content"], region=draft.get("region") or "all")
+        pub_topic = _canonical_digest_topic(draft["topic"])
+        row, err = await sb_save_digest(session, pub_topic, draft["content"], region=draft.get("region") or "all")
         if not row:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:100]}", "show_alert": True})
             return
         await aggregator.sb_update_draft_status(session, draft_id, "approved")
         await sb_cleanup_old_digests(session)
         await edit_message(session, chat_id, msg_id, f"⏳ Отправляю выпуск #{row['id']} подписчикам…")
-        sent, blocked = await deliver_digest_batch(session, draft["topic"], row, max_hour=None)
+        sent, blocked = await deliver_digest_batch(session, pub_topic, row, max_hour=None)
         await edit_message(
             session,
             chat_id,
