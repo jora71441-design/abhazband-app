@@ -898,6 +898,42 @@ async def _call_gemini_json_with_retry(
 
 
 # ==================== GEMINI FLASH РЕДАКТОР ====================
+
+def _deduplicate_urls_in_digest(text: str) -> str:
+    """Убирает дублирующиеся ссылки между разными пунктами дайджеста (оставляет URL только в первом пункте)."""
+    if not text or "http" not in text.lower():
+        return text
+    url_re = re.compile(r"https?://[^\s<>\"'\)\]]+", flags=re.IGNORECASE)
+    seen_urls = set()
+    out_lines: List[str] = []
+
+    for line in text.splitlines():
+        if not line.strip():
+            out_lines.append(line)
+            continue
+
+        def _repl(m: re.Match) -> str:
+            raw_u = m.group(0)
+            norm_u = raw_u.rstrip(".,;:!?").lower()
+            if norm_u in seen_urls:
+                return ""
+            seen_urls.add(norm_u)
+            return raw_u
+
+        new_line = url_re.sub(_repl, line)
+        if new_line != line:
+            # Чистим осиротевшие подписи перед удалённой ссылкой и лишние пробелы
+            new_line = re.sub(
+                r"(?:\s*(?:Подробнее|Ссылка|Источник)\s*:\s*)+$",
+                "",
+                new_line,
+                flags=re.IGNORECASE,
+            )
+            new_line = re.sub(r"[ \t]{2,}", " ", new_line).rstrip(" —-:")
+        out_lines.append(new_line)
+
+    return "\n".join(out_lines).strip()
+
 async def generate_digest_with_gemini(
     session: ClientSession,
     topic: str,
@@ -948,6 +984,8 @@ async def generate_digest_with_gemini(
         "4.1. ПРИОРИТЕТ: Если мероприятия или предложения пересекаются по датам/теме, ВСЕГДА отдавай приоритет "
         "событиям и предложениям Abhaz Band и Life Ride Life — ставь их первыми в списке, но сторонние выезды (например, локальные по Сочи/Адлеру) "
         "НЕ исключай, а упоминай после них, чтобы не пропускать актуальные события.\n"
+        "4.2. ССЫЛКИ: к каждому пункту добавляй ТОЛЬКО его собственную ссылку из соответствующего исходного поста. "
+        "НИКОГДА не копируй одну и ту же ссылку в разные пункты! Если у новости нет своей ссылки — пиши пункт БЕЗ ссылки.\n"
         "5. Если среди постов вообще нет ничего полезного для этой рубрики, ответь одним словом: EMPTY\n\n"
         "СЫРЫЕ ПОСТЫ:\n"
         f"{posts_blob}"
@@ -960,7 +998,7 @@ async def generate_digest_with_gemini(
     out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini API")
     if err or not out_text:
         return None, err
-    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
+    out_text = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n"))
     if out_text.upper() == "EMPTY":
         return "EMPTY", None
     return out_text, None
@@ -1121,7 +1159,8 @@ async def generate_multi_topic_drafts_with_gemini(
         "событиям и продуктам Abhaz Band и Life Ride Life (ставь их первыми, но сторонние локальные выезды Сочи/Адлера и других клубов НЕ удаляй — упоминай их следом).\n"
         f"{geo_rules}"
         "4. Внутри значения каждой рубрики в \"drafts\" пиши от 1 до 5 пунктов, каждый с новой строки в формате: "
-        "Короткий заголовок: 1–2 конкретных предложения без воды + ссылка на оригинальный пост.\n"
+        "Короткий заголовок: 1–2 конкретных предложения без воды + ссылка именно на ЭТОТ пост. "
+        "НИКОГДА не копируй одну и ту же ссылку в разные пункты; если у пункта нет своей ссылки — оставляй без ссылки.\n"
         "5. НЕ используй Markdown (**, __, ##, *) и HTML-теги — только чистый текст.\n"
         "6. В массив \"events\" добавь каждый предстоящий заезд, гонку, кофе-райд, кэмп или онлайн-гонку на станке из постов "
         "(не прошедшие до сегодняшней даты!). Формат каждого элемента:\n"
@@ -1157,7 +1196,7 @@ async def generate_multi_topic_drafts_with_gemini(
         base_k = key_clean.split(":", 1)[0].strip()
         if base_k not in allowed_base_keys:
             continue
-        cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+        cleaned = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n"))
         if ":" in key_clean and base_k in REGIONAL_TOPICS:
             reg_part = _sanitize_region_code(key_clean.split(":", 1)[1], fallback="all")
             result[f"{base_k}:{reg_part}"] = cleaned
@@ -1256,7 +1295,7 @@ async def generate_regional_split_and_events(
     for k, v in raw_drafts.items():
         if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
             continue
-        cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n")
+        cleaned = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", v.strip()).replace("\\n", "\n"))
         if ":" in k:
             b_k, r_k = k.split(":", 1)
             out_drafts[f"{b_k.strip().lower()}:{_sanitize_region_code(r_k, fallback=region or 'all')}"] = cleaned
@@ -1298,7 +1337,8 @@ async def merge_drafts_with_gemini(
         "3. Удали любые события, анонсы или акции, дата которых УЖЕ ПРОШЛА до сегодняшней даты.\n"
         "4. Сохраняй безусловный приоритет событий Abhaz Band и лотов/подводок LifeRideLife.\n"
         "5. Каждый пункт пиши с новой строки в формате: Короткий заголовок: 1–2 конкретных предложения.\n"
-        "6. ОБЯЗАТЕЛЬНО сохраняй все ссылки (URL https://...) из исходных пунктов в конце соответствующих пунктов — не удаляй их!\n"
+        "6. Сохраняй ссылку (URL https://...) ТОЛЬКО у того пункта, которому она принадлежала в исходнике. "
+        "СТРОГО ЗАПРЕЩЕНО копировать или подставлять одну и ту же ссылку к другим пунктам — если у пункта не было своей ссылки, оставляй его БЕЗ ссылки!\n"
         "7. НЕ пиши заголовок рубрики в первой строке (никаких «Рубрика: ...»), вступлений и хэштегов. НЕ используй Markdown (**, __, ##, *) и HTML-теги."
     )
 
@@ -1309,7 +1349,7 @@ async def merge_drafts_with_gemini(
     out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini merge API")
     if err or not out_text:
         return None, err
-    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
+    out_text = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n"))
     return out_text, None
 
 
@@ -1665,7 +1705,7 @@ async def blend_tech_digest_with_liferidelife(
     if err or not out_text:
         info["error"] = err or "Gemini вернул пустой ответ."
         return None, info
-    out_text = re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n")
+    out_text = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n"))
 
     saved = await sb_upsert_or_merge_draft(session, "tech", eff_profile, out_text)
     if not saved:
