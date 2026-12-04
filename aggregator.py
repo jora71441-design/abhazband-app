@@ -811,6 +811,28 @@ async def _call_gemini_text(
     return None, last_err
 
 
+
+def _extract_answer_from_raw_json(raw_text: str) -> str:
+    """Безопасно вытаскивает текст поля answer из битого/обрезанного JSON, чтобы не показывать пользователю сырой JSON."""
+    if not raw_text or not isinstance(raw_text, str):
+        return ""
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE).strip()
+    m = re.search(
+        r'"answer"\s*:\s*"(.*?)(?:"\s*,\s*"(?:suggested_action|is_outdoor_ride|weather_city|reminder|gap)"|"\s*\}|$)',
+        cleaned,
+        flags=re.DOTALL,
+    )
+    if m:
+        val = m.group(1)
+        val = val.replace('\\"', '"').replace("\\n", "\n").replace("\\t", " ")
+        val = re.sub(r"\*\*(.*?)\*\*", r"\1", val).strip()
+        return val
+    # Если это вообще не JSON-объект, возвращаем как обычный текст
+    if not cleaned.startswith("{"):
+        return re.sub(r"\*\*(.*?)\*\*", r"\1", cleaned).replace("\\n", "\n").strip()
+    return ""
+
+
 def _safe_parse_json(raw_text: str) -> Tuple[Optional[dict], Optional[str]]:
     """Надёжный разбор JSON от LLM: чистит code-fences, хвостовые запятые и мусор вокруг объекта."""
     if not raw_text or not isinstance(raw_text, str):
@@ -2560,8 +2582,10 @@ async def answer_concierge_question(
         return answer_text, action, gap_out, extras, None
     except Exception as exc:
         logging.warning(f"answer_concierge_question JSON parse error: {exc}")
-        fallback = re.sub(r"\*\*(.*?)\*\*", r"\1", raw_json).replace("\\n", "\n").strip()
-        return fallback[:1400], "none", None, {}, None
+        extracted = _extract_answer_from_raw_json(raw_json)
+        if not extracted:
+            return None, "none", None, {}, f"JSON parse error: {exc}"
+        return extracted[:1400], "none", None, {}, None
 
 
 # ==================== ЛИЧНЫЙ КАБИНЕТ И БОНУСНЫЙ СЧЁТ ====================
