@@ -1467,6 +1467,10 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
             ],
             [
+                {"text": "👥 Райдеры и бонусы", "callback_data": "adm_usr_home"},
+                {"text": "🤝 Попутчики", "callback_data": "adm_bd_list"},
+            ],
+            [
                 {"text": "🧠 Память и обучение", "callback_data": "mem_home"},
                 {"text": "📚 Последние выпуски", "callback_data": "dg_sent_list"},
             ],
@@ -1513,7 +1517,9 @@ def build_admin_commands_text() -> str:
         "<b>Слоты («Мой кэмп»):</b>\n"
         "• <code>/grant ID slot_id [тип]</code> — выдать доступ к слоту\n"
         "• <code>/revoke ID slot_id</code> — отозвать доступ к слоту\n"
-        "• <code>/bonus ID +500|-1000 [комментарий]</code> — начислить/списать бонусы\n\n"
+        "• <code>/users</code> — мини-CRM: райдеры, поиск и бонусы\n"
+        "• <code>/bonus ID +500|-1000 [комментарий]</code> — начислить/списать бонусы\n"
+        "• <code>/profile</code> — открыть свой Личный кабинет\n\n"
         "<b>Агрегатор и дайджест:</b>\n"
         "• <code>/add_source @канал рубрика [регион]</code> — добавить канал\n"
         "• <code>/add_chat @чат рубрика [регион]</code> — добавить партнёрский чат (тихий сбор)\n"
@@ -3260,6 +3266,8 @@ async def setup_bot_commands(session: ClientSession) -> None:
     ]
     admin_cmds = [
         {"command": "panel", "description": "🛠 Панель управления (закрепить в шапке)"},
+        {"command": "users", "description": "👥 Райдеры, поиск и бонусы"},
+        {"command": "bonus", "description": "💰 Начислить/списать бонусы"},
         {"command": "today", "description": "⏰ План публикаций на сегодня"},
         {"command": "drafts", "description": "📝 Ожидающие черновики (песочница)"},
         {"command": "digest", "description": "📰 Загрузить дайджест вручную / склеить"},
@@ -3268,6 +3276,7 @@ async def setup_bot_commands(session: ClientSession) -> None:
         {"command": "learn", "description": "➕ Быстро обучить бота факту"},
         {"command": "sources", "description": "📡 Список источников и брифов"},
         {"command": "last", "description": "📚 Последние опубликованные выпуски"},
+        {"command": "profile", "description": "👤 Личный кабинет (глазами юзера)"},
         {"command": "cancel", "description": "❌ Сбросить активный режим ввода"},
         {"command": "start", "description": "🏠 Пользовательский виджет"},
     ]
@@ -3945,6 +3954,192 @@ async def handle_concierge_query(
         ),
         message_thread_id=thread_id,
     )
+
+
+# ==================== АДМИН-CRM: РАЙДЕРЫ, БОНУСЫ И ПОПУТЧИКИ ====================
+def _short_region_tag(reg_key: Optional[str]) -> str:
+    lbl = REGION_LABELS.get((reg_key or "").strip().lower(), "")
+    if not lbl:
+        return "—"
+    parts = lbl.split()
+    return parts[1] if len(parts) > 1 else lbl
+
+
+async def build_admin_riders_home_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    st = await aggregator.sb_get_riders_summary(session)
+    recent = st.get("recent_riders") or []
+    text = (
+        "👥 <b>Райдеры и бонусы Abhaz Band</b>\n\n"
+        f"• Активных подписчиков: <b>{st['total_active']}</b>\n"
+        f"• Прошли знакомство: <b>{st['onboarding_done']}</b>\n"
+        f"• Активировали +1 000 ₽: <b>{st['welcome_claimed']}</b>\n"
+        f"• Бонусов на руках: <b>{_fmt_rub(st['total_bonus'])} ₽</b>\n\n"
+        "<i>Последние активные райдеры (нажми на любого для управления бонусами):</i>"
+    )
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [
+            {"text": "🔍 Найти райдера", "callback_data": "adm_usr_search"},
+            {"text": "📜 Последние операции", "callback_data": "adm_bonus_log"},
+        ]
+    ]
+    for r in recent[:10]:
+        uid = int(r["user_id"])
+        name_part = _clean_display_name(r.get("first_name")) or (f"@{r['username']}" if r.get("username") else f"ID {uid}")
+        bal = int(r.get("bonus_balance") or 0)
+        reg_t = _short_region_tag(r.get("region"))
+        kb_rows.append([
+            {
+                "text": f"👤 {name_part[:20]} • {reg_t} • {_fmt_rub(bal)} ₽",
+                "callback_data": f"adm_usr_view:{uid}",
+            }
+        ])
+    kb_rows.append([
+        {"text": "🔄 Обновить", "callback_data": "adm_usr_home"},
+        {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+    ])
+    return text, {"inline_keyboard": kb_rows}
+
+
+async def build_admin_rider_card_ui(session: ClientSession, target_uid: int) -> Tuple[str, Dict[str, Any]]:
+    sub = await sb_get_subscriber(session, target_uid)
+    if not sub:
+        return (
+            f"⚠️ <b>Райдер <code>{target_uid}</code> не найден в базе subscribers.</b>",
+            {
+                "inline_keyboard": [
+                    [{"text": "👥 К списку райдеров", "callback_data": "adm_usr_home"}],
+                    [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+    name = _clean_display_name(sub.get("first_name")) or "Без имени"
+    uname_str = f"@{sub['username']}" if sub.get("username") else "скрыт"
+    reg_lbl = REGION_LABELS.get(sub.get("region") or "", sub.get("region") or "—")
+    profs = _parse_profiles(sub.get("riding_profiles"))
+    profs_str = ", ".join(PROFILE_META[p][1] for p in profs if p in PROFILE_META)
+    bal = int(sub.get("bonus_balance") or 0)
+    ob_mark = "✅ пройден" if sub.get("onboarding_done") else "⏳ не пройден"
+    blk_mark = " 🚫 заблокировал бота" if sub.get("is_blocked") else ""
+
+    slots = await aggregator.sb_list_user_slots(session, target_uid, status="confirmed", limit=10)
+    rems = await aggregator.sb_list_user_reminders(session, target_uid, status="pending", limit=10)
+    buddies = await aggregator.sb_list_ride_buddies(session, user_id=target_uid, limit=5)
+    txs = await aggregator.sb_list_bonus_transactions(session, target_uid, limit=5)
+
+    lines = [
+        f"👤 <b>Карточка райдера — {html.escape(name)}</b>{blk_mark}\n",
+        f"• ID: <code>{target_uid}</code> • {html.escape(uname_str)}",
+        f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal)} ₽</b>",
+        f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>",
+        f"• 🚴 Профиль: <b>{html.escape(profs_str)}</b>",
+        f"• 👋 Онбординг: {ob_mark}",
+        f"• 🏕 Слоты: <b>{len(slots)}</b> • 🔔 Напоминания: <b>{len(rems)}</b> • 🤝 Попутчики: <b>{len(buddies)}</b>",
+    ]
+    if slots:
+        slot_titles = ", ".join(html.escape((s.get("slot_title") or s.get("slot_id") or "")[:40]) for s in slots[:3])
+        lines.append(f"• Подтверждено: <i>{slot_titles}</i>")
+    if txs:
+        lines.append("\n<b>Последние бонусные операции:</b>")
+        for tx in txs[:5]:
+            amt = int(tx.get("amount") or 0)
+            sign = f"+{_fmt_rub(amt)}" if amt > 0 else f"−{_fmt_rub(abs(amt))}"
+            dt = _parse_iso_dt(tx.get("created_at"))
+            dt_s = dt.strftime("%d.%m") if dt else ""
+            note = html.escape((tx.get("note") or "").strip()[:65])
+            lines.append(f"• <b>{sign} ₽</b> ({dt_s}) — {note}")
+
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [
+            {"text": "+500 ₽", "callback_data": f"adm_bn_q:{target_uid}:500"},
+            {"text": "+1 000 ₽", "callback_data": f"adm_bn_q:{target_uid}:1000"},
+        ],
+        [
+            {"text": "−500 ₽", "callback_data": f"adm_bn_q:{target_uid}:-500"},
+            {"text": "−1 000 ₽", "callback_data": f"adm_bn_q:{target_uid}:-1000"},
+        ],
+        [{"text": "✏️ Своя сумма (с комментарием)", "callback_data": f"adm_bn_custom:{target_uid}"}],
+    ]
+    if sub.get("username"):
+        kb_rows.append([{"text": f"💬 Написать @{sub['username']}", "url": f"https://t.me/{sub['username']}"}])
+    kb_rows.append([
+        {"text": "👥 К райдерам", "callback_data": "adm_usr_home"},
+        {"text": "🏠 В панель", "callback_data": "sys_status"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+async def build_admin_bonus_log_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    txs = await aggregator.sb_list_recent_bonus_transactions_all(session, limit=15)
+    if not txs:
+        return (
+            "📜 <b>Журнал бонусных операций пуст.</b>",
+            {
+                "inline_keyboard": [
+                    [{"text": "⬅️ К райдерам и бонусам", "callback_data": "adm_usr_home"}],
+                    [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+    lines = [f"📜 <b>Последние бонусные операции клуба ({len(txs)})</b>\n"]
+    for tx in txs:
+        uid = int(tx.get("user_id") or 0)
+        amt = int(tx.get("amount") or 0)
+        sign = f"+{_fmt_rub(amt)}" if amt > 0 else f"−{_fmt_rub(abs(amt))}"
+        dt = _parse_iso_dt(tx.get("created_at"))
+        dt_s = dt.strftime("%d.%m %H:%M") if dt else ""
+        who = _clean_display_name(tx.get("first_name")) or (f"@{tx['username']}" if tx.get("username") else f"ID {uid}")
+        note = html.escape((tx.get("note") or "").strip()[:55])
+        lines.append(f"• <b>{sign} ₽</b> • {html.escape(who)} (<code>{uid}</code>) • {dt_s}\n  <i>{note}</i>")
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": "🔄 Обновить", "callback_data": "adm_bonus_log"},
+                {"text": "⬅️ К райдерам", "callback_data": "adm_usr_home"},
+            ],
+            [{"text": "🏠 В панель", "callback_data": "sys_status"}],
+        ]
+    }
+    return "\n".join(lines)[:4000], markup
+
+
+async def build_admin_buddies_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    buddies = await aggregator.sb_list_ride_buddies(session, region=None, limit=20)
+    if not buddies:
+        return (
+            "🤝 <b>Активных заявок на поиск компаньона сейчас нет.</b>\n\n"
+            "Как только райдеры оставят заявки на совместные выезды, они появятся здесь для просмотра и модерации.",
+            {
+                "inline_keyboard": [
+                    [{"text": "🔄 Обновить", "callback_data": "adm_bd_list"}],
+                    [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+                ]
+            },
+        )
+    lines = [f"🤝 <b>Активные попутчики по всем регионам ({len(buddies)})</b>\n"]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for b in buddies[:15]:
+        bid = int(b["id"])
+        b_uid = int(b.get("user_id") or 0)
+        b_name = _clean_display_name(b.get("display_name") or "Райдер") or "Райдер"
+        b_un = f" (@{b['username']})" if b.get("username") else ""
+        reg_t = _short_region_tag(b.get("region"))
+        d_em, _ = BUDDY_DISC_META.get(b.get("discipline") or "road", ("🚴", "Выезд"))
+        dt_lbl = _format_buddy_date_label(b.get("ride_date") or "")
+        short_d = _format_buddy_short_date(b.get("ride_date") or "")
+        det = (b.get("details") or "").strip()
+        lines.append(
+            f"• <b>#{bid}</b> {d_em} <b>{html.escape(dt_lbl)}</b> [{html.escape(reg_t)}] — "
+            f"{html.escape(b_name)}{html.escape(b_un)} (<code>{b_uid}</code>)\n"
+            f"  <i>{html.escape(det)}</i>"
+        )
+        kb_rows.append([
+            {"text": f"🗑 Удалить #{bid} ({short_d} • {b_name[:16]})", "callback_data": f"adm_bd_del:{bid}"},
+        ])
+    kb_rows.append([
+        {"text": "🔄 Обновить", "callback_data": "adm_bd_list"},
+        {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
 
 # ==================== АДМИН-ЭКРАНЫ ПАМЯТИ И ОБУЧЕНИЯ ====================
@@ -4657,12 +4852,13 @@ async def _dispatch_booking_lead(
             "slot_title": title,
             "username": user.get("username") or "",
         }
-    approve_markup = {
-        "inline_keyboard": [
-            [{"text": "✅ Подтвердить оплату (открыть доступ)", "callback_data": f"slot_ok:{req_uid}:{slot_type}:{slot_id[:28]}"}],
-            [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{req_uid}:{slot_id[:28]}"}],
-        ]
-    }
+    approve_rows = [
+        [{"text": "✅ Подтвердить оплату (открыть доступ)", "callback_data": f"slot_ok:{req_uid}:{slot_type}:{slot_id[:28]}"}],
+    ]
+    if req_uid:
+        approve_rows.append([{"text": "💰 Списать бонусы райдера", "callback_data": f"adm_usr_lead:{req_uid}"}])
+    approve_rows.append([{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{req_uid}:{slot_id[:28]}"}])
+    approve_markup = {"inline_keyboard": approve_rows}
     bal_lead = await aggregator.sb_get_bonus_balance(session, int(req_uid)) if req_uid else 0
     await send_message(
         session,
@@ -5309,6 +5505,97 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
+            if mode == "adm_usr_search":
+                found = await aggregator.sb_search_riders(session, text, limit=10)
+                if not found:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"🔍 По запросу <code>{html.escape(text[:60])}</code> райдеры не найдены.",
+                        reply_markup={
+                            "inline_keyboard": [
+                                [{"text": "🔍 Искать ещё раз", "callback_data": "adm_usr_search"}],
+                                [{"text": "👥 К списку райдеров", "callback_data": "adm_usr_home"}],
+                            ]
+                        },
+                        message_thread_id=thread_id,
+                    )
+                    return
+                if len(found) == 1:
+                    t_card, m_card = await build_admin_rider_card_ui(session, int(found[0]["user_id"]))
+                    await send_message(session, chat_id, t_card, reply_markup=m_card, message_thread_id=thread_id)
+                    return
+                kb_f: List[List[Dict[str, Any]]] = []
+                for r in found[:10]:
+                    ruid = int(r["user_id"])
+                    rname = _clean_display_name(r.get("first_name")) or (f"@{r['username']}" if r.get("username") else f"ID {ruid}")
+                    rbal = int(r.get("bonus_balance") or 0)
+                    rreg = _short_region_tag(r.get("region"))
+                    kb_f.append([{"text": f"👤 {rname[:20]} • {rreg} • {_fmt_rub(rbal)} ₽", "callback_data": f"adm_usr_view:{ruid}"}])
+                kb_f.append([{"text": "👥 К списку райдеров", "callback_data": "adm_usr_home"}])
+                await send_message(
+                    session,
+                    chat_id,
+                    f"🔍 <b>Найдено райдеров: {len(found)}</b>\nВыбери нужного:",
+                    reply_markup={"inline_keyboard": kb_f},
+                    message_thread_id=thread_id,
+                )
+                return
+            if mode == "adm_bn_custom":
+                t_uid = int(pending.get("target_uid") or 0)
+                parts = text.split(maxsplit=1)
+                raw_sum = (parts[0] if parts else "").replace("+", "").replace(" ", "").replace("₽", "")
+                try:
+                    delta = int(raw_sum)
+                except ValueError:
+                    PENDING_INPUT[user_id] = {"mode": "adm_bn_custom", "target_uid": t_uid}
+                    await send_message(
+                        session,
+                        chat_id,
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>-700 Оплата мерча</code> или <code>+500 За друга</code>:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_usr_view:{t_uid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                note = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ("Начисление от клуба" if delta > 0 else "Списание бонусов")
+                ok_b, new_bal, msg_b = await aggregator.sb_adjust_bonus(
+                    session,
+                    t_uid,
+                    delta,
+                    note=note,
+                    code="admin_adjust",
+                    expires_days=90 if delta > 0 else None,
+                )
+                if not ok_b:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Не удалось изменить баланс: <code>{html.escape(msg_b)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ К карточке райдера", "callback_data": f"adm_usr_view:{t_uid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                sign = f"+{_fmt_rub(delta)}" if delta > 0 else f"−{_fmt_rub(abs(delta))}"
+                try:
+                    await send_message(
+                        session,
+                        t_uid,
+                        f"💰 <b>Обновление бонусного счёта Abhaz Band</b>\n\n"
+                        f"• Операция: <b>{sign} ₽</b> ({html.escape(note)})\n"
+                        f"• Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>",
+                        reply_markup={"inline_keyboard": [[{"text": "👤 Открыть Личный кабинет", "callback_data": "pf_home"}]]},
+                    )
+                except Exception:
+                    pass
+                t_card, m_card = await build_admin_rider_card_ui(session, t_uid)
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ <b>Операция выполнена: {sign} ₽</b> ({html.escape(note)})\n\n{t_card}",
+                    reply_markup=m_card,
+                    message_thread_id=thread_id,
+                )
+                return
 
         if text.startswith("/test_105"):
             set_res = await setup_bot_settings(session)
@@ -5423,6 +5710,11 @@ async def handle_text(session: ClientSession, message: dict):
             ok, err = await supabase_revoke_slot(session, target_uid, slot_id)
             msg_out = f"🚫 Доступ к <code>{html.escape(slot_id)}</code> отозван у <code>{target_uid}</code>." if ok else f"⚠️ Ошибка: <code>{html.escape(err)}</code>"
             await send_message(session, chat_id, msg_out, message_thread_id=thread_id)
+            return
+
+        if text.startswith("/users"):
+            t_u, m_u = await build_admin_riders_home_ui(session)
+            await send_message(session, chat_id, t_u, reply_markup=m_u, message_thread_id=thread_id)
             return
 
         if text.startswith("/bonus"):
@@ -7065,12 +7357,13 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 "slot_title": title,
                 "username": user.get("username") or "",
             }
-        approve_markup = {
-            "inline_keyboard": [
-                [{"text": "✅ Подтвердить оплату (открыть доступ)", "callback_data": f"slot_ok:{req_uid}:{slot_type}:{slot_id[:28]}"}],
-                [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{req_uid}:{slot_id[:28]}"}],
-            ]
-        }
+        approve_rows = [
+            [{"text": "✅ Подтвердить оплату (открыть доступ)", "callback_data": f"slot_ok:{req_uid}:{slot_type}:{slot_id[:28]}"}],
+        ]
+        if req_uid:
+            approve_rows.append([{"text": "💰 Списать бонусы райдера", "callback_data": f"adm_usr_lead:{req_uid}"}])
+        approve_rows.append([{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{req_uid}:{slot_id[:28]}"}])
+        approve_markup = {"inline_keyboard": approve_rows}
 
         bal_lead = await aggregator.sb_get_bonus_balance(session, int(req_uid)) if req_uid else 0
         await send_message(
@@ -7898,6 +8191,123 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             {"inline_keyboard": confirm_rows},
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заявка отправлена!"})
+        return
+    elif user_id == ADMIN_ID and data == "adm_usr_home":
+        PENDING_INPUT.pop(user_id, None)
+        t_u, m_u = await build_admin_riders_home_ui(session)
+        await edit_message(session, chat_id, msg_id, t_u, m_u)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "adm_usr_search":
+        PENDING_INPUT[user_id] = {"mode": "adm_usr_search"}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду имя, @username или ID"})
+        await send_message(
+            session,
+            chat_id,
+            "🔍 <b>Поиск райдера</b>\n\nНапиши <code>@username</code>, имя или числовой <code>Telegram ID</code>:",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "adm_usr_cancel"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data == "adm_usr_cancel":
+        PENDING_INPUT.pop(user_id, None)
+        await edit_message(session, chat_id, msg_id, "❌ Поиск отменён.", {"inline_keyboard": [[{"text": "👥 К райдерам", "callback_data": "adm_usr_home"}]]})
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_usr_view:"):
+        PENDING_INPUT.pop(user_id, None)
+        uid_s = data.split(":", 1)[1].strip()
+        if not uid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        t_c, m_c = await build_admin_rider_card_ui(session, int(uid_s))
+        await edit_message(session, chat_id, msg_id, t_c, m_c)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_usr_lead:"):
+        uid_s = data.split(":", 1)[1].strip()
+        if not uid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        t_c, m_c = await build_admin_rider_card_ui(session, int(uid_s))
+        await send_message(session, chat_id, t_c, reply_markup=m_c, message_thread_id=thread_id)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Открыта карточка райдера"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_bn_q:"):
+        parts = data.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректные параметры", "show_alert": True})
+            return
+        t_uid = int(parts[1])
+        try:
+            delta = int(parts[2])
+        except ValueError:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректная сумма", "show_alert": True})
+            return
+        note = "Начисление от клуба Abhaz Band" if delta > 0 else "Списание бонусов Abhaz Band"
+        ok_b, new_bal, msg_b = await aggregator.sb_adjust_bonus(
+            session,
+            t_uid,
+            delta,
+            note=note,
+            code="admin_adjust",
+            expires_days=90 if delta > 0 else None,
+        )
+        if not ok_b:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": msg_b[:140], "show_alert": True})
+            return
+        sign = f"+{_fmt_rub(delta)}" if delta > 0 else f"−{_fmt_rub(abs(delta))}"
+        try:
+            await send_message(
+                session,
+                t_uid,
+                f"💰 <b>Обновление бонусного счёта Abhaz Band</b>\n\n"
+                f"• Операция: <b>{sign} ₽</b> ({html.escape(note)})\n"
+                f"• Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>",
+                reply_markup={"inline_keyboard": [[{"text": "👤 Открыть Личный кабинет", "callback_data": "pf_home"}]]},
+            )
+        except Exception:
+            pass
+        t_c, m_c = await build_admin_rider_card_ui(session, t_uid)
+        await edit_message(session, chat_id, msg_id, f"✅ <b>Выполнено: {sign} ₽</b>\n\n{t_c}", m_c)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"{sign} ₽ (баланс: {_fmt_rub(new_bal)} ₽)"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_bn_custom:"):
+        uid_s = data.split(":", 1)[1].strip()
+        if not uid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return
+        t_uid = int(uid_s)
+        PENDING_INPUT[user_id] = {"mode": "adm_bn_custom", "target_uid": t_uid}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Жду сумму и комментарий"})
+        await send_message(
+            session,
+            chat_id,
+            f"✏️ <b>Изменение бонусов для <code>{t_uid}</code></b>\n\n"
+            "Напиши сумму и комментарий следующим сообщением:\n"
+            "• Списать: <code>-700 Оплата мерча Велоуют</code>\n"
+            "• Начислить: <code>+500 За приведённого друга</code>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_usr_view:{t_uid}"}]]},
+            message_thread_id=thread_id,
+        )
+        return
+    elif user_id == ADMIN_ID and data == "adm_bonus_log":
+        t_log, m_log = await build_admin_bonus_log_ui(session)
+        await edit_message(session, chat_id, msg_id, t_log, m_log)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "adm_bd_list":
+        t_bd, m_bd = await build_admin_buddies_ui(session)
+        await edit_message(session, chat_id, msg_id, t_bd, m_bd)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_bd_del:"):
+        bid_s = data.split(":", 1)[1].strip()
+        if bid_s.isdigit():
+            await aggregator.sb_cancel_ride_buddy(session, int(bid_s), user_id=None)
+        t_bd, m_bd = await build_admin_buddies_ui(session)
+        await edit_message(session, chat_id, msg_id, "🗑 Заявка удалена.\n\n" + t_bd, m_bd)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Удалено"})
         return
     elif user_id == ADMIN_ID and data == "nt_admin_leads":
         partners, leads = await nutrition.sb_get_leads_stats(session)
