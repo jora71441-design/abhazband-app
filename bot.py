@@ -4533,14 +4533,66 @@ _GAP_TYPE_LABELS = {
 }
 
 KB_TOPICS: List[Tuple[str, str]] = [
-    ("general", "📌 Общее"),
-    ("shop", "🛍 Магазин / Велоуют"),
     ("camps", "🏕 Кэмпы и выезды"),
+    ("festivals", "🏆 Фестивали и гонки"),
     ("logistics", "🚆 Логистика / Граница"),
-    ("nutrition", "🥗 Питание"),
+    ("shop", "🛍 Магазин / Велоуют"),
     ("bikes", "🚲 Железо / LifeRideLife"),
+    ("nutrition", "🥗 Питание и партнёры"),
+    ("general", "📌 Правила и FAQ"),
 ]
 KB_TOPIC_LABELS = {k: lbl for k, lbl in KB_TOPICS}
+
+KB_TEMPLATES: Dict[str, str] = {
+    "camps": (
+        "Кэмп Abhaz Band (Сезон / Название):\n"
+        "• Даты и локация: ...\n"
+        "• Формат (шоссе/гравел, набор, группы): ...\n"
+        "• Стоимость (ранняя/обычная, размещение): ...\n"
+        "• Что включено (трансфер, техподдержка, фото, питание): ...\n"
+        "• Лимит мест и бронь: @Piti4"
+    ),
+    "festivals": (
+        "Фестиваль / Гонка Abhaz Band (Название):\n"
+        "• Даты и локация: ...\n"
+        "• Формат, дистанции и набор высоты: ...\n"
+        "• Категории участников: ...\n"
+        "• Стартовый взнос и слоты: ...\n"
+        "• Регистрация и подробности: https://t.me/kom_kingofmamdzyshkha"
+    ),
+    "logistics": (
+        "Логистика и граница Псоу (Абхазия):\n"
+        "• Как добраться (аэропорт Сочи / ж/д Адлер): ...\n"
+        "• Трансфер с велосипедом: ...\n"
+        "• Переход границы Псоу и документы: ...\n"
+        "• Связь/SIM и оплата картами РФ в Абхазии: ..."
+    ),
+    "shop": (
+        "Мерч Abhaz Band и «Велоуют»:\n"
+        "• В наличии (джерси, жилетки, кепки, мюзетты): ...\n"
+        "• Цены и размерная сетка: ...\n"
+        "• Сроки пошива и доставка по РФ: ...\n"
+        "• Оплата бонусами и заказ: @Piti4"
+    ),
+    "bikes": (
+        "LifeRideLife — подбор велосипедов и комплектующих:\n"
+        "• Что подбираем (шоссе, гравел, рамы, Di2/AXS/WheelTop): ...\n"
+        "• Условия, проверка геометрии и сроки доставки: ...\n"
+        "• Канал и связь: https://t.me/LifeRideLife"
+    ),
+    "nutrition": (
+        "Питание и партнёры Abhaz Band:\n"
+        "• Партнёры и клубные промокоды: ...\n"
+        "• Условия скидки для участников: ...\n"
+        "• Где купить/забрать в Гагре на кэмпе: ..."
+    ),
+    "general": (
+        "Правила и FAQ клуба Abhaz Band:\n"
+        "• Правила езды в пачке и безопасность: ...\n"
+        "• Прокат велосипедов в Гагре: ...\n"
+        "• B2B-кэмпы для велоклубов и контакты: @Piti4"
+    ),
+}
 
 
 def _parse_region_list(raw_region: Optional[str]) -> List[str]:
@@ -4636,12 +4688,63 @@ async def build_memory_home_ui(session: ClientSession) -> Tuple[str, Dict[str, A
                 {"text": f"📡 Брифы ({briefed_cnt} 💼)", "callback_data": "mem_briefs"},
             ],
             [
+                {"text": "📋 Блоки знаний (шаблоны)", "callback_data": "mem_tpl_list"},
+            ],
+            [
                 {"text": "➕ Обучить факту", "callback_data": "mem_kb_add"},
                 {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
             ],
         ]
     }
     return text, markup
+
+
+async def build_memory_templates_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    kb_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=100)
+    counts: Dict[str, int] = {}
+    for it in kb_items:
+        t_k = (it.get("topic") or "general").strip().lower()
+        counts[t_k] = counts.get(t_k, 0) + 1
+
+    filled_blocks = sum(1 for k, _ in KB_TOPICS if counts.get(k, 0) > 0)
+    lines = [
+        f"📋 <b>Блоки знаний Abhaz Band ({filled_blocks}/{len(KB_TOPICS)} заполнено)</b>\n",
+        "Выбери любой блок — бот покажет, что уже записано, и выдаст готовый шаблон для быстрого заполнения:",
+    ]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    for t_key, t_lbl in KB_TOPICS:
+        cnt = counts.get(t_key, 0)
+        st = f"✅ {cnt} зап." if cnt > 0 else "⬜ пусто"
+        kb_rows.append([{"text": f"{t_lbl} — {st}", "callback_data": f"mem_tpl_open:{t_key}"}])
+    kb_rows.append([{"text": "⬅️ Назад в память", "callback_data": "mem_home"}])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+
+async def build_memory_template_topic_ui(session: ClientSession, topic_key: str) -> Tuple[str, Dict[str, Any]]:
+    eff_key = topic_key if topic_key in KB_TOPIC_LABELS else "general"
+    t_lbl = KB_TOPIC_LABELS[eff_key]
+    all_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=100)
+    matched = [it for it in all_items if (it.get("topic") or "general").strip().lower() == eff_key]
+
+    lines = [f"📋 <b>Блок знаний: {html.escape(t_lbl)}</b>\n"]
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [{"text": "✍️ Заполнить по шаблону", "callback_data": f"mem_tpl_fill:{eff_key}"}]
+    ]
+    if matched:
+        lines.append(f"<b>Уже в памяти ({len(matched)}):</b>")
+        for it in matched[:8]:
+            iid = int(it["id"])
+            title = (it.get("title") or "Заметка").strip()
+            lines.append(f"• #{iid} — {html.escape(title[:70])}")
+            kb_rows.append([{"text": f"👁 Открыть #{iid}: {title[:32]}", "callback_data": f"mem_kb_view:{iid}"}])
+    else:
+        lines.append("<i>В этом блоке пока пусто. Нажми «✍️ Заполнить по шаблону», чтобы получить готовую заготовку.</i>")
+
+    kb_rows.append([
+        {"text": "📋 Все блоки", "callback_data": "mem_tpl_list"},
+        {"text": "🧠 В память", "callback_data": "mem_home"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
 
 def _build_memory_kb_list_ui(items: List[dict]) -> Tuple[str, Dict[str, Any]]:
@@ -5830,7 +5933,8 @@ async def handle_text(session: ClientSession, message: dict):
             if mode == "mem_add_kb":
                 gap_id = pending.get("gap_id")
                 kb_reg = pending.get("region") or "all"
-                saved_kb, kb_err = await aggregator.sb_add_knowledge(session, text, topic="general", region=kb_reg)
+                kb_topic = pending.get("topic") or "general"
+                saved_kb, kb_err = await aggregator.sb_add_knowledge(session, text, topic=kb_topic, region=kb_reg)
                 if not saved_kb:
                     await send_message(session, chat_id, f"⚠️ Не удалось сохранить в память:\n<code>{html.escape(kb_err)}</code>", message_thread_id=thread_id)
                     return
@@ -5866,6 +5970,7 @@ async def handle_text(session: ClientSession, message: dict):
                     session,
                     chat_id,
                     f"🧠 <b>Запомнил новый факт (#{sid})!</b>\n"
+                    f"• Блок: <b>{html.escape(KB_TOPIC_LABELS.get(kb_topic, kb_topic))}</b>\n"
                     f"• Заголовок: <b>{html.escape(saved_kb.get('title') or '')}</b>\n"
                     f"• Регион: <b>{html.escape(format_regions_label(kb_reg))}</b>{gap_note}\n\n"
                     "Теперь помощник будет использовать эту информацию при ответах райдерам.",
@@ -7341,6 +7446,35 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         m_txt, m_kb = await build_memory_home_ui(session)
         await edit_message(session, chat_id, msg_id, m_txt, m_kb)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "mem_tpl_list":
+        t_tp, m_tp = await build_memory_templates_ui(session)
+        await edit_message(session, chat_id, msg_id, t_tp, m_tp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_tpl_open:"):
+        t_key = data.split(":", 1)[1].strip().lower()
+        t_tp, m_tp = await build_memory_template_topic_ui(session, t_key)
+        await edit_message(session, chat_id, msg_id, t_tp, m_tp)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("mem_tpl_fill:"):
+        t_key = data.split(":", 1)[1].strip().lower()
+        if t_key not in KB_TOPIC_LABELS:
+            t_key = "general"
+        t_lbl = KB_TOPIC_LABELS[t_key]
+        tpl_body = KB_TEMPLATES.get(t_key, "Заголовок:\n• ...")
+        PENDING_INPUT[user_id] = {"mode": "mem_add_kb", "gap_id": None, "region": "all", "topic": t_key}
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Скопируй шаблон и отправь"})
+        await send_message(
+            session,
+            chat_id,
+            f"✍️ <b>Заполнение блока «{html.escape(t_lbl)}»</b>\n\n"
+            "Нажми на шаблон ниже, чтобы скопировать, заполни детали и отправь следующим сообщением:\n\n"
+            f"<pre>{html.escape(tpl_body)}</pre>",
+            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "mem_input_cancel"}]]},
+            message_thread_id=thread_id,
+        )
         return
     elif user_id == ADMIN_ID and data == "mem_kb_list":
         items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
