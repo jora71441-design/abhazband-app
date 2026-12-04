@@ -684,6 +684,105 @@ def is_buddy_query(low_text: str) -> bool:
     )
 
 
+_DIGEST_SCHEDULE_TOPIC_ALIASES: List[Tuple[str, Tuple[str, ...]]] = [
+    ("gravel", ("гравел", "гравий", "gravel")),
+    ("road", ("шоссе", "шоссейн", "road")),
+    ("tech", ("желез", "тест", "tech", "компонент")),
+    ("nutrition", ("питани", "гел", "nutrition")),
+    ("local_clubs", ("клуб", "локальн")),
+    ("online", ("онлайн", "станок", "станк", "zwift", "wattattack")),
+    ("deals", ("акци", "скидк", "промокод", "deals")),
+    ("photo", ("фото", "эстетик", "photo")),
+]
+
+
+def is_digest_schedule_query(low_text: str) -> bool:
+    """Определяет вопрос про график/расписание выхода выпусков дайджеста (0 токенов Gemini)."""
+    t = (low_text or "").strip().lower()
+    if not t or len(t) > 160:
+        return False
+    has_time_ask = any(
+        w in t
+        for w in ("когда", "график", "расписан", "в какие дни", "по каким дням", "какие дни", "во сколько", "как часто")
+    )
+    if not has_time_ask:
+        return False
+    has_digest_word = any(w in t for w in ("дайджест", "выпуск", "рубрик"))
+    has_pub_verb = any(w in t for w in ("выкладыва", "публику", "выходит", "выходят", "приходит", "приходят", "рассыл"))
+    has_topic_word = any(
+        any(al in t for al in aliases)
+        for _, aliases in _DIGEST_SCHEDULE_TOPIC_ALIASES
+    )
+    return has_digest_word or (has_pub_verb and has_topic_word)
+
+
+def _fmt_weekdays_set(days: set) -> str:
+    return ", ".join(_RU_SHORT_WD[d] for d in sorted(days) if 0 <= d <= 6)
+
+
+async def build_digest_schedule_ui(
+    session: ClientSession,
+    user_id: int,
+    low_text: str,
+) -> Tuple[str, Dict[str, Any]]:
+    matched_topic: Optional[str] = None
+    for t_key, aliases in _DIGEST_SCHEDULE_TOPIC_ALIASES:
+        if any(al in low_text for al in aliases):
+            matched_topic = t_key
+            break
+
+    lines: List[str] = ["📰 <b>График выхода велодайджеста Abhaz Band</b>\n"]
+    if matched_topic:
+        em, title = TOPIC_META.get(matched_topic, ("📰", matched_topic))
+        if matched_topic == "tech":
+            days_str = "Пн (Шоссе), Сб (Гравел)"
+        elif matched_topic == "deals":
+            days_str = f"{_fmt_weekdays_set(DIGEST_WEEKDAYS['deals'])} (или мгновенно днём 09:00–22:00 МСК)"
+        else:
+            days_str = _fmt_weekdays_set(DIGEST_WEEKDAYS.get(matched_topic, set()))
+        lines.append(f"🎯 <b>{em} {html.escape(title)}:</b> <b>{days_str}</b>")
+
+        if user_id == ADMIN_ID:
+            drafts = await aggregator.sb_list_pending_drafts(session, limit=25)
+            cnt_d = sum(1 for d in drafts if d.get("topic") == matched_topic)
+            if cnt_d:
+                lines.append(f"📝 <i>В копилке уже ждёт черновиков по этой рубрике: <b>{cnt_d}</b> (открой /drafts).</i>")
+            else:
+                lines.append("📥 <i>Готовых черновиков в копилке по этой рубрике сейчас нет.</i>")
+        lines.append("")
+
+    lines.append("<b>Полная сетка недели:</b>")
+    for t_key, em, title in DIGEST_TOPICS:
+        short_t = title.replace("Веломир: ", "")
+        if t_key == "tech":
+            d_str = "Пн (Шоссе), Сб (Гравел)"
+        elif t_key == "deals":
+            d_str = f"{_fmt_weekdays_set(DIGEST_WEEKDAYS['deals'])} (+ ⚡ мгновенно 09:00–22:00)"
+        else:
+            d_str = _fmt_weekdays_set(DIGEST_WEEKDAYS.get(t_key, set()))
+        mark = "👉 " if t_key == matched_topic else "• "
+        lines.append(f"{mark}{em} <b>{html.escape(short_t)}:</b> {d_str}")
+
+    lines.append(
+        f"\n⏰ <i>Доставка — в выбранный тобой час по МСК ({', '.join(f'{h:02d}:00' for h in DIGEST_HOURS)}).</i>"
+    )
+    if user_id == ADMIN_ID:
+        lines.append("🤖 <i>Автосбор источников: 07:00 и 18:00 МСК • Утренняя напоминалка: 08:30 МСК.</i>")
+        kb_rows = [
+            [
+                {"text": "📝 Черновики", "callback_data": "ag_drafts"},
+                {"text": "📰 Настройки дайджеста", "callback_data": "dg_menu"},
+            ],
+            [{"text": "🏠 Меню", "callback_data": "nav_overview"}],
+        ]
+    else:
+        kb_rows = [
+            [{"text": "📰 Настроить велодайджест", "callback_data": "dg_menu"}],
+            [{"text": "🏠 Меню", "callback_data": "nav_overview"}],
+        ]
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+
 def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[str, Dict[str, Any]]:
     clean_n = _clean_display_name(user_name)
     greet = f"{html.escape(clean_n)}, вот" if clean_n else "Вот"
@@ -3734,6 +3833,11 @@ async def handle_concierge_query(
     if any(p in low for p in ("настрой дайджест", "настроить дайджест", "изменить время доставки", "выбрать рубрики")):
         t_dg, m_dg = get_digest_settings_ui(sub)
         await send_message(session, chat_id, t_dg, reply_markup=m_dg, message_thread_id=thread_id)
+        return
+
+    if is_digest_schedule_query(low):
+        t_sch, m_sch = await build_digest_schedule_ui(session, user_id, low)
+        await send_message(session, chat_id, t_sch, reply_markup=m_sch, message_thread_id=thread_id)
         return
 
     if is_capabilities_query(low):
