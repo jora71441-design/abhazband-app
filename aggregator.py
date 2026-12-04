@@ -2736,3 +2736,128 @@ async def sb_grant_welcome_bonus(
         expires_days=expires_days,
         allow_negative=False,
     )
+
+
+# ==================== АДМИН-CRM: РАЙДЕРЫ, ПОИСК И ЖУРНАЛ БОНУСОВ ====================
+async def sb_get_riders_summary(session: ClientSession) -> Dict[str, Any]:
+    """Возвращает сводку по активным райдерам и бонусам + 10 последних активных."""
+    summary: Dict[str, Any] = {
+        "total_active": 0,
+        "onboarding_done": 0,
+        "welcome_claimed": 0,
+        "total_bonus": 0,
+        "recent_riders": [],
+    }
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return summary
+
+    sub_url = (
+        f"{SUPABASE_URL}/rest/v1/subscribers"
+        f"?is_blocked=eq.false"
+        f"&select=user_id,username,first_name,region,riding_profiles,bonus_balance,onboarding_done,updated_at"
+        f"&order=updated_at.desc.nullslast&limit=1000"
+    )
+    try:
+        async with session.get(sub_url, headers=_sb_headers(), timeout=20) as resp:
+            if resp.status == 200:
+                rows = await resp.json()
+                if isinstance(rows, list):
+                    summary["total_active"] = len(rows)
+                    summary["onboarding_done"] = sum(1 for r in rows if r.get("onboarding_done"))
+                    summary["total_bonus"] = sum(int(r.get("bonus_balance") or 0) for r in rows)
+                    summary["recent_riders"] = rows[:10]
+    except Exception as exc:
+        logging.warning(f"sb_get_riders_summary subscribers error: {exc}")
+
+    tx_url = (
+        f"{SUPABASE_URL}/rest/v1/bonus_transactions"
+        f"?code=eq.welcome_1000&select=id&limit=1000"
+    )
+    try:
+        async with session.get(tx_url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                rows_tx = await resp.json()
+                if isinstance(rows_tx, list):
+                    summary["welcome_claimed"] = len(rows_tx)
+    except Exception as exc:
+        logging.warning(f"sb_get_riders_summary welcome_1000 error: {exc}")
+
+    return summary
+
+
+async def sb_search_riders(
+    session: ClientSession,
+    query: str,
+    limit: int = 10,
+) -> List[dict]:
+    """Ищет райдеров по user_id, @username или имени."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    q = (query or "").strip()
+    if not q:
+        return []
+    select_cols = "user_id,username,first_name,region,riding_profiles,bonus_balance,onboarding_done,is_blocked,updated_at"
+    if q.isdigit():
+        url = f"{SUPABASE_URL}/rest/v1/subscribers?user_id=eq.{int(q)}&select={select_cols}&limit={int(limit)}"
+    else:
+        clean_q = re.sub(r"[(),*]+", "", q.lstrip("@")).strip()
+        if not clean_q:
+            return []
+        enc_q = urllib.parse.quote(f"*{clean_q}*", safe="*")
+        url = (
+            f"{SUPABASE_URL}/rest/v1/subscribers"
+            f"?or=(username.ilike.{enc_q},first_name.ilike.{enc_q})"
+            f"&select={select_cols}&order=updated_at.desc.nullslast&limit={int(limit)}"
+        )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_search_riders error: {exc}")
+    return []
+
+
+async def sb_list_recent_bonus_transactions_all(
+    session: ClientSession,
+    limit: int = 15,
+) -> List[dict]:
+    """Возвращает последние бонусные операции по всему клубу с именами пользователей."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/bonus_transactions?order=id.desc&limit={int(limit)}"
+    txs: List[dict] = []
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                if isinstance(data, list):
+                    txs = data
+    except Exception as exc:
+        logging.warning(f"sb_list_recent_bonus_transactions_all error: {exc}")
+        return []
+
+    if not txs:
+        return []
+
+    uids = sorted({int(t["user_id"]) for t in txs if t.get("user_id")})
+    user_map: Dict[int, dict] = {}
+    if uids:
+        in_str = ",".join(str(u) for u in uids)
+        u_url = f"{SUPABASE_URL}/rest/v1/subscribers?user_id=in.({in_str})&select=user_id,username,first_name"
+        try:
+            async with session.get(u_url, headers=_sb_headers(), timeout=15) as resp:
+                if resp.status == 200:
+                    u_rows = await resp.json()
+                    if isinstance(u_rows, list):
+                        for u in u_rows:
+                            user_map[int(u["user_id"])] = u
+        except Exception as exc:
+            logging.warning(f"sb_list_recent_bonus_transactions_all users lookup error: {exc}")
+
+    for t in txs:
+        u_info = user_map.get(int(t.get("user_id") or 0)) or {}
+        t["username"] = u_info.get("username") or ""
+        t["first_name"] = u_info.get("first_name") or ""
+    return txs
