@@ -2400,8 +2400,9 @@ async def answer_concierge_question(
     today_full = _today_msk_full_str()
     today_date = datetime.datetime.now(MSK_TZ).date()
 
-    # 1. Календарь клубных выездов Abhaz Band (строго Абхазия / sochi_abhazia)
+    # 1. Календарь клубных выездов и фестивалей Abhaz Band (строго Абхазия / sochi_abhazia)
     upcoming_rides: List[str] = []
+    upcoming_festivals: List[str] = []
     seen_r = set()
     for dk in sorted(rides_data.keys()):
         try:
@@ -2415,12 +2416,13 @@ async def answer_concierge_question(
         if sig in seen_r:
             continue
         seen_r.add(sig)
-        upcoming_rides.append(
-            f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}"
-        )
-        if len(upcoming_rides) >= 10:
-            break
+        line_r = f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}"
+        if r.get("rtype") == "festival":
+            upcoming_festivals.append(line_r)
+        if len(upcoming_rides) < 10:
+            upcoming_rides.append(line_r)
     rides_blob = "\n".join(upcoming_rides) if upcoming_rides else "Ближайших записей в календаре Abhaz Band пока нет."
+    festivals_blob = "\n".join(upcoming_festivals[:12]) if upcoming_festivals else "Записей о фестивалях в календаре пока нет."
 
     # 2. Кэмпы Abhaz Band (Абхазия)
     camps_lines = [
@@ -2539,6 +2541,10 @@ async def answer_concierge_question(
         f"{name_style_rule}"
         "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже. НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
         f"{geo_behavior}\n"
+        "3.1. ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND: если пользователь спрашивает про кэмпы, поездки в Абхазию, календарь или планы на сезон "
+        "(весна, осень, зима и т.д.), после основного ответа добавь ниже отдельным коротким абзацем мягкое, живое упоминание "
+        "про подходящие фестивали или гонки Abhaz Band (из блока «ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND» или «БАЗА ЗНАНИЙ» — в первую очередь в тот же сезон, "
+        "или ближайшие по дате). Без навязчивости и строго по реальным датам из блоков ниже.\n"
         "4. Если пользователь спрашивает про подбор велосипеда/комплектующих — коротко дай полезный ориентир и нативно предложи подбор в LifeRideLife (@LifeRideLife).\n"
         "5. Если пользователь просит помочь собрать/настроить дайджест под себя — посоветуй конкретные рубрики из доступных (Шоссе, Гравел, Клубы региона, Станок и Онлайн, Питание, Железо и тесты, Фото, Акции и скидки) и предложи открыть настройки кнопкой ниже.\n"
         "6. ЕСЛИ В ДАННЫХ НИЖЕ НЕТ ТОЧНОГО ОТВЕТА (нет выездов на нужные выходные в регионе пользователя, нет факта о логистике/границе или спрашивают про локальный сервис/клуб, которого нет в базе):\n"
@@ -2580,8 +2586,10 @@ async def answer_concierge_question(
         f"{events_index_blob}\n\n"
         "=== КАЛЕНДАРЬ ЗАЕЗДОВ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
         f"{rides_blob}\n\n"
-        "=== КЭМПЫ И ФЕСТИВАЛИ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
+        "=== КЭМПЫ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
         f"{camps_blob}\n\n"
+        "=== ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
+        f"{festivals_blob}\n\n"
         "=== БАЗА ЗНАНИЙ (bot_knowledge) ===\n"
         f"{kb_blob}\n\n"
         "=== СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА ===\n"
