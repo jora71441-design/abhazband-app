@@ -3834,7 +3834,7 @@ def _build_concierge_reply_keyboard(
     elif action == "region":
         rows.append([{"text": "📍 Сменить регион", "callback_data": "dg_reg_menu"}])
     elif action == "liferidelife":
-        rows.append([{"text": "🚲 Подбор в LifeRideLife", "url": "https://t.me/LifeRideLife"}])
+        rows.append([{"text": "🚲 Подбор в LifeRideLife", "url": "https://t.me/liferidelife_bot/app"}])
     elif action == "piti4":
         rows.append([{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}])
 
@@ -4578,7 +4578,7 @@ KB_TEMPLATES: Dict[str, str] = {
         "LifeRideLife — подбор велосипедов и комплектующих:\n"
         "• Что подбираем (шоссе, гравел, рамы, Di2/AXS/WheelTop): ...\n"
         "• Условия, проверка геометрии и сроки доставки: ...\n"
-        "• Канал и связь: https://t.me/LifeRideLife"
+        "• Каталог и подбор в боте: https://t.me/liferidelife_bot/app"
     ),
     "nutrition": (
         "Питание и партнёры Abhaz Band:\n"
