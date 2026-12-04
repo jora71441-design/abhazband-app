@@ -362,6 +362,42 @@ PROFILE_NAME_TTL_SEC = 900.0  # 15 минут
 WELCOME_BONUS_AMOUNT = 1000
 
 
+
+def _parse_amount_and_note(raw_text: str, allow_signed: bool = True) -> Tuple[Optional[int], str]:
+    """
+    Умный парсер суммы и комментария из строки.
+    Поддерживает пробелы в тысячах ('150 000 Кемп'), сокращения ('150 (тыс.) Кемп', '150 тыс', '150к', '75.5к')
+    и знаки (+/-) для корректировок и бонусов.
+    """
+    s = (raw_text or "").strip()
+    if not s:
+        return None, ""
+    sign_pat = r"([+-]?)" if allow_signed else r"(\+?)"
+    # 1) Число с дробью или пробелами между разрядами (например: 150 000, 1 250 000, 75.5, -5 000)
+    m = re.match(
+        rf"^{sign_pat}\s*(\d+(?:[\s\u00a0]\d{{3}})*(?:[.,]\d+)?)\s*"
+        r"(?:(\(?\s*(?:тыс\.?|т\.?\s*р\.?|к|k)\s*\)?)(?=\s|$|[,;:-]))?\s*(?:₽|руб\.?)?\s*(.*)$",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None, ""
+    sign_s, num_s, mult_s, rest = m.group(1), m.group(2), m.group(3), (m.group(4) or "").strip()
+    # Убираем пробелы внутри числа
+    num_clean = re.sub(r"[\s\u00a0]+", "", num_s).replace(",", ".")
+    try:
+        val = float(num_clean)
+    except ValueError:
+        return None, ""
+    if mult_s:
+        val *= 1000.0
+    int_val = int(round(val))
+    if sign_s == "-":
+        int_val = -abs(int_val)
+    rest = rest.lstrip("-—:,. ").strip()
+    return int_val, rest
+
+
 def _fmt_rub(val: Any) -> str:
     try:
         return f"{int(val or 0):,}".replace(",", " ")
@@ -5896,21 +5932,18 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             if mode == "adm_bn_custom":
                 t_uid = int(pending.get("target_uid") or 0)
-                parts = text.split(maxsplit=1)
-                raw_sum = (parts[0] if parts else "").replace("+", "").replace(" ", "").replace("₽", "")
-                try:
-                    delta = int(raw_sum)
-                except ValueError:
+                delta, parsed_note = _parse_amount_and_note(text, allow_signed=True)
+                if delta is None:
                     PENDING_INPUT[user_id] = {"mode": "adm_bn_custom", "target_uid": t_uid}
                     await send_message(
                         session,
                         chat_id,
-                        "⚠️ Не смог распознать сумму. Напиши в формате <code>-700 Оплата мерча</code> или <code>+500 За друга</code>:",
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>-700 Оплата мерча</code> или <code>+1 000 За друга</code>:",
                         reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_usr_view:{t_uid}"}]]},
                         message_thread_id=thread_id,
                     )
                     return
-                note = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ("Начисление от клуба" if delta > 0 else "Списание бонусов")
+                note = parsed_note or ("Начисление от клуба" if delta > 0 else "Списание бонусов")
                 ok_b, new_bal, msg_b = await aggregator.sb_adjust_bonus(
                     session,
                     t_uid,
@@ -5951,21 +5984,18 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             if mode == "adm_sp_terms":
                 slot_row_id = int(pending.get("slot_row_id") or 0)
-                parts = text.split(maxsplit=1)
-                raw_tot = (parts[0] if parts else "").replace(" ", "").replace("₽", "")
-                try:
-                    tot_val = int(raw_tot)
-                except ValueError:
+                tot_val, parsed_tar = _parse_amount_and_note(text, allow_signed=False)
+                if tot_val is None:
                     PENDING_INPUT[user_id] = {"mode": "adm_sp_terms", "slot_row_id": slot_row_id}
                     await send_message(
                         session,
                         chat_id,
-                        "⚠️ Не смог распознать сумму. Напиши в формате <code>95000 Одноместное размещение</code>:",
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>150 000 Кэмп за 2 человек</code> или <code>150 тыс Кэмп за 2 человек</code>:",
                         reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{slot_row_id}"}]]},
                         message_thread_id=thread_id,
                     )
                     return
-                tar_note = parts[1].strip() if len(parts) > 1 else None
+                tar_note = parsed_tar if parsed_tar else None
                 ok_t, _, msg_t = await aggregator.sb_update_slot_terms(session, slot_row_id, tot_val, tariff_note=tar_note)
                 if not ok_t:
                     await send_message(session, chat_id, f"⚠️ Ошибка сохранения тарифа: <code>{html.escape(msg_t)}</code>", message_thread_id=thread_id)
@@ -5975,21 +6005,18 @@ async def handle_text(session: ClientSession, message: dict):
                 return
             if mode == "adm_sp_add":
                 slot_row_id = int(pending.get("slot_row_id") or 0)
-                parts = text.split(maxsplit=1)
-                raw_amt = (parts[0] if parts else "").replace("+", "").replace(" ", "").replace("₽", "")
-                try:
-                    delta = int(raw_amt)
-                except ValueError:
+                delta, parsed_note = _parse_amount_and_note(text, allow_signed=True)
+                if delta is None:
                     PENDING_INPUT[user_id] = {"mode": "adm_sp_add", "slot_row_id": slot_row_id}
                     await send_message(
                         session,
                         chat_id,
-                        "⚠️ Не смог распознать сумму. Напиши в формате <code>75000 Предоплата</code> (или <code>-5000 Корректировка</code>):",
+                        "⚠️ Не смог распознать сумму. Напиши в формате <code>75 000 Предоплата</code>, <code>75 тыс Предоплата</code> или <code>-5 000 Корректировка</code>:",
                         reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sp_view:{slot_row_id}"}]]},
                         message_thread_id=thread_id,
                     )
                     return
-                note = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ("Оплата по слоту" if delta > 0 else "Корректировка оплаты")
+                note = parsed_note or ("Оплата по слоту" if delta > 0 else "Корректировка оплаты")
                 ok_p, updated_slot, msg_p = await aggregator.sb_add_slot_payment(session, slot_row_id, delta, note=note)
                 if not ok_p or not updated_slot:
                     await send_message(
