@@ -18,7 +18,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
 
-REGIONAL_TOPICS = {"local_clubs", "deals"}
+REGIONAL_TOPICS = {"local_clubs", "deals", "deals_urgent"}
 VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
 VALID_WEATHER_CITIES = {"gagra", "sukhum", "adler", "sochi", "krasnaya_polyana", "msk", "spb", "krasnodar"}
 
@@ -1043,6 +1043,14 @@ async def generate_multi_topic_drafts_with_gemini(
         "Рубрика: Железо и тесты (Гравел). Новинки гравийных и олл-роуд рам, гравийных группсетов (GRX, XPLR, 1x13), "
         "покрышек 38–50 мм, амортизации, байкпакинг-снаряжения и велокомпьютеров для автономок."
     )
+    multi_prompts["deals"] = (
+        "Рубрика: Акции и скидки (копилка — длинный срок). Сюда отправляй скидки, промокоды и распродажи, "
+        "которые действуют 4 дня и дольше (неделя, месяц, сезонные, постоянные) ИЛИ если срок действия в посте вообще не указан."
+    )
+    multi_prompts["deals_urgent"] = (
+        "Рубрика: Срочные акции и скидки (1–3 дня). Сюда отправляй ТОЛЬКО горячие скидки, флеш-сейлы и промокоды "
+        "с ЯВНО коротким сроком действия 1–3 дня от сегодняшней даты (только сегодня, до завтра, на ближайшие выходные)."
+    )
     rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in multi_prompts.items())
     is_global_bucket = (not region or region == "all")
     region_note = (
@@ -1053,9 +1061,9 @@ async def generate_multi_topic_drafts_with_gemini(
 
     if is_global_bucket:
         geo_rules = (
-            "3.2. АВТО-ГЕОЛОКАЦИЯ ДЛЯ РЕГИОНАЛЬНЫХ РУБРИК (local_clubs и deals):\n"
+            "3.2. АВТО-ГЕОЛОКАЦИЯ ДЛЯ РЕГИОНАЛЬНЫХ РУБРИК (local_clubs, deals и deals_urgent):\n"
             "   Так как источник федеральный (region=all), обязательно определяй город/регион каждого события или локальной акции "
-            "и записывай в JSON под ключом с кодом региона через двоеточие: \"local_clubs:<код>\" или \"deals:<код>\".\n"
+            "и записывай в JSON под ключом с кодом региона через двоеточие: \"local_clubs:<код>\", \"deals:<код>\" или \"deals_urgent:<код>\".\n"
             "   Доступные коды регионов:\n"
             "   - \"sochi_abhazia\" (Сочи, Адлер, Сириус, Красная Поляна, Гагра, Сухум, Абхазия)\n"
             "   - \"msk\" (Москва, Московская область, Крылатское, Подмосковье, Дмитров, Волоколамск, Серпухов, Коломна и др.)\n"
@@ -1067,7 +1075,7 @@ async def generate_multi_topic_drafts_with_gemini(
         )
     else:
         geo_rules = (
-            f"3.2. Регион источника задан ({region}) — используй обычные ключи \"local_clubs\" и \"deals\".\n"
+            f"3.2. Регион источника задан ({region}) — используй обычные ключи \"local_clubs\", \"deals\" и \"deals_urgent\".\n"
         )
 
     priority_channels = {"abhazbandnews", "liferidelife"}
@@ -1104,7 +1112,9 @@ async def generate_multi_topic_drafts_with_gemini(
         "   {\"drafts\": {\"road\": \"...\", \"local_clubs:msk\": \"...\", \"deals:all\": \"...\"}, \"events\": [...]}\n"
         "2. В объект \"drafts\" включай ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
         "Если подходящих постов нет вообще — верни {\"drafts\": {}, \"events\": []}.\n"
-        "3. Если в посте есть скидка, акция, распродажа или промокод — обязательно отправляй его в рубрику \"deals\" (или \"deals:<код>\").\n"
+        "3. СОРТИРОВКА АКЦИЙ ПО СРОКУ ДЕЙСТВИЯ: если в посте есть скидка, акция или промокод:\n"
+        "   - срок действия ЯВНО короткий (1–3 дня от сегодняшней даты: только сегодня, до завтра, на выходные) -> \"deals_urgent\" (или \"deals_urgent:<код>\");\n"
+        "   - срок действия 4 дня и больше (неделя+, сезонная, постоянный промокод) ИЛИ срок не указан -> \"deals\" (или \"deals:<код>\").\n"
         "3.1. ПРИОРИТЕТ: При пересечении мероприятий по датам или похожих предложений ВСЕГДА отдавай приоритет "
         "событиям и продуктам Abhaz Band и Life Ride Life (ставь их первыми, убирай конкурирующие сторонние выезды на ту же дату).\n"
         f"{geo_rules}"
@@ -1137,7 +1147,7 @@ async def generate_multi_topic_drafts_with_gemini(
     raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
 
     result: Dict[str, str] = {}
-    allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel"}
+    allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel", "deals_urgent"}
     for k, v in raw_drafts.items():
         if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
             continue
@@ -1184,7 +1194,24 @@ async def generate_regional_split_and_events(
         briefs_block = f"\nПАРТНЁРСКИЕ БРИФЫ:\n{b_lines}\n"
 
     today_str = _today_msk_str()
-    if is_global_regional:
+    if topic == "deals":
+        if is_global_regional:
+            bucket_instr = (
+                "Раздели акции по сроку действия и регионам в объекте \"drafts\":\n"
+                "- Если акция/скидка действует ЯВНО короткий срок (1–3 дня от сегодняшней даты: только сегодня, до завтра, на ближайшие выходные) — "
+                "кладёшь под ключ \"deals_urgent:<код>\".\n"
+                "- Если акция действует 4+ дня (неделя, месяц, сезонная, постоянный промокод) ИЛИ срок не указан — "
+                "кладёшь под ключ \"deals:<код>\".\n"
+                "Где <код> региона один из: sochi_abhazia, msk, spb, krasnodar, other, all.\n"
+            )
+        else:
+            eff_r = region or "all"
+            bucket_instr = (
+                "Раздели акции по сроку действия в объекте \"drafts\":\n"
+                f"- Срок ЯВНО 1–3 дня от сегодняшней даты -> ключ \"deals_urgent:{eff_r}\".\n"
+                f"- Срок 4+ дня (неделя и более) ИЛИ срок не указан -> ключ \"deals:{eff_r}\".\n"
+            )
+    elif is_global_regional:
         bucket_instr = (
             f"Разложи пункты рубрики \"{topic}\" по регионам в объекте \"drafts\" с ключами \"{topic}:<код>\", "
             "где <код> один из: sochi_abhazia, msk, spb, krasnodar, other, all.\n"
@@ -1291,11 +1318,12 @@ async def sb_upsert_or_merge_draft(
     new_content: str,
 ) -> Optional[dict]:
     """
-    Режим копилки: если для (topic, region) уже есть открытый pending-черновик (кроме deals),
+    Режим копилки: если для (topic, region) уже есть открытый pending-черновик (кроме deals_urgent),
     объединяет его с new_content через Gemini и обновляет тот же черновик вместо создания дубля.
+    Срочные акции (deals_urgent, 1–3 дня) сохраняются отдельным черновиком для немедленной публикации.
     """
     eff_reg = region or "all"
-    if topic == "deals":
+    if topic == "deals_urgent":
         return await sb_save_draft(session, topic, eff_reg, new_content)
 
     existing = await sb_find_pending_draft(session, topic, eff_reg)
