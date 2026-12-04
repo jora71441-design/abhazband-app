@@ -2861,3 +2861,173 @@ async def sb_list_recent_bonus_transactions_all(
         t["username"] = u_info.get("username") or ""
         t["first_name"] = u_info.get("first_name") or ""
     return txs
+
+
+# ==================== ОПЛАТЫ И ПРЕДОПЛАТЫ ПО СЛОТАМ (user_slots + slot_payments) ====================
+async def sb_get_user_slot_by_id(session: ClientSession, slot_row_id: int) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/user_slots?id=eq.{int(slot_row_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_user_slot_by_id error: {exc}")
+    return None
+
+
+async def sb_update_slot_terms(
+    session: ClientSession,
+    slot_row_id: int,
+    total_amount: int,
+    tariff_note: Optional[str] = None,
+) -> Tuple[bool, Optional[dict], str]:
+    """Задаёт итоговую стоимость слота и пометку по тарифу/размещению."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    tot = max(0, int(total_amount))
+    upd: Dict[str, Any] = {"total_amount": tot}
+    if tariff_note is not None:
+        upd["tariff_note"] = tariff_note.strip()[:160]
+    url = f"{SUPABASE_URL}/rest/v1/user_slots?id=eq.{int(slot_row_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json=upd, timeout=15) as resp:
+            if resp.status in (200, 204):
+                updated = await sb_get_user_slot_by_id(session, slot_row_id)
+                return True, updated, "OK"
+            txt = await resp.text()
+            return False, None, f"Supabase {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return False, None, str(exc)
+
+
+async def sb_list_slot_payments(
+    session: ClientSession,
+    telegram_id: Optional[int] = None,
+    slot_row_id: Optional[int] = None,
+    limit: int = 10,
+) -> List[dict]:
+    """Возвращает историю платежей по слотам."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/slot_payments?order=id.desc&limit={int(limit)}"
+    if telegram_id is not None:
+        url += f"&telegram_id=eq.{int(telegram_id)}"
+    if slot_row_id is not None:
+        url += f"&user_slot_id=eq.{int(slot_row_id)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_slot_payments error: {exc}")
+    return []
+
+
+async def sb_add_slot_payment(
+    session: ClientSession,
+    slot_row_id: int,
+    amount: int,
+    note: str = "",
+) -> Tuple[bool, Optional[dict], str]:
+    """
+    Зачисляет оплату (или корректировку) по конкретному слоту:
+    пишет запись в slot_payments и обновляет paid_amount в user_slots.
+    """
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    delta = int(amount)
+    if delta == 0:
+        return False, None, "Сумма платежа не может быть равна 0."
+
+    slot = await sb_get_user_slot_by_id(session, slot_row_id)
+    if not slot:
+        return False, None, "Слот не найден."
+
+    cur_paid = int(slot.get("paid_amount") or 0)
+    new_paid = cur_paid + delta
+    if new_paid < 0:
+        return False, slot, f"Нельзя списать больше внесённого (внесено {cur_paid} ₽)."
+
+    clean_note = (note or ("Оплата по слоту" if delta > 0 else "Корректировка оплаты")).strip()[:200]
+    tx_headers = dict(_sb_headers())
+    tx_headers["Prefer"] = "return=representation"
+    tx_payload = {
+        "user_slot_id": int(slot_row_id),
+        "telegram_id": int(slot["telegram_id"]),
+        "slot_id": str(slot.get("slot_id") or "")[:80],
+        "amount": delta,
+        "note": clean_note,
+    }
+    tx_url = f"{SUPABASE_URL}/rest/v1/slot_payments"
+    try:
+        async with session.post(tx_url, headers=tx_headers, json=tx_payload, timeout=15) as resp:
+            if resp.status not in (200, 201):
+                txt = await resp.text()
+                return False, slot, f"Supabase slot_payments {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return False, slot, str(exc)
+
+    patch_url = f"{SUPABASE_URL}/rest/v1/user_slots?id=eq.{int(slot_row_id)}"
+    try:
+        async with session.patch(
+            patch_url,
+            headers=_sb_headers(),
+            json={"paid_amount": new_paid},
+            timeout=15,
+        ) as resp:
+            if resp.status in (200, 204):
+                slot["paid_amount"] = new_paid
+                return True, slot, "OK"
+            txt = await resp.text()
+            return False, slot, f"Supabase user_slots {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return False, slot, str(exc)
+
+
+async def sb_list_all_slots_with_payments(session: ClientSession, limit: int = 50) -> List[dict]:
+    """Возвращает подтверждённые слоты всех райдеров с именами (для админ-сводки оплат)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = (
+        f"{SUPABASE_URL}/rest/v1/user_slots"
+        f"?status=eq.confirmed&order=id.desc&limit={int(limit)}"
+    )
+    slots: List[dict] = []
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                if isinstance(data, list):
+                    slots = data
+    except Exception as exc:
+        logging.warning(f"sb_list_all_slots_with_payments error: {exc}")
+        return []
+
+    if not slots:
+        return []
+
+    uids = sorted({int(s["telegram_id"]) for s in slots if s.get("telegram_id")})
+    user_map: Dict[int, dict] = {}
+    if uids:
+        in_str = ",".join(str(u) for u in uids)
+        u_url = f"{SUPABASE_URL}/rest/v1/subscribers?user_id=in.({in_str})&select=user_id,username,first_name"
+        try:
+            async with session.get(u_url, headers=_sb_headers(), timeout=15) as resp:
+                if resp.status == 200:
+                    u_rows = await resp.json()
+                    if isinstance(u_rows, list):
+                        for u in u_rows:
+                            user_map[int(u["user_id"])] = u
+        except Exception as exc:
+            logging.warning(f"sb_list_all_slots_with_payments users lookup error: {exc}")
+
+    for s in slots:
+        u_info = user_map.get(int(s.get("telegram_id") or 0)) or {}
+        s["first_name"] = u_info.get("first_name") or ""
+        if not s.get("username") and u_info.get("username"):
+            s["username"] = u_info["username"]
+    return slots
