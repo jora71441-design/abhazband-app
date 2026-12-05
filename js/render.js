@@ -149,7 +149,7 @@ function openCampModal(campId) {
       <button onclick="bookSlotViaBot('${camp.id}')" 
          class="btn" 
          style="flex: 2; padding: 12px 0; font-size: 13px; text-align: center;">
-        ⛺ Занять слот в кэмп
+        ${camp.buttonText || '⛺ Занять слот в кэмп'}
       </button>
       <button onclick="shareCamp('${camp.title.replace(/'/g, "\\'")}', '${camp.dates.replace(/'/g, "\\'")}', '${camp.location.replace(/'/g, "\\'")}', '${camp.price.split('(')[0].trim().replace(/'/g, "\\'")}', '${camp.id}')" 
               class="btn btn-secondary" 
