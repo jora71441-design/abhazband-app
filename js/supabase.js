@@ -214,3 +214,139 @@ async function fetchUserConfirmedSlots(telegramId) {
     return [];
   }
 }
+
+
+// Получение профиля пользователя для синхронизации (скидка, бонусы, сохранённые замеры)
+async function fetchUserProfile(telegramId) {
+  if (!supabaseClient || !telegramId) return null;
+  try {
+    const { data, error } = await supabaseClient
+      .from('subscribers')
+      .select('user_id, username, first_name, club_discount_pct, bonus_balance, body_measurements')
+      .eq('user_id', Number(telegramId))
+      .maybeSingle();
+    if (error) {
+      console.warn('Ошибка чтения профиля subscribers:', error);
+      return null;
+    }
+    return data || null;
+  } catch (e) {
+    console.warn('Ошибка fetchUserProfile:', e);
+    return null;
+  }
+}
+
+// Отправка заказа велоформы из Mini App (через API-мост Render или напрямую в Supabase + Telegram)
+async function submitKitOrderFromWebApp({ userId, username, firstName, items, measurements, subtotal, discountPct, finalTotal, formattedText }) {
+  // 1. Если задан BOT_API_URL (Render), отправляем через единый API-мост
+  if (typeof BOT_API_URL !== 'undefined' && BOT_API_URL) {
+    try {
+      const apiUrl = String(BOT_API_URL).replace(/\/+$/, '') + '/api/kit-order';
+      const resp = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: userId,
+          username: username || '',
+          first_name: firstName || '',
+          items,
+          measurements
+        })
+      });
+      const resJson = await resp.json();
+      if (resp.ok && resJson && resJson.ok) {
+        return { ok: true, orderId: resJson.order_id || null, formattedText: resJson.formatted_text || formattedText };
+      }
+    } catch (e) {
+      console.warn('BOT_API_URL fallback to Supabase:', e);
+    }
+  }
+
+  // 2. Прямое сохранение в Supabase (subscribers.body_measurements + kit_orders)
+  let orderId = null;
+  if (supabaseClient && userId) {
+    try {
+      const { data: existing } = await supabaseClient
+        .from('subscribers')
+        .select('body_measurements')
+        .eq('user_id', Number(userId))
+        .maybeSingle();
+
+      const mergedMeas = Object.assign({}, (existing && existing.body_measurements) || {}, measurements || {});
+      await supabaseClient
+        .from('subscribers')
+        .upsert({
+          user_id: Number(userId),
+          username: username || '',
+          first_name: firstName || '',
+          body_measurements: mergedMeas,
+          updated_at: new Date().toISOString()
+        });
+
+      const { data: insData } = await supabaseClient
+        .from('kit_orders')
+        .insert({
+          user_id: Number(userId),
+          username: username || '',
+          items,
+          measurements,
+          subtotal,
+          discount_pct: discountPct,
+          final_total: finalTotal,
+          formatted_text: formattedText,
+          status: 'new'
+        })
+        .select('id')
+        .maybeSingle();
+      if (insData && insData.id) orderId = insData.id;
+    } catch (e) {
+      console.warn('Supabase kit_orders save error:', e);
+    }
+  }
+
+  // 3. Отправка уведомления админу и клиенту через Telegram Bot API (если доступен токен в config.js)
+  if (typeof BROADCAST_BOT_TOKEN !== 'undefined' && BROADCAST_BOT_TOKEN && typeof BROADCAST_ADMIN_ID !== 'undefined') {
+    const ordBadge = orderId ? ` #${orderId}` : '';
+    const who = username ? `@${username}` : (firstName || `ID ${userId || '?'}`);
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const adminMsg =
+      `👕 <b>Новая заявка на велоформу из Mini App${ordBadge}!</b>\n` +
+      `• Райдер: ${esc(who)} (ID: <code>${userId || 'web'}</code>)\n\n` +
+      `<pre>${esc(formattedText)}</pre>`;
+    try {
+      await fetch(`https://api.telegram.org/bot${BROADCAST_BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: BROADCAST_ADMIN_ID,
+          text: adminMsg,
+          parse_mode: 'HTML'
+        })
+      });
+    } catch (e) {
+      console.warn('Admin TG notify error:', e);
+    }
+
+    if (userId) {
+      const userMsg =
+        `✅ <b>Заявка на велоформу${ordBadge} принята!</b>\n\n` +
+        `<pre>${esc(formattedText)}</pre>\n\n` +
+        `Замеры сохранены в твоём Личном кабинете. Организатор (@Piti4) скоро свяжется для подтверждения дизайна и деталей.`;
+      try {
+        await fetch(`https://api.telegram.org/bot${BROADCAST_BOT_TOKEN}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: Number(userId),
+            text: userMsg,
+            parse_mode: 'HTML'
+          })
+        });
+      } catch (e) {
+        console.warn('User TG notify error:', e);
+      }
+    }
+  }
+
+  return { ok: true, orderId, formattedText };
+}
