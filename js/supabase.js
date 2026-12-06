@@ -200,7 +200,7 @@ async function fetchUserConfirmedSlots(telegramId) {
   try {
     const { data, error } = await supabaseClient
       .from('user_slots')
-      .select('slot_id, slot_type, slot_title, status, created_at')
+      .select('id, slot_id, slot_type, slot_title, status, total_amount, paid_amount, tariff_note, created_at')
       .eq('telegram_id', Number(telegramId))
       .eq('status', 'confirmed')
       .order('created_at', { ascending: false });
@@ -222,7 +222,7 @@ async function fetchUserProfile(telegramId) {
   try {
     const { data, error } = await supabaseClient
       .from('subscribers')
-      .select('user_id, username, first_name, club_discount_pct, bonus_balance, body_measurements')
+      .select('user_id, username, first_name, region, riding_profiles, digest_enabled, digest_hour, digest_topics, club_discount_pct, bonus_balance, body_measurements, club_xp, achievements')
       .eq('user_id', Number(telegramId))
       .maybeSingle();
     if (error) {
@@ -349,4 +349,117 @@ async function submitKitOrderFromWebApp({ userId, username, firstName, items, me
   }
 
   return { ok: true, orderId, formattedText };
+}
+
+
+// Обновление полей профиля пользователя в Supabase (синхронизация Mini App <-> Бот)
+async function updateUserProfile(telegramId, fields) {
+  if (!supabaseClient || !telegramId || !fields) return { ok: false, error: 'Нет подключения к Supabase' };
+  try {
+    const payload = Object.assign({}, fields, {
+      user_id: Number(telegramId),
+      updated_at: new Date().toISOString()
+    });
+    const { error } = await supabaseClient
+      .from('subscribers')
+      .upsert(payload, { onConflict: 'user_id' });
+    if (error) {
+      console.warn('Ошибка updateUserProfile:', error);
+      return { ok: false, error: error.message || String(error) };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.warn('Ошибка updateUserProfile:', e);
+    return { ok: false, error: String(e) };
+  }
+}
+
+// История бонусных операций из bonus_transactions
+async function fetchUserBonusTransactions(telegramId, limit = 15) {
+  if (!supabaseClient || !telegramId) return [];
+  try {
+    const { data, error } = await supabaseClient
+      .from('bonus_transactions')
+      .select('id, amount, code, note, created_at')
+      .eq('user_id', Number(telegramId))
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (error) {
+      console.warn('Ошибка fetchUserBonusTransactions:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchUserBonusTransactions:', e);
+    return [];
+  }
+}
+
+// История платежей по слотам из slot_payments
+async function fetchUserSlotPayments(telegramId, limit = 15) {
+  if (!supabaseClient || !telegramId) return [];
+  try {
+    const { data, error } = await supabaseClient
+      .from('slot_payments')
+      .select('id, user_slot_id, slot_id, amount, note, created_at')
+      .eq('telegram_id', Number(telegramId))
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (error) {
+      console.warn('Ошибка fetchUserSlotPayments:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchUserSlotPayments:', e);
+    return [];
+  }
+}
+
+// Список заказов клубной велоформы из kit_orders
+async function fetchUserKitOrders(telegramId, limit = 15) {
+  if (!supabaseClient || !telegramId) return [];
+  try {
+    const { data, error } = await supabaseClient
+      .from('kit_orders')
+      .select('id, items, subtotal, discount_pct, final_total, formatted_text, status, created_at')
+      .eq('user_id', Number(telegramId))
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (error) {
+      console.warn('Ошибка fetchUserKitOrders:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchUserKitOrders:', e);
+    return [];
+  }
+}
+
+// Счётчики активных напоминаний и заявок на компаньона
+async function fetchUserActivityCounts(telegramId) {
+  const res = { reminders: 0, buddies: 0 };
+  if (!supabaseClient || !telegramId) return res;
+  try {
+    const { count: remCount } = await supabaseClient
+      .from('user_reminders')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', Number(telegramId))
+      .eq('status', 'pending');
+    if (typeof remCount === 'number') res.reminders = remCount;
+  } catch (e) {}
+
+  try {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const { count: bdCount } = await supabaseClient
+      .from('ride_buddies')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', Number(telegramId))
+      .eq('status', 'active')
+      .gte('ride_date', todayIso);
+    if (typeof bdCount === 'number') res.buddies = bdCount;
+  } catch (e) {}
+
+  return res;
 }
