@@ -1607,3 +1607,340 @@ function renderMemoUI() {
     </div>
   `;
 }
+
+
+// ==================== ОДНОЭКРАННАЯ ФОРМА ЗАКАЗА ВЕЛОФОРМЫ (MINI APP <-> БОТ) ====================
+const KIT_APP_ITEMS = [
+  { key: 'jersey', emoji: '👕', label: 'Джерси (Premium)', price: 8500, cat: 'top', tpl: '👕 Джерси: (Premium)' },
+  { key: 'longsleeve', emoji: '🧥', label: 'Лонгслив (Rain)', price: 9000, cat: 'top', tpl: '🧥 Лонгслив: Rain' },
+  { key: 'bibs', emoji: '🩳', label: 'Бибы (AbhazBand)', price: 8500, cat: 'bibs', tpl: '🩳 Бибы: AbhazBand' },
+  { key: 'cap', emoji: '🧢', label: 'Велокепка', price: 2500, cat: 'cap', tpl: '🧢 Кепка' },
+  { key: 'hoodie', emoji: '🧥', label: 'Клубная худи', price: 5500, cat: 'top', tpl: '🧥 Худи: AbhazBand' },
+  { key: 'vest_summer', emoji: '🦺', label: 'Жилетка (летняя)', price: 7000, cat: 'top', tpl: '🦺 Жилетка: Летняя' },
+  { key: 'vest_warm', emoji: '🦺', label: 'Жилетка (утеплённая)', price: 7500, cat: 'top', tpl: '🦺 Жилетка: Утеплённая' }
+];
+
+const KIT_APP_MEAS = {
+  head: { label: 'Обхват головы', short: 'Голова (см)', ph: '58', min: 48, max: 68 },
+  '1': { label: '1. Рост (1)', short: '1. Рост', ph: '178', min: 120, max: 225 },
+  '2': { label: '2. Обхват груди (2)', short: '2. Грудь', ph: '96', min: 65, max: 165 },
+  '3': { label: '3. Обхват талии (3)', short: '3. Талия', ph: '80', min: 50, max: 155 },
+  '4': { label: '4. Обхват бёдер (4)', short: '4. Бёдра', ph: '96', min: 65, max: 165 },
+  '5': { label: '5. Обхват бедра (5)', short: '5. Бедро (верх)', ph: '56', min: 35, max: 95 },
+  '6': { label: '6. Обхват бедра 1 (6)', short: '6. Бедро 1 (низ)', ph: '42', min: 25, max: 80 },
+  '7': { label: '7. Длина шорт (7)', short: '7. Длина шорт', ph: '45', min: 25, max: 75 },
+  '8': { label: '8. Обхват руки (8)', short: '8. Рука', ph: '32', min: 18, max: 65 },
+  '9': { label: '9. Длина рукава (9)', short: '9. Длина рукава', ph: '35', min: 15, max: 90 }
+};
+
+const kitAppState = {
+  initialized: false,
+  selected: ['jersey'],
+  measurements: {},
+  discountPct: 0,
+  bonusBalance: 0,
+  guideOpen: true,
+  submitting: false,
+  lastSuccess: null,
+  errorMsg: ''
+};
+
+function getKitRequiredSteps(selectedKeys) {
+  const hasTop = selectedKeys.some(k => KIT_APP_ITEMS.find(i => i.key === k)?.cat === 'top');
+  const hasBibs = selectedKeys.some(k => KIT_APP_ITEMS.find(i => i.key === k)?.cat === 'bibs');
+  const hasCap = selectedKeys.some(k => KIT_APP_ITEMS.find(i => i.key === k)?.cat === 'cap');
+  const steps = [];
+  if (hasCap) steps.push('head');
+  const nums = new Set();
+  if (hasTop) [1, 2, 3, 8, 9].forEach(n => nums.add(n));
+  if (hasBibs) [1, 3, 4, 5, 6, 7].forEach(n => nums.add(n));
+  Array.from(nums).sort((a, b) => a - b).forEach(n => steps.push(String(n)));
+  return steps;
+}
+
+function calcKitTotalsMiniApp() {
+  const subtotal = kitAppState.selected.reduce((acc, k) => {
+    const it = KIT_APP_ITEMS.find(i => i.key === k);
+    return acc + (it ? it.price : 0);
+  }, 0);
+  const pct = Math.max(0, Math.min(50, Number(kitAppState.discountPct || 0)));
+  const finalTotal = Math.round(subtotal * (100 - pct) / 100);
+  return { subtotal, pct, finalTotal };
+}
+
+function formatKitTemplateMiniApp() {
+  const lines = [];
+  KIT_APP_ITEMS.forEach(it => {
+    if (!kitAppState.selected.includes(it.key)) return;
+    if (it.key === 'cap') {
+      lines.push(`🧢 Кепка (обхват головы): ${kitAppState.measurements.head || ''} см`);
+    } else {
+      lines.push(it.tpl);
+    }
+  });
+  const reqSet = new Set(getKitRequiredSteps(kitAppState.selected));
+  for (let n = 1; n <= 9; n++) {
+    const sk = String(n);
+    if (reqSet.has(sk) && kitAppState.measurements[sk]) {
+      lines.push(`${KIT_APP_MEAS[sk].label} - ${kitAppState.measurements[sk]} см`);
+    }
+  }
+  const { subtotal, pct, finalTotal } = calcKitTotalsMiniApp();
+  if (pct > 0) {
+    lines.push(`💰 Расчёт: ${finalTotal.toLocaleString('ru-RU')} ₽ (клубная скидка ${pct}%, без скидки ${subtotal.toLocaleString('ru-RU')} ₽)`);
+  } else {
+    lines.push(`💰 Расчёт: ${subtotal.toLocaleString('ru-RU')} ₽`);
+  }
+  return lines.join('\n');
+}
+
+async function initKitOrderApp() {
+  const box = document.getElementById('kit-order-app');
+  if (!box) return;
+  if (!kitAppState.initialized) {
+    kitAppState.initialized = true;
+    const uid = (typeof tgUser !== 'undefined' && tgUser?.id)
+      ? Number(tgUser.id)
+      : Number(window.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
+    if (uid && typeof fetchUserProfile === 'function') {
+      const prof = await fetchUserProfile(uid);
+      if (prof) {
+        kitAppState.discountPct = Number(prof.club_discount_pct || 0);
+        kitAppState.bonusBalance = Number(prof.bonus_balance || 0);
+        if (prof.body_measurements && typeof prof.body_measurements === 'object') {
+          kitAppState.measurements = Object.assign({}, prof.body_measurements);
+        }
+      }
+    }
+  }
+  renderKitOrderApp();
+}
+
+function toggleKitAppItem(key) {
+  const idx = kitAppState.selected.indexOf(key);
+  if (idx >= 0) {
+    kitAppState.selected.splice(idx, 1);
+  } else {
+    kitAppState.selected.push(key);
+  }
+  kitAppState.errorMsg = '';
+  kitAppState.lastSuccess = null;
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  renderKitOrderApp();
+}
+
+function updateKitMeasValue(key, val) {
+  kitAppState.measurements[key] = String(val || '').replace(',', '.').trim();
+  kitAppState.errorMsg = '';
+}
+
+function toggleKitGuide() {
+  kitAppState.guideOpen = !kitAppState.guideOpen;
+  renderKitOrderApp();
+}
+
+function openSizeGuideLightbox() {
+  let lb = document.getElementById('kit-size-lightbox');
+  if (!lb) {
+    lb = document.createElement('div');
+    lb.id = 'kit-size-lightbox';
+    lb.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.96);z-index:25000;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;';
+    lb.onclick = () => { lb.style.display = 'none'; };
+    lb.innerHTML = `
+      <div style="width:100%;max-width:460px;display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="color:#fff;font-weight:700;font-size:14px;">📐 Схема замеров Abhaz Band</span>
+        <button style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:8px;padding:6px 12px;font-weight:700;font-size:12px;cursor:pointer;">✕ Закрыть</button>
+      </div>
+      <img src="./assets/size_guide.jpg" alt="Схема замеров" style="max-width:100%;max-height:82vh;border-radius:12px;object-fit:contain;border:1px solid #334155;">
+    `;
+    document.body.appendChild(lb);
+  }
+  lb.style.display = 'flex';
+}
+
+function shareKitFormFromMiniApp() {
+  const deepLink = 'https://t.me/AbhazBand_bot?start=kit';
+  const text = 'Привет! Вот быстрая анкета для заказа клубной велоформы Abhaz Band — выбираешь позиции, вводишь замеры по схеме, и заявка сразу прилетит организатору:';
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(deepLink)}&text=${encodeURIComponent(text)}`;
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg && typeof tg.openTelegramLink === 'function') {
+    tg.openTelegramLink(shareUrl);
+    return;
+  }
+  window.open(shareUrl, '_blank');
+}
+
+async function submitKitOrderMiniApp() {
+  if (kitAppState.submitting) return;
+  if (kitAppState.selected.length === 0) {
+    kitAppState.errorMsg = 'Выбери хотя бы одну позицию экипировки.';
+    renderKitOrderApp();
+    return;
+  }
+
+  const reqSteps = getKitRequiredSteps(kitAppState.selected);
+  const cleanMeas = {};
+  for (const sk of reqSteps) {
+    const meta = KIT_APP_MEAS[sk];
+    const raw = String(kitAppState.measurements[sk] || '').replace(',', '.').trim();
+    const num = parseFloat(raw);
+    if (!raw || Number.isNaN(num)) {
+      kitAppState.errorMsg = `Заполни поле «${meta.label}».`;
+      renderKitOrderApp();
+      return;
+    }
+    if (num < meta.min || num > meta.max) {
+      kitAppState.errorMsg = `Поле «${meta.label}»: ожидается от ${meta.min} до ${meta.max} см.`;
+      renderKitOrderApp();
+      return;
+    }
+    cleanMeas[sk] = Number.isInteger(num) ? String(num) : String(num);
+  }
+
+  kitAppState.submitting = true;
+  kitAppState.errorMsg = '';
+  renderKitOrderApp();
+
+  const u = (typeof tgUser !== 'undefined' && tgUser)
+    ? tgUser
+    : (window.Telegram?.WebApp?.initDataUnsafe?.user || {});
+  const { subtotal, pct, finalTotal } = calcKitTotalsMiniApp();
+  const formattedText = formatKitTemplateMiniApp();
+
+  try {
+    const res = await submitKitOrderFromWebApp({
+      userId: u.id ? Number(u.id) : null,
+      username: u.username || '',
+      firstName: u.first_name || '',
+      items: [...kitAppState.selected],
+      measurements: cleanMeas,
+      subtotal,
+      discountPct: pct,
+      finalTotal,
+      formattedText
+    });
+    kitAppState.submitting = false;
+    kitAppState.lastSuccess = { orderId: res?.orderId || null, formattedText: res?.formattedText || formattedText };
+    if (window.Telegram?.WebApp?.HapticFeedback) {
+      try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+    }
+    renderKitOrderApp();
+  } catch (err) {
+    kitAppState.submitting = false;
+    kitAppState.errorMsg = 'Ошибка отправки заявки. Попробуй ещё раз.';
+    renderKitOrderApp();
+  }
+}
+
+function renderKitOrderApp() {
+  const box = document.getElementById('kit-order-app');
+  if (!box) return;
+
+  const { subtotal, pct, finalTotal } = calcKitTotalsMiniApp();
+  const reqSteps = getKitRequiredSteps(kitAppState.selected);
+  const needBody = reqSteps.some(s => s !== 'head');
+  const lvlText = pct === 15 ? '🏆 VIP (−15%)' : (pct === 10 ? '🏅 Участник клуба (−10%)' : (pct > 0 ? `🏅 Скидка −${pct}%` : 'Базовый (0%)'));
+
+  if (kitAppState.lastSuccess) {
+    const ordTag = kitAppState.lastSuccess.orderId ? ` #${kitAppState.lastSuccess.orderId}` : '';
+    box.innerHTML = `
+      <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px solid #10b981;border-radius:14px;padding:16px;margin-bottom:14px;">
+        <div style="font-size:16px;font-weight:700;color:#10b981;margin-bottom:8px;">✅ Заявка${ordTag} отправлена!</div>
+        <p style="font-size:12px;color:#cbd5e1;margin:0 0 10px 0;line-height:1.4;">
+          Замеры сохранены в твоём Личном кабинете (синхронизировано с ботом). Организатор (@Piti4) скоро свяжется для подтверждения дизайна.
+        </p>
+        <pre style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;font-size:11px;color:#e2e8f0;white-space:pre-wrap;margin:0 0 12px 0;">${kitAppState.lastSuccess.formattedText.replace(/</g, '&lt;')}</pre>
+        <div style="display:flex;gap:8px;">
+          <button onclick="kitAppState.lastSuccess=null;renderKitOrderApp();" class="btn" style="flex:1;padding:10px 0;font-size:12px;">👕 Новый заказ</button>
+          <button onclick="shareKitFormFromMiniApp()" class="btn btn-secondary" style="flex:1;padding:10px 0;font-size:12px;">📤 Поделиться</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const itemsHtml = KIT_APP_ITEMS.map(it => {
+    const active = kitAppState.selected.includes(it.key);
+    return `
+      <div onclick="toggleKitAppItem('${it.key}')" style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;margin-bottom:6px;cursor:pointer;background:${active ? 'rgba(56,189,248,0.14)' : '#0f172a'};border:1px solid ${active ? '#38bdf8' : '#334155'};">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:14px;">${active ? '✅' : '⬜'}</span>
+          <span style="font-size:13px;color:#fff;font-weight:${active ? '700' : '500'};">${it.emoji} ${it.label}</span>
+        </div>
+        <span style="font-size:12px;color:${active ? '#38bdf8' : '#94a3b8'};font-weight:700;">${it.price.toLocaleString('ru-RU')} ₽</span>
+      </div>
+    `;
+  }).join('');
+
+  const measInputsHtml = reqSteps.map(sk => {
+    const meta = KIT_APP_MEAS[sk];
+    const val = kitAppState.measurements[sk] || '';
+    return `
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px 10px;">
+        <label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">${meta.short}</label>
+        <input type="number" inputmode="decimal" step="0.5" value="${val}" placeholder="${meta.ph}"
+          oninput="updateKitMeasValue('${sk}', this.value)"
+          style="width:100%;box-sizing:border-box;background:#1e293b;color:#fff;border:1px solid #475569;border-radius:7px;padding:7px 8px;font-size:14px;font-weight:700;outline:none;">
+      </div>
+    `;
+  }).join('');
+
+  box.innerHTML = `
+    <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <div>
+          <span class="badge" style="background:#38bdf8;color:#0f172a;font-size:10px;">ЗАКАЗ ЭКИПИРОВКИ</span>
+          <h3 style="margin:4px 0 0 0;font-size:17px;color:#fff;">👕 Клубная форма Abhaz Band</h3>
+        </div>
+        <button onclick="shareKitFormFromMiniApp()" style="background:#0f172a;color:#38bdf8;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;">📤 Поделиться</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:#cbd5e1;">
+        <span style="background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);padding:3px 8px;border-radius:6px;">${lvlText}</span>
+        ${kitAppState.bonusBalance > 0 ? `<span style="background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);padding:3px 8px;border-radius:6px;color:#4cd964;">💰 Бонусы: ${kitAppState.bonusBalance.toLocaleString('ru-RU')} ₽</span>` : ''}
+      </div>
+    </div>
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">1. Выбери позиции</div>
+      ${itemsHtml}
+    </div>
+
+    ${reqSteps.length > 0 ? `
+      <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;">2. Замеры в см (${reqSteps.length} шт.)</div>
+          ${needBody ? `<button onclick="toggleKitGuide()" style="background:transparent;color:#38bdf8;border:none;font-size:11px;font-weight:700;cursor:pointer;">${kitAppState.guideOpen ? 'Скрыть схему ▲' : 'Показать схему ▼'}</button>` : ''}
+        </div>
+        ${needBody && kitAppState.guideOpen ? `
+          <div onclick="openSizeGuideLightbox()" style="margin-bottom:10px;cursor:pointer;position:relative;">
+            <img src="./assets/size_guide.jpg" alt="Схема замеров" style="width:100%;border-radius:10px;border:1px solid #334155;display:block;">
+            <span style="position:absolute;right:8px;bottom:8px;background:rgba(15,23,42,0.85);color:#38bdf8;font-size:10px;font-weight:700;padding:3px 7px;border-radius:6px;">🔍 Увеличить</span>
+          </div>
+        ` : ''}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          ${measInputsHtml}
+        </div>
+      </div>
+    ` : ''}
+
+    <div style="background:#1e293b;border:1px solid #38bdf8;border-radius:14px;padding:14px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:13px;color:#cbd5e1;">Итого к оплате:</span>
+        <div style="text-align:right;">
+          ${pct > 0 ? `<span style="font-size:12px;color:#94a3b8;text-decoration:line-through;margin-right:6px;">${subtotal.toLocaleString('ru-RU')} ₽</span>` : ''}
+          <span style="font-size:18px;font-weight:800;color:#4cd964;">${finalTotal.toLocaleString('ru-RU')} ₽</span>
+        </div>
+      </div>
+      ${kitAppState.errorMsg ? `<div style="color:#ef4444;font-size:12px;margin-bottom:10px;font-weight:600;">⚠️ ${kitAppState.errorMsg}</div>` : ''}
+      <button onclick="submitKitOrderMiniApp()" ${kitAppState.submitting ? 'disabled' : ''} class="btn" style="width:100%;padding:12px 0;font-size:14px;font-weight:700;">
+        ${kitAppState.submitting ? '⏳ Отправляем заявку...' : '🚀 Отправить заявку на велоформу'}
+      </button>
+    </div>
+  `;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => { initKitOrderApp(); }, 150);
+});
