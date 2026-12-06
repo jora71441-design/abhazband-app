@@ -190,8 +190,21 @@ function renderRides() {
   const container = document.getElementById('rides-list');
   if (!container) return;
 
+  const now = new Date();
+  const todayYear = now.getFullYear();
+  const todayMonth = now.getMonth();
+  const todayDay = now.getDate();
+  const todayKey = `${todayYear}-${String(todayMonth + 1).padStart(2, '0')}-${String(todayDay).padStart(2, '0')}`;
+
+  // Не даём календарю открываться на прошедших месяцах
+  if (calendarCurrentYear < todayYear || (calendarCurrentYear === todayYear && calendarCurrentMonth < todayMonth)) {
+    calendarCurrentYear = todayYear;
+    calendarCurrentMonth = todayMonth;
+  }
+
   const year = calendarCurrentYear;
   const month = calendarCurrentMonth;
+  const isAtMinMonth = (year === todayYear && month === todayMonth);
 
   // Расчет дней в месяце и первого дня недели (Пн = 0, Вс = 6)
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -209,12 +222,21 @@ function renderRides() {
     const monthStr = String(month + 1).padStart(2, '0');
     const dayStr = String(day).padStart(2, '0');
     const dateKey = `${year}-${monthStr}-${dayStr}`;
+    const isPast = dateKey < todayKey;
+    const isToday = dateKey === todayKey;
 
     const EVENT_PRIORITY = { festival: 1, weekend: 2, social: 3, camp: 4 };
-    const dayRides = rides
-      .filter(r => r.dates && r.dates.includes(dateKey))
-      .sort((a, b) => (EVENT_PRIORITY[a.type] || 99) - (EVENT_PRIORITY[b.type] || 99));
+    // Автоматически скрываем прошедшие события (dateKey < todayKey)
+    const dayRides = isPast
+      ? []
+      : rides
+          .filter(r => r.dates && r.dates.includes(dateKey))
+          .sort((a, b) => (EVENT_PRIORITY[a.type] || 99) - (EVENT_PRIORITY[b.type] || 99));
     const ride = dayRides[0];
+
+    const todayInlineStyle = isToday
+      ? 'border: 2px solid #ffffff; box-shadow: 0 0 10px rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.18); color: #ffffff; font-weight: 800; position: relative;'
+      : (isPast ? 'opacity: 0.4;' : '');
 
     if (ride) {
       const classMap = {
@@ -225,15 +247,16 @@ function renderRides() {
       };
       const eventClass = classMap[ride.type] || 'event-social';
       daysHtml += `
-        <div class="calendar-day-cell ${eventClass}" onclick="openRideModal('${ride.id}')">
+        <div class="calendar-day-cell ${eventClass}" style="${todayInlineStyle}" onclick="openRideModal('${ride.id}')">
           <span>${day}</span>
           <div class="calendar-day-dot"></div>
         </div>
       `;
     } else {
       daysHtml += `
-        <div class="calendar-day-cell">
+        <div class="calendar-day-cell" style="${todayInlineStyle}">
           <span>${day}</span>
+          ${isToday ? '<div style="width:4px;height:4px;border-radius:50%;background:#ffffff;margin-top:2px;"></div>' : ''}
         </div>
       `;
     }
@@ -250,7 +273,7 @@ function renderRides() {
     <!-- Основной блок календаря -->
     <div class="calendar-card">
       <div class="calendar-nav-header">
-        <button class="calendar-nav-btn" onclick="changeCalendarMonth(-1)">‹</button>
+        <button class="calendar-nav-btn" onclick="changeCalendarMonth(-1)" ${isAtMinMonth ? 'disabled style="opacity:0.35;cursor:default;"' : ''}>‹</button>
         <div class="calendar-month-title">${CALENDAR_MONTH_NAMES[month].toUpperCase()} ${year}</div>
         <button class="calendar-nav-btn" onclick="changeCalendarMonth(1)">›</button>
       </div>
@@ -273,6 +296,10 @@ function renderRides() {
 
       <!-- Легенда -->
       <div class="calendar-legend-box">
+        <div class="legend-item">
+          <span class="legend-color-dot" style="background: #ffffff; border: 1px solid #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.8);"></span>
+          <span>Сегодня (${todayDay} ${CALENDAR_MONTH_NAMES[todayMonth].slice(0, 3).toLowerCase()})</span>
+        </div>
         <div class="legend-item">
           <span class="legend-color-dot" style="background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.8);"></span>
           <span>Фестивали</span>
@@ -317,14 +344,26 @@ function renderRides() {
 
 // Переключение месяца календаря
 function changeCalendarMonth(delta) {
-  calendarCurrentMonth += delta;
-  if (calendarCurrentMonth < 0) {
-    calendarCurrentMonth = 11;
-    calendarCurrentYear--;
-  } else if (calendarCurrentMonth > 11) {
-    calendarCurrentMonth = 0;
-    calendarCurrentYear++;
+  const now = new Date();
+  const minYear = now.getFullYear();
+  const minMonth = now.getMonth();
+
+  let nextMonth = calendarCurrentMonth + delta;
+  let nextYear = calendarCurrentYear;
+  if (nextMonth < 0) {
+    nextMonth = 11;
+    nextYear--;
+  } else if (nextMonth > 11) {
+    nextMonth = 0;
+    nextYear++;
   }
+
+  if (nextYear < minYear || (nextYear === minYear && nextMonth < minMonth)) {
+    return;
+  }
+
+  calendarCurrentMonth = nextMonth;
+  calendarCurrentYear = nextYear;
   if (window.Telegram?.WebApp?.HapticFeedback) {
     window.Telegram.WebApp.HapticFeedback.selectionChanged();
   }
@@ -2095,6 +2134,12 @@ async function refreshCabinetData() {
   renderCabinetHeader();
   renderSlotPaymentsSummary();
   renderCabinetKitTab();
+  if (typeof buddyAppState !== 'undefined' && !buddyAppState.region) {
+    buddyAppState.region = cabinetState.profile?.region || 'sochi_abhazia';
+  }
+  if (cabinetState.activeSubTab === 'cab-buddies' && typeof loadAndRenderCabinetBuddies === 'function') {
+    loadAndRenderCabinetBuddies();
+  }
   renderCabinetSettingsTab();
 }
 
@@ -2112,6 +2157,7 @@ function switchCabinetSubTab(subId, btnEl) {
     try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
   }
   if (subId === 'cab-kit') renderCabinetKitTab();
+  if (subId === 'cab-buddies') loadAndRenderCabinetBuddies();
   if (subId === 'cab-settings') renderCabinetSettingsTab();
 }
 
@@ -2381,8 +2427,8 @@ function renderCabinetSettingsTab() {
           <div style="font-size:11px;color:#94a3b8;">🔔 Напоминания</div>
           <div style="font-size:16px;font-weight:800;color:#fff;margin-top:2px;">${cabinetState.counts.reminders}</div>
         </div>
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px;text-align:center;">
-          <div style="font-size:11px;color:#94a3b8;">🤝 Попутчики</div>
+        <div onclick="switchCabinetSubTab('cab-buddies', document.getElementById('cab-btn-buddies'))" style="background:#0f172a;border:1px solid #38bdf8;border-radius:10px;padding:9px;text-align:center;cursor:pointer;">
+          <div style="font-size:11px;color:#38bdf8;font-weight:700;">🤝 Попутчики ›</div>
           <div style="font-size:16px;font-weight:800;color:#fff;margin-top:2px;">${cabinetState.counts.buddies}</div>
         </div>
       </div>
@@ -2490,7 +2536,7 @@ function openBonusHistoryModal() {
     <h3 class="sheet-title" style="margin-bottom:6px;">💰 Бонусный счёт</h3>
     <div style="font-size:24px;font-weight:800;color:#4cd964;margin-bottom:10px;">${bal.toLocaleString('ru-RU')} ₽</div>
     <p style="font-size:12px;color:#cbd5e1;line-height:1.4;margin:0 0 14px 0;">
-      1 бонус = 1 ₽. Бонусами можно оплатить часть стоимости кемпа Abhaz Band, клубного мерча «Велоуют» или подбора велосипеда в LifeRideLife.
+      1 бонус = 1 ₽. Бонусами можно оплатить часть стоимости кемпа Abhaz Band или подбора велосипеда в LifeRideLife.
     </p>
     <div class="sheet-section-title">📜 История операций</div>
     <div style="margin-bottom:16px;">${txsHtml}</div>
@@ -2514,3 +2560,336 @@ function closeBonusHistoryModal(event) {
 document.addEventListener('DOMContentLoaded', () => {
   setTimeout(() => { initCabinetApp(); }, 180);
 });
+
+
+// ==================== МОИ ПОПУТЧИКИ В КАБИНЕТЕ (ДУБЛЬ АЛГОРИТМА БОТА) ====================
+const BUDDY_DISC_LIST = [
+  { key: 'road', emoji: '🛣️', label: 'Шоссе' },
+  { key: 'gravel', emoji: '🪨', label: 'Гравел' },
+  { key: 'mtb', emoji: '🚵', label: 'МТБ' },
+  { key: 'all', emoji: '🚴', label: 'Любой' }
+];
+
+const buddyAppState = {
+  region: '',
+  list: [],
+  myList: [],
+  loading: false,
+  formOpen: false,
+  selectedDate: '',
+  selectedDisc: 'road',
+  details: '',
+  submitting: false,
+  joinedIds: {},
+  statusBanner: '',
+  errorMsg: '',
+  lastMatches: []
+};
+
+function _getNext6BuddyDates() {
+  const wdNames = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+  const out = [];
+  const base = new Date();
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const ddMm = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const wd = wdNames[d.getDay()];
+    const label = i === 0 ? `Сегодня (${ddMm})` : (i === 1 ? `Завтра (${ddMm})` : `${wd}, ${ddMm}`);
+    out.push({ iso, label });
+  }
+  return out;
+}
+
+function _fmtBuddyDateLabelJs(isoStr) {
+  const s = String(isoStr || '').slice(0, 10);
+  const dates = _getNext6BuddyDates();
+  const hit = dates.find(x => x.iso === s);
+  if (hit) return hit.label;
+  try {
+    const [y, m, d] = s.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const wdNames = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+    return `${wdNames[dt.getDay()]}, ${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}`;
+  } catch (e) {
+    return s;
+  }
+}
+
+function _getUpcomingClubHintsForRegion(region) {
+  if (region !== 'sochi_abhazia' || typeof rides === 'undefined' || !Array.isArray(rides)) return [];
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const endD = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+  const endIso = `${endD.getFullYear()}-${String(endD.getMonth() + 1).padStart(2, '0')}-${String(endD.getDate()).padStart(2, '0')}`;
+
+  const hints = [];
+  const seen = new Set();
+  for (const r of rides) {
+    if (!r.dates || !Array.isArray(r.dates)) continue;
+    const hitDate = r.dates.find(dk => dk >= todayIso && dk <= endIso);
+    if (hitDate && !seen.has(r.title)) {
+      seen.add(r.title);
+      hints.push({ dateLabel: _fmtBuddyDateLabelJs(hitDate), title: r.title, id: r.id });
+      if (hints.length >= 2) break;
+    }
+  }
+  return hints;
+}
+
+async function loadAndRenderCabinetBuddies() {
+  const box = document.getElementById('cab-buddies');
+  if (!box) return;
+  if (!buddyAppState.region) {
+    buddyAppState.region = cabinetState.profile?.region || 'sochi_abhazia';
+  }
+  if (!buddyAppState.selectedDate) {
+    buddyAppState.selectedDate = _getNext6BuddyDates()[0].iso;
+  }
+
+  buddyAppState.loading = true;
+  renderCabinetBuddiesTab();
+
+  const uid = cabinetState.userId || Number(_getCabinetUser()?.id || 0);
+  const [regionList, myList] = await Promise.all([
+    typeof fetchRideBuddies === 'function' ? fetchRideBuddies({ region: buddyAppState.region, limit: 20 }) : Promise.resolve([]),
+    (uid && typeof fetchRideBuddies === 'function') ? fetchRideBuddies({ userId: uid, limit: 10 }) : Promise.resolve([])
+  ]);
+
+  buddyAppState.list = regionList || [];
+  buddyAppState.myList = myList || [];
+  buddyAppState.loading = false;
+  cabinetState.counts.buddies = buddyAppState.myList.length;
+  renderCabinetBuddiesTab();
+}
+
+function setBuddyRegionMiniApp(regKey) {
+  buddyAppState.region = regKey;
+  buddyAppState.statusBanner = '';
+  buddyAppState.errorMsg = '';
+  buddyAppState.lastMatches = [];
+  loadAndRenderCabinetBuddies();
+}
+
+function toggleBuddyFormMiniApp() {
+  buddyAppState.formOpen = !buddyAppState.formOpen;
+  buddyAppState.errorMsg = '';
+  renderCabinetBuddiesTab();
+}
+
+async function submitBuddyFormMiniApp() {
+  if (buddyAppState.submitting) return;
+  const u = _getCabinetUser();
+  const uid = cabinetState.userId || Number(u?.id || 0);
+  if (!uid) {
+    buddyAppState.errorMsg = 'Открой приложение через Telegram, чтобы оставить заявку.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+  const isAdmin = typeof BROADCAST_ADMIN_ID !== 'undefined' && uid === Number(BROADCAST_ADMIN_ID);
+  if (!isAdmin && buddyAppState.myList.length >= 3) {
+    buddyAppState.errorMsg = 'У тебя уже 3 активные заявки. Сними старую, чтобы добавить новую.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+
+  const detEl = document.getElementById('cab-buddy-details');
+  const detVal = detEl ? detEl.value.trim() : buddyAppState.details.trim();
+  if (detVal.length < 4) {
+    buddyAppState.errorMsg = 'Напиши маршрут/район, время старта и примерный темп.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+
+  buddyAppState.submitting = true;
+  buddyAppState.errorMsg = '';
+  renderCabinetBuddiesTab();
+
+  const displayName = (cabinetState.profile?.first_name || u.first_name || 'Райдер').trim();
+  const res = await createRideBuddyWebApp({
+    userId: uid,
+    displayName,
+    username: u.username || cabinetState.profile?.username || '',
+    region: buddyAppState.region || 'sochi_abhazia',
+    discipline: buddyAppState.selectedDisc || 'road',
+    rideDate: buddyAppState.selectedDate || _getNext6BuddyDates()[0].iso,
+    details: detVal
+  });
+
+  buddyAppState.submitting = false;
+  if (!res || !res.ok) {
+    buddyAppState.errorMsg = (res && res.error) || 'Не удалось опубликовать заявку.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+
+  buddyAppState.details = '';
+  buddyAppState.formOpen = false;
+  buddyAppState.lastMatches = res.matches || [];
+  buddyAppState.statusBanner = res.matches && res.matches.length > 0
+    ? `✅ Заявка опубликована! Авто-матчинг нашёл попутчиков (${res.matches.length}) и отправил им уведомление.`
+    : '✅ Заявка опубликована! Как только кто-то в этом регионе соберётся на ту же дату — бот пришлёт уведомление в личку.';
+
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+  }
+  await loadAndRenderCabinetBuddies();
+}
+
+async function cancelBuddyMiniApp(buddyId) {
+  const uid = cabinetState.userId || Number(_getCabinetUser()?.id || 0);
+  const ok = await cancelRideBuddyWebApp(buddyId, uid);
+  if (ok) {
+    buddyAppState.statusBanner = '🗑 Заявка снята.';
+    await loadAndRenderCabinetBuddies();
+  }
+}
+
+async function joinBuddyMiniApp(buddyId) {
+  const target = buddyAppState.list.find(b => Number(b.id) === Number(buddyId));
+  if (!target) return;
+  const u = _getCabinetUser();
+  const uid = cabinetState.userId || Number(u?.id || 0);
+  if (!uid) {
+    buddyAppState.errorMsg = 'Открой приложение через Telegram, чтобы откликнуться.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+  if (buddyAppState.joinedIds[buddyId]) return;
+
+  const profs = _parseJsonArraySafe(cabinetState.profile?.riding_profiles, ['road', 'gravel']);
+  const profStr = profs.map(k => (k === 'road' ? 'Шоссе' : k === 'gravel' ? 'Гравел' : 'МТБ')).join(', ');
+  const res = await joinRideBuddyWebApp(target, {
+    userId: uid,
+    displayName: (cabinetState.profile?.first_name || u.first_name || 'Райдер').trim(),
+    username: u.username || cabinetState.profile?.username || '',
+    profileStr: profStr
+  });
+
+  if (!res || !res.ok) {
+    buddyAppState.errorMsg = (res && res.error) || 'Не удалось отправить отклик.';
+    renderCabinetBuddiesTab();
+    return;
+  }
+
+  buddyAppState.joinedIds[buddyId] = true;
+  buddyAppState.statusBanner = target.username
+    ? `👋 Отклик отправлен! Можешь сразу написать автору: @${target.username}`
+    : `👋 Отклик отправлен! Я передал автору твой контакт — он напишет тебе в личку.`;
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+  }
+  renderCabinetBuddiesTab();
+}
+
+function renderCabinetBuddiesTab() {
+  const box = document.getElementById('cab-buddies');
+  if (!box) return;
+
+  const curReg = buddyAppState.region || cabinetState.profile?.region || 'sochi_abhazia';
+  const curUid = cabinetState.userId || Number(_getCabinetUser()?.id || 0);
+  const dates6 = _getNext6BuddyDates();
+  const clubHints = _getUpcomingClubHintsForRegion(curReg);
+
+  const regPillsHtml = CABINET_REGIONS.map(r => {
+    const act = r.key === curReg;
+    const shortLbl = r.label.split(' ').slice(0, 2).join(' ');
+    return `<button onclick="setBuddyRegionMiniApp('${r.key}')" style="padding:6px 10px;border-radius:999px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;background:${act ? '#38bdf8' : '#0f172a'};color:${act ? '#0f172a' : '#cbd5e1'};border:1px solid ${act ? '#38bdf8' : '#334155'};">${shortLbl}</button>`;
+  }).join('');
+
+  const hintsHtml = clubHints.length > 0 ? `
+    <div style="background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.3);border-radius:12px;padding:10px 12px;margin-bottom:12px;">
+      <div style="font-size:11px;font-weight:700;color:#38bdf8;margin-bottom:4px;">🔥 Ближайшие выезды Abhaz Band (компания уже есть):</div>
+      ${clubHints.map(h => `<div style="font-size:12px;color:#e2e8f0;margin-top:3px;">• <b>${_escHtmlCab(h.dateLabel)}</b> — ${_escHtmlCab(h.title)}</div>`).join('')}
+    </div>
+  ` : '';
+
+  const formHtml = buddyAppState.formOpen ? `
+    <div style="background:#1e293b;border:1px solid #38bdf8;border-radius:14px;padding:12px;margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:700;color:#fff;margin-bottom:8px;">➕ Новая заявка на совместный выезд</div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:5px;">1. День выезда:</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px;">
+        ${dates6.map(d => {
+          const act = d.iso === buddyAppState.selectedDate;
+          return `<button onclick="buddyAppState.selectedDate='${d.iso}';renderCabinetBuddiesTab();" style="padding:7px 6px;border-radius:8px;font-size:11px;font-weight:700;cursor:pointer;background:${act ? 'rgba(56,189,248,0.2)' : '#0f172a'};color:${act ? '#38bdf8' : '#cbd5e1'};border:1px solid ${act ? '#38bdf8' : '#334155'};">${d.label}</button>`;
+        }).join('')}
+      </div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:5px;">2. Формат:</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px;">
+        ${BUDDY_DISC_LIST.map(d => {
+          const act = d.key === buddyAppState.selectedDisc;
+          return `<button onclick="buddyAppState.selectedDisc='${d.key}';renderCabinetBuddiesTab();" style="padding:7px 6px;border-radius:8px;font-size:11px;font-weight:700;cursor:pointer;background:${act ? 'rgba(16,185,129,0.2)' : '#0f172a'};color:${act ? '#4cd964' : '#cbd5e1'};border:1px solid ${act ? '#10b981' : '#334155'};">${d.emoji} ${d.label}</button>`;
+        }).join('')}
+      </div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:5px;">3. Маршрут, старт и темп:</div>
+      <textarea id="cab-buddy-details" rows="2" oninput="buddyAppState.details=this.value" placeholder="Старт в 09:00, 80 км, темп 28–30"
+        style="width:100%;box-sizing:border-box;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:9px;padding:8px 10px;font-size:13px;outline:none;margin-bottom:10px;resize:none;">${_escHtmlCab(buddyAppState.details)}</textarea>
+
+      <div style="display:flex;gap:8px;">
+        <button onclick="submitBuddyFormMiniApp()" ${buddyAppState.submitting ? 'disabled' : ''} class="btn" style="flex:2;padding:10px 0;font-size:12px;">
+          ${buddyAppState.submitting ? '⏳ Публикуем...' : '🚀 Опубликовать'}
+        </button>
+        <button onclick="toggleBuddyFormMiniApp()" class="btn btn-secondary" style="flex:1;padding:10px 0;font-size:12px;">Отмена</button>
+      </div>
+    </div>
+  ` : `
+    <button onclick="toggleBuddyFormMiniApp()" class="btn" style="width:100%;padding:11px 0;font-size:13px;margin-bottom:12px;">
+      ➕ Оставить заявку на совместный выезд
+    </button>
+  `;
+
+  const listHtml = buddyAppState.loading
+    ? `<div style="text-align:center;padding:20px;color:#94a3b8;font-size:12px;">⏳ Загружаем попутчиков...</div>`
+    : (buddyAppState.list.length > 0 ? buddyAppState.list.map(b => {
+        const isOwn = Number(b.user_id) === Number(curUid);
+        const discObj = BUDDY_DISC_LIST.find(x => x.key === b.discipline) || BUDDY_DISC_LIST[0];
+        const joined = !!buddyAppState.joinedIds[b.id];
+        return `
+          <div style="background:#0f172a;border:1px solid ${isOwn ? '#38bdf8' : '#334155'};border-radius:12px;padding:11px 12px;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span style="font-size:12px;font-weight:700;color:#fff;">${discObj.emoji} ${_escHtmlCab(_fmtBuddyDateLabelJs(b.ride_date))} • ${_escHtmlCab(b.display_name || 'Райдер')}</span>
+              ${isOwn ? `<span style="font-size:10px;color:#38bdf8;font-weight:700;">твоя</span>` : ''}
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;line-height:1.4;margin-bottom:9px;">${_escHtmlCab(b.details || '')}</div>
+            ${isOwn ? `
+              <button onclick="cancelBuddyMiniApp(${b.id})" style="width:100%;padding:7px 0;background:rgba(239,68,68,0.14);color:#ef4444;border:1px solid rgba(239,68,68,0.4);border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;">🗑 Снять мою заявку</button>
+            ` : (joined ? `
+              <div style="display:flex;gap:8px;align-items:center;">
+                <span style="font-size:11px;color:#4cd964;font-weight:700;flex:1;">✅ Отклик отправлен</span>
+                ${b.username ? `<a href="https://t.me/${_escHtmlCab(b.username)}" target="_blank" class="btn" style="width:auto;padding:6px 12px;font-size:11px;text-decoration:none;">💬 Написать</a>` : ''}
+              </div>
+            ` : `
+              <button onclick="joinBuddyMiniApp(${b.id})" class="btn" style="width:100%;padding:8px 0;font-size:12px;">👋 Поеду с ${_escHtmlCab((b.display_name || 'райдером').slice(0, 18))}</button>
+            `)}
+          </div>
+        `;
+      }).join('') : `
+        <div style="background:#0f172a;border:1px dashed #334155;border-radius:12px;padding:16px;text-align:center;color:#94a3b8;font-size:12px;line-height:1.45;">
+          В этом регионе пока нет активных заявок.<br>
+          Оставь свою за 10 секунд — как только кто-то совпадёт по городу и дате, <b>бот автоматически пришлёт обоим уведомление!</b>
+        </div>
+      `);
+
+  box.innerHTML = `
+    <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px;">
+      ${regPillsHtml}
+    </div>
+
+    ${buddyAppState.statusBanner ? `<div style="background:rgba(16,185,129,0.15);border:1px solid #10b981;color:#4cd964;border-radius:10px;padding:9px 12px;font-size:12px;margin-bottom:10px;line-height:1.4;">${_escHtmlCab(buddyAppState.statusBanner)}</div>` : ''}
+    ${buddyAppState.errorMsg ? `<div style="background:rgba(239,68,68,0.14);border:1px solid #ef4444;color:#ef4444;border-radius:10px;padding:9px 12px;font-size:12px;margin-bottom:10px;">⚠️ ${_escHtmlCab(buddyAppState.errorMsg)}</div>` : ''}
+
+    ${hintsHtml}
+    ${formHtml}
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;">🚴 Ищут компанию (${buddyAppState.list.length})</span>
+        <button onclick="loadAndRenderCabinetBuddies()" style="background:transparent;border:none;color:#38bdf8;font-size:11px;font-weight:700;cursor:pointer;">🔄 Обновить</button>
+      </div>
+      ${listHtml}
+    </div>
+  `;
+}
