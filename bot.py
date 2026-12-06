@@ -16,6 +16,7 @@ import moderation
 import chat_assistant
 import aggregator
 import nutrition
+import kit_order
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -3592,8 +3593,12 @@ async def build_profile_ui(
     elif paid_sum > 0:
         pay_line = f"• 💳 Внесено по слотам: <b>{_fmt_rub(paid_sum)} ₽</b>\n"
 
+    club_disc = int((sub or {}).get("club_discount_pct") or 0)
+    club_lvl_str = kit_order.format_club_level(club_disc)
+
     text = (
         f"👤 <b>Личный кабинет — {html.escape(uname)}</b>\n\n"
+        f"• 🏅 Статус клуба: <b>{html.escape(club_lvl_str)}</b>\n"
         f"• 💰 Бонусный счёт: <b>{_fmt_rub(bonus_bal)} ₽</b>\n"
         f"{pay_line}"
         f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>\n"
@@ -3622,6 +3627,7 @@ async def build_profile_ui(
             {"text": f"🔔 Напоминания ({len(rems)})", "callback_data": "rem_list"},
             {"text": f"🤝 Заявки ({len(buddies)})", "callback_data": "bd_mine"},
         ],
+        [{"text": "👕 Заказать клубную велоформу", "callback_data": "kit_start"}],
         [
             {"text": "📰 Дайджест", "callback_data": "dg_menu"},
             {"text": "🚀 Мой кэмп", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}},
@@ -4229,9 +4235,12 @@ async def build_admin_rider_card_ui(session: ClientSession, target_uid: int) -> 
     buddies = await aggregator.sb_list_ride_buddies(session, user_id=target_uid, limit=5)
     txs = await aggregator.sb_list_bonus_transactions(session, target_uid, limit=5)
 
+    club_disc = int(sub.get("club_discount_pct") or 0)
+    club_lvl_lbl = kit_order.format_club_level(club_disc)
     lines = [
         f"👤 <b>Карточка райдера — {html.escape(name)}</b>{blk_mark}\n",
         f"• ID: <code>{target_uid}</code> • {html.escape(uname_str)}",
+        f"• 🏅 Статус / скидка: <b>{html.escape(club_lvl_lbl)}</b>",
         f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal)} ₽</b>",
         f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>",
         f"• 🚴 Профиль: <b>{html.escape(profs_str)}</b>",
@@ -4273,6 +4282,11 @@ async def build_admin_rider_card_ui(session: ClientSession, target_uid: int) -> 
             {"text": "−1 000 ₽", "callback_data": f"adm_bn_q:{target_uid}:-1000"},
         ],
         [{"text": "✏️ Своя сумма бонусов", "callback_data": f"adm_bn_custom:{target_uid}"}],
+        [
+            {"text": f"{'✅ ' if club_disc == 10 else ''}🏅 Клуб −10%", "callback_data": f"adm_disc_set:{target_uid}:10"},
+            {"text": f"{'✅ ' if club_disc == 15 else ''}🏆 VIP −15%", "callback_data": f"adm_disc_set:{target_uid}:15"},
+            {"text": f"{'✅ ' if club_disc == 0 else ''}⬜ 0%", "callback_data": f"adm_disc_set:{target_uid}:0"},
+        ],
     ]
     if slots:
         if len(slots) == 1:
@@ -5772,6 +5786,7 @@ async def handle_text(session: ClientSession, message: dict):
         PENDING_ONBOARDING_NAME.pop(user_id, None)
         PENDING_BUDDY_INPUT.pop(user_id, None)
         PENDING_PROFILE_NAME.pop(user_id, None)
+        kit_order.KIT_ORDER_STATE.pop(user_id, None)
 
     if user_id == ADMIN_ID:
         pending = PENDING_INPUT.get(user_id)
@@ -6790,6 +6805,21 @@ async def handle_text(session: ClientSession, message: dict):
             t_calc, m_calc = nutrition.get_step1_format_ui()
             await send_message(session, chat_id, t_calc, reply_markup=m_calc, message_thread_id=thread_id)
             return
+        if text.startswith("/start") and payload in ("kit", "form", "forma", "equip"):
+            sub_k = await sb_get_subscriber(session, user_id)
+            disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
+            kit_order.KIT_ORDER_STATE[user_id] = {
+                "ts": time.monotonic(),
+                "stage": "select",
+                "selected": [],
+                "measurements": {},
+                "steps": [],
+                "step_idx": 0,
+                "discount_pct": disc_k,
+            }
+            t_kit, m_kit = kit_order.get_kit_selection_ui([], discount_pct=disc_k)
+            await send_message(session, chat_id, t_kit, reply_markup=m_kit, message_thread_id=thread_id)
+            return
         if text.startswith("/start") and payload.startswith("digest_id_"):
             raw_did = payload[len("digest_id_"):].strip()
             row = await sb_get_digest_by_id(session, int(raw_did)) if raw_did.isdigit() else None
@@ -6916,6 +6946,34 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, f"✅ Имя обновлено!\n\n{t_pf}", reply_markup=m_pf, message_thread_id=thread_id)
                 return
             PENDING_PROFILE_NAME.pop(user_id, None)
+        k_state = kit_order.KIT_ORDER_STATE.get(user_id)
+        if k_state and k_state.get("stage") == "measuring":
+            if (time.monotonic() - float(k_state.get("ts") or 0)) < kit_order.KIT_STATE_TTL_SEC:
+                steps_k = k_state.get("steps") or []
+                idx_k = int(k_state.get("step_idx") or 0)
+                if idx_k < len(steps_k):
+                    cur_sk = steps_k[idx_k]
+                    val_str, val_err = kit_order.parse_cm_value(text, cur_sk)
+                    if val_err or not val_str:
+                        await send_message(
+                            session,
+                            chat_id,
+                            f"⚠️ {html.escape(val_err or 'Некорректное значение.')}",
+                            message_thread_id=thread_id,
+                        )
+                        return
+                    k_state["ts"] = time.monotonic()
+                    k_state.setdefault("measurements", {})[cur_sk] = val_str
+                    k_state["step_idx"] = idx_k + 1
+                    if k_state["step_idx"] < len(steps_k):
+                        t_ms, m_ms = kit_order.get_measurement_step_ui(k_state)
+                        await send_message(session, chat_id, t_ms, reply_markup=m_ms, message_thread_id=thread_id)
+                    else:
+                        k_state["stage"] = "confirm"
+                        t_cf, m_cf = kit_order.get_order_confirm_ui(k_state)
+                        await send_message(session, chat_id, t_cf, reply_markup=m_cf, message_thread_id=thread_id)
+                    return
+            kit_order.KIT_ORDER_STATE.pop(user_id, None)
         await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
         return
 
@@ -6961,6 +7019,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             PENDING_BUDDY_INPUT.pop(user_id, None)
         if not data.startswith("pf_"):
             PENDING_PROFILE_NAME.pop(user_id, None)
+        if not data.startswith("kit_"):
+            kit_order.KIT_ORDER_STATE.pop(user_id, None)
 
     if data == "nav_overview":
         is_private_cb = (msg.get("chat", {}).get("type") == "private")
@@ -7047,6 +7107,150 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 "Нажми на нужный город ниже, чтобы повторить:",
                 build_weather_keyboard(city_key),
             )
+        return
+    elif data == "kit_start":
+        sub_k = await sb_ensure_subscriber(session, user)
+        disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
+        prev_sel = list((kit_order.KIT_ORDER_STATE.get(user_id) or {}).get("selected") or [])
+        kit_order.KIT_ORDER_STATE[user_id] = {
+            "ts": time.monotonic(),
+            "stage": "select",
+            "selected": prev_sel,
+            "measurements": {},
+            "steps": [],
+            "step_idx": 0,
+            "discount_pct": disc_k,
+        }
+        t_k, m_k = kit_order.get_kit_selection_ui(prev_sel, discount_pct=disc_k)
+        await edit_message(session, chat_id, msg_id, t_k, m_k)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("kit_tog:"):
+        item_key = data.split(":", 1)[1].strip()
+        sub_k = await sb_ensure_subscriber(session, user)
+        disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
+        st_k = kit_order.KIT_ORDER_STATE.get(user_id) or {
+            "ts": time.monotonic(),
+            "stage": "select",
+            "selected": [],
+            "measurements": {},
+            "steps": [],
+            "step_idx": 0,
+            "discount_pct": disc_k,
+        }
+        sel = list(st_k.get("selected") or [])
+        if item_key in sel:
+            sel = [x for x in sel if x != item_key]
+        elif item_key in kit_order.KIT_ITEMS_BY_KEY:
+            sel.append(item_key)
+        st_k["selected"] = sel
+        st_k["stage"] = "select"
+        st_k["ts"] = time.monotonic()
+        st_k["discount_pct"] = disc_k
+        kit_order.KIT_ORDER_STATE[user_id] = st_k
+        t_k, m_k = kit_order.get_kit_selection_ui(sel, discount_pct=disc_k)
+        await edit_message(session, chat_id, msg_id, t_k, m_k)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data in ("kit_go_meas", "kit_restart_meas"):
+        st_k = kit_order.KIT_ORDER_STATE.get(user_id)
+        if not st_k or not st_k.get("selected"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну позицию.", "show_alert": True})
+            return
+        steps_k = kit_order.get_required_steps(st_k["selected"])
+        st_k["steps"] = steps_k
+        st_k["step_idx"] = 0
+        st_k["measurements"] = {}
+        st_k["stage"] = "measuring"
+        st_k["ts"] = time.monotonic()
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Переходим к замерам"})
+        need_body = any(s != "head" for s in steps_k)
+        if need_body:
+            guide_url = f"{PAGES_BASE_URL}/assets/size_guide.jpg"
+            await send_photo(
+                session,
+                chat_id,
+                guide_url,
+                caption="📐 <b>Шпаргалка для снятия замеров Abhaz Band</b>\n<i>Ориентируйся на номера точек (1)–(9) на схеме.</i>",
+                message_thread_id=thread_id,
+            )
+        t_ms, m_ms = kit_order.get_measurement_step_ui(st_k)
+        await send_message(session, chat_id, t_ms, reply_markup=m_ms, message_thread_id=thread_id)
+        return
+    elif data == "kit_prev":
+        st_k = kit_order.KIT_ORDER_STATE.get(user_id)
+        if not st_k or st_k.get("stage") != "measuring":
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        st_k["step_idx"] = max(0, int(st_k.get("step_idx") or 0) - 1)
+        st_k["ts"] = time.monotonic()
+        t_ms, m_ms = kit_order.get_measurement_step_ui(st_k)
+        await edit_message(session, chat_id, msg_id, t_ms, m_ms)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "kit_cancel":
+        kit_order.KIT_ORDER_STATE.pop(user_id, None)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "❌ <b>Заполнение заявки на велоформу отменено.</b>",
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "👤 В кабинет", "callback_data": "pf_home"},
+                        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                    ]
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "kit_submit":
+        st_k = kit_order.KIT_ORDER_STATE.pop(user_id, None)
+        if not st_k or not st_k.get("selected"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заявка уже отправлена или устарела.", "show_alert": True})
+            return
+        tpl_text = kit_order.format_order_template(
+            st_k["selected"],
+            st_k.get("measurements") or {},
+            int(st_k.get("discount_pct") or 0),
+        )
+        uname_k = f"@{user['username']}" if user.get("username") else html.escape(user.get("first_name", "Райдер"))
+        bal_k = await aggregator.sb_get_bonus_balance(session, int(user_id)) if user_id else 0
+        admin_rows_k: List[List[Dict[str, Any]]] = [
+            [{"text": "👤 Карточка райдера / скидка / бонусы", "callback_data": f"adm_usr_lead:{user_id}"}],
+        ]
+        if user.get("username"):
+            admin_rows_k.append([{"text": f"💬 Написать @{user['username']}", "url": f"https://t.me/{user['username']}"}])
+        await send_message(
+            session,
+            ADMIN_ID,
+            f"👕 <b>Новая заявка на велоформу Abhaz Band!</b>\n"
+            f"• Райдер: {uname_k} (ID: <code>{user_id}</code>)\n"
+            f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal_k)} ₽</b>\n\n"
+            f"<pre>{html.escape(tpl_text)}</pre>",
+            reply_markup={"inline_keyboard": admin_rows_k},
+            message_thread_id=LEADS_TOPIC_ID,
+        )
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "✅ <b>Заявка на велоформу отправлена!</b>\n\n"
+            f"<pre>{html.escape(tpl_text)}</pre>\n\n"
+            "Организатор (@Piti4) скоро свяжется с тобой для подтверждения дизайна и деталей заказа.",
+            {
+                "inline_keyboard": [
+                    [{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}],
+                    [
+                        {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
+                        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                    ],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Заявка отправлена!"})
         return
     elif data == "pf_home":
         PENDING_PROFILE_NAME.pop(user_id, None)
@@ -8808,6 +9012,47 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_c, m_c = await build_admin_rider_card_ui(session, int(uid_s))
         await send_message(session, chat_id, t_c, reply_markup=m_c, message_thread_id=thread_id)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Открыта карточка райдера"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("adm_disc_set:"):
+        parts = data.split(":")
+        if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        t_uid = int(parts[1])
+        new_pct = int(parts[2])
+        ok_d = await sb_update_subscriber(session, t_uid, {"club_discount_pct": new_pct})
+        if not ok_d:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {
+                    "callback_query_id": cb_id,
+                    "text": "Не удалось сохранить. Добавь колонку club_discount_pct в Supabase!",
+                    "show_alert": True,
+                },
+            )
+            return
+        lvl_lbl = kit_order.format_club_level(new_pct)
+        if new_pct > 0:
+            try:
+                await send_message(
+                    session,
+                    t_uid,
+                    f"🎉 <b>Поздравляем! Твой статус в Abhaz Band обновлён:</b>\n\n"
+                    f"• Новый уровень: <b>{html.escape(lvl_lbl)}</b>\n"
+                    f"• Клубная скидка <b>−{new_pct}%</b> теперь автоматически применяется при заказе велоформы в боте!",
+                    reply_markup={
+                        "inline_keyboard": [
+                            [{"text": "👕 Заказать велоформу со скидкой", "callback_data": "kit_start"}],
+                            [{"text": "👤 Личный кабинет", "callback_data": "pf_home"}],
+                        ]
+                    },
+                )
+            except Exception:
+                pass
+        t_card, m_card = await build_admin_rider_card_ui(session, t_uid)
+        await edit_message(session, chat_id, msg_id, f"✅ <b>Статус обновлён: {html.escape(lvl_lbl)}</b>\n\n{t_card}", m_card)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Установлено: {lvl_lbl}"})
         return
     elif user_id == ADMIN_ID and data.startswith("adm_bn_q:"):
         parts = data.split(":", 2)
