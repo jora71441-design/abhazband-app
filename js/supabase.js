@@ -463,3 +463,181 @@ async function fetchUserActivityCounts(telegramId) {
 
   return res;
 }
+
+
+// ==================== ПОИСК КОМПАНЬОНА / ПОПУТЧИКОВ (ride_buddies) ====================
+function _todayIsoLocal() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+async function fetchRideBuddies({ region = null, userId = null, limit = 25 } = {}) {
+  if (!supabaseClient) return [];
+  try {
+    let q = supabaseClient
+      .from('ride_buddies')
+      .select('id, user_id, chat_id, display_name, username, region, discipline, ride_date, details, status, created_at')
+      .eq('status', 'active')
+      .gte('ride_date', _todayIsoLocal())
+      .order('ride_date', { ascending: true })
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (region && region !== 'all') q = q.eq('region', region);
+    if (userId) q = q.eq('user_id', Number(userId));
+    const { data, error } = await q;
+    if (error) {
+      console.warn('Ошибка fetchRideBuddies:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchRideBuddies:', e);
+    return [];
+  }
+}
+
+async function createRideBuddyWebApp({ userId, displayName, username, region, discipline, rideDate, details }) {
+  if (!supabaseClient || !userId) return { ok: false, error: 'Открой приложение через Telegram.' };
+  const cleanDet = String(details || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 280);
+  if (cleanDet.length < 4) return { ok: false, error: 'Напиши чуть подробнее (маршрут, старт, темп).' };
+
+  try {
+    const payload = {
+      user_id: Number(userId),
+      chat_id: Number(userId),
+      display_name: String(displayName || 'Райдер').trim().slice(0, 60),
+      username: String(username || '').trim().replace(/^@/, '').slice(0, 80),
+      region: region || 'sochi_abhazia',
+      discipline: discipline || 'road',
+      ride_date: String(rideDate || _todayIsoLocal()).slice(0, 10),
+      details: cleanDet,
+      status: 'active'
+    };
+
+    const { data, error } = await supabaseClient
+      .from('ride_buddies')
+      .insert(payload)
+      .select('*')
+      .maybeSingle();
+
+    if (error || !data) {
+      return { ok: false, error: (error && error.message) || 'Не удалось сохранить заявку.' };
+    }
+
+    // Авто-матчинг: ищем других райдеров в том же регионе на ту же дату с совместимой дисциплиной
+    const sameDay = await fetchRideBuddies({ region: payload.region, limit: 25 });
+    const matches = [];
+    const seen = new Set();
+    for (const item of sameDay) {
+      const uid = Number(item.user_id || 0);
+      if (!uid || uid === Number(userId) || seen.has(uid)) continue;
+      if (String(item.ride_date || '').slice(0, 10) !== payload.ride_date) continue;
+      const d1 = payload.discipline;
+      const d2 = item.discipline || 'road';
+      if (d1 === 'all' || d2 === 'all' || d1 === d2) {
+        seen.add(uid);
+        matches.push(item);
+      }
+    }
+
+    // Отправляем проактивный пуш-матч совпавшим райдерам (как в боте)
+    if (matches.length > 0 && typeof BROADCAST_BOT_TOKEN !== 'undefined' && BROADCAST_BOT_TOKEN) {
+      const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const dMap = { road: '🛣️ Шоссе', gravel: '🪨 Гравел', mtb: '🚵 МТБ', all: '🚴 Любой формат' };
+      const discLbl = dMap[payload.discipline] || '🚴 Выезд';
+      for (const m of matches.slice(0, 5)) {
+        const targetChat = Number(m.chat_id || m.user_id || 0);
+        if (!targetChat) continue;
+        const msg =
+          `🤝 <b>Нашёлся попутчик на ${esc(payload.ride_date)}!</b>\n\n` +
+          `• Формат: ${discLbl}\n` +
+          `• Райдер: <b>${esc(payload.display_name)}</b>${payload.username ? ` (@${esc(payload.username)})` : ''}\n` +
+          `• Детали: <i>${esc(payload.details)}</i>\n\n` +
+          `Нажми кнопку ниже, чтобы списаться 👇`;
+        const kbRows = [];
+        if (payload.username) {
+          kbRows.push([{ text: `💬 Написать ${payload.display_name.slice(0, 20)}`, url: `https://t.me/${payload.username}` }]);
+        }
+        kbRows.push([{ text: '🤝 Все попутчики', callback_data: `bd_board:${payload.region}` }]);
+        try {
+          await fetch(`https://api.telegram.org/bot${BROADCAST_BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: targetChat,
+              text: msg,
+              parse_mode: 'HTML',
+              reply_markup: { inline_keyboard: kbRows }
+            })
+          });
+        } catch (e) {}
+      }
+    }
+
+    return { ok: true, buddy: data, matches };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
+async function cancelRideBuddyWebApp(buddyId, userId) {
+  if (!supabaseClient || !buddyId) return false;
+  try {
+    let q = supabaseClient
+      .from('ride_buddies')
+      .update({ status: 'cancelled' })
+      .eq('id', Number(buddyId));
+    if (userId) q = q.eq('user_id', Number(userId));
+    const { error } = await q;
+    return !error;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function joinRideBuddyWebApp(buddy, responder) {
+  if (!buddy || !responder) return { ok: false, error: 'Недостаточно данных.' };
+  const authorChat = Number(buddy.chat_id || buddy.user_id || 0);
+  if (!authorChat) return { ok: false, error: 'Контакт автора недоступен.' };
+
+  if (typeof BROADCAST_BOT_TOKEN !== 'undefined' && BROADCAST_BOT_TOKEN) {
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const rName = String(responder.displayName || 'Райдер').trim();
+    const rUname = String(responder.username || '').trim().replace(/^@/, '');
+    const rContact = rUname
+      ? `<b>${esc(rName)}</b> (@${esc(rUname)})`
+      : `<a href="tg://user?id=${Number(responder.userId || 0)}"><b>${esc(rName)}</b></a>`;
+    const msg =
+      `👋 <b>${esc(buddy.display_name || 'Райдер')}, на твой выезд нашёлся компаньон!</b>\n\n` +
+      `• Дата: <b>${esc(buddy.ride_date || '')}</b>\n` +
+      `• Откликнулся: ${rContact}${responder.profileStr ? ` (${esc(responder.profileStr)})` : ''}\n\n` +
+      `Спишитесь в личке, чтобы договориться о точке старта и времени!`;
+    const kbRows = [];
+    if (rUname) {
+      kbRows.push([{ text: `💬 Написать ${rName.slice(0, 20)}`, url: `https://t.me/${rUname}` }]);
+    }
+    kbRows.push([{ text: '📋 Мои заявки', callback_data: 'bd_mine' }]);
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${BROADCAST_BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: authorChat,
+          text: msg,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: kbRows }
+        })
+      });
+      const resJson = await resp.json();
+      if (!resJson.ok) {
+        return { ok: false, error: 'Не удалось доставить уведомление автору (возможно, он остановил бота).' };
+      }
+    } catch (e) {
+      return { ok: false, error: 'Ошибка отправки уведомления.' };
+    }
+  }
+  return { ok: true };
+}
