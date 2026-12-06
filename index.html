@@ -39,96 +39,121 @@
     <div id="camps-list"></div>
   </div>
 
-  <!-- ==================== ВКЛАДКА: МОЙ КЭМП ==================== -->
+  <!-- ==================== ВКЛАДКА: ЛИЧНЫЙ КАБИНЕТ (СИНХРОНИЗАЦИЯ С БОТОМ) ==================== -->
   <div id="my-camp-tab" class="tab-content">
-    
-    <!-- 1. Гостевой экран (пока слот не подтверждён по Telegram ID) -->
-    <div id="my-camp-locked" class="my-camp-lock-card">
-      <div class="lock-header">
-        <div class="lock-badge">🔒 Личный кабинет участника</div>
-        <h2 class="lock-title">Мой кэмп & Выезды</h2>
-        <p class="lock-subtitle">Доступ открывается автоматически по твоему Telegram ID после подтверждения оплаты у @Piti4</p>
-      </div>
+    <!-- Единая шапка профиля райдера -->
+    <div id="cabinet-profile-header"></div>
 
-      <div class="lock-features">
-        <div class="feature-item">
-          <span class="feature-icon">🗺️</span>
-          <div>
-            <strong>Визуальные треки, Komoot & GPX</strong>
-            <p>Интерактивная карта маршрута, ссылка на Komoot и прямая выгрузка GPX для каждого выезда</p>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">⏰</span>
-          <div>
-            <strong>Тайминг & Логистика слота</strong>
-            <p>Персональный кабинет под твой формат: Social Ride, Weekend Camp или Полный кэмп</p>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">🎒</span>
-          <div>
-            <strong>Чек-лист & Памятка Abhaz Band</strong>
-            <p>Удобный список сборов с галочками, локации, еда, связь и контакты</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="lock-cta" style="margin-bottom: 16px;">
-        <p>Уже оплатил слот или хочешь забронировать место?</p>
-        <a href="https://t.me/Piti4?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D0%BE%D0%B4%D1%82%D0%B2%D0%B5%D1%80%D0%B4%D0%B8%D1%82%D1%8C%20%D1%81%D0%BB%D0%BE%D1%82%20%D0%B8%20%D0%BE%D1%82%D0%BA%D1%80%D1%8B%D1%82%D1%8C%20%D0%B4%D0%BE%D1%81%D1%82%D1%83%D0%BF%20%D0%B2%20%D0%9C%D0%BE%D0%B9%20%D0%BA%D1%8D%D0%BC%D0%BF" target="_blank" class="btn-primary-camp">🚴 Подтвердить слот у @Piti4</a>
-      </div>
-
-      <details style="text-align: left; background: rgba(15, 23, 42, 0.7); border: 1px solid #334155; border-radius: 10px; padding: 10px 12px;">
-        <summary style="font-size: 12px; color: #94a3b8; cursor: pointer;">🔑 Есть клубный PIN-код? Войти вручную</summary>
-        <div style="margin-top: 10px;">
-          <div class="pin-input-group">
-            <input type="text" id="camp-pin-input" maxlength="10" placeholder="********" style="text-transform: uppercase;">
-            <button class="btn-unlock" onclick="unlockCamp()">Войти</button>
-          </div>
-          <div id="pin-error-msg" class="pin-error" style="display: none;">❌ Неверный PIN-код. Проверь код из чата.</div>
-        </div>
-      </details>
+    <!-- Навигация внутри Кабинета -->
+    <div class="sub-tab-bar" style="margin-bottom: 14px;">
+      <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)">🏕 Мой кемп</button>
+      <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)">👕 Форма</button>
+      <button class="sub-tab-btn" id="cab-btn-settings" onclick="switchCabinetSubTab('cab-settings', this)">⚙️ Настройки</button>
     </div>
 
-    <!-- 2. Кабинет участника (динамический под купленные слоты) -->
-    <div id="my-camp-unlocked" class="my-camp-dashboard" style="display: none;">
-      <div id="my-camp-slot-switcher" class="slot-switcher" style="display: none;"></div>
-      <div class="camp-welcome-card">
-        <div id="camp-status-pill" class="status-pill">🔥 Активный кэмп</div>
-        <h2 id="camp-title-display">Abhaz Band. Октябрь 2026</h2>
-        <p id="camp-dates-display">📅 5 – 15 октября | Гагра/Сухум, Абхазия</p>
-      </div>
-
-      <div class="sub-tab-bar">
-        <button class="sub-tab-btn active" onclick="switchSubTab('sub-tracks', this)">🗺️ Маршруты</button>
-        <button class="sub-tab-btn" onclick="switchSubTab('sub-checklist', this)">🎒 Чек-лист</button>
-        <button class="sub-tab-btn" onclick="switchSubTab('sub-info', this)">📋 Памятка</button>
-      </div>
-
-      <div id="sub-tracks" class="sub-tab-content">
-        <div class="section-title">Заезды по дням & GPX</div>
-        <div id="gpx-tracks-list" class="tracks-grid"></div>
-      </div>
-
-      <div id="sub-checklist" class="sub-tab-content" style="display: none;">
-        <div class="section-title">Чек-лист снаряжения</div>
-        <div class="checklist-progress">
-          <span>Прогресс сборов:</span>
-          <div class="progress-bar-bg">
-            <div id="checklist-progress-bar" class="progress-bar-fill" style="width: 0%;"></div>
-          </div>
-          <strong id="checklist-count">0 / 0</strong>
+    <!-- Подвкладка 1: Мой кемп и оплаты слотов -->
+    <div id="cab-camp" class="cab-sub-content">
+      <!-- 1. Гостевой экран (пока слот не подтверждён по Telegram ID) -->
+      <div id="my-camp-locked" class="my-camp-lock-card">
+        <div class="lock-header">
+          <div class="lock-badge">🔒 Доступ к кемпу и выездам</div>
+          <h2 class="lock-title">Мой кемп & Выезды</h2>
+          <p class="lock-subtitle">Доступ открывается автоматически по твоему Telegram ID после подтверждения оплаты у @Piti4</p>
         </div>
-        <div id="checklist-items" class="checklist-group"></div>
+
+        <div class="lock-features">
+          <div class="feature-item">
+            <span class="feature-icon">🗺️</span>
+            <div>
+              <strong>Визуальные треки, Komoot & GPX</strong>
+              <p>Интерактивная карта маршрута, ссылка на Komoot и прямая выгрузка GPX для каждого выезда</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">⏰</span>
+            <div>
+              <strong>Тайминг & Логистика слота</strong>
+              <p>Персональный кабинет под твой формат: Social Ride, Weekend Camp или Полный кемп</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">🎒</span>
+            <div>
+              <strong>Чек-лист & Памятка Abhaz Band</strong>
+              <p>Удобный список сборов с галочками, локации, еда, связь и контакты</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="lock-cta" style="margin-bottom: 16px;">
+          <p>Уже оплатил слот или хочешь забронировать место?</p>
+          <a href="https://t.me/Piti4?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D0%BE%D0%B4%D1%82%D0%B2%D0%B5%D1%80%D0%B4%D0%B8%D1%82%D1%8C%20%D1%81%D0%BB%D0%BE%D1%82%20%D0%B8%20%D0%BE%D1%82%D0%BA%D1%80%D1%8B%D1%82%D1%8C%20%D0%B4%D0%BE%D1%81%D1%82%D1%83%D0%BF%20%D0%B2%20%D0%9C%D0%BE%D0%B9%20%D0%BA%D0%B5%D0%BC%D0%BF" target="_blank" class="btn-primary-camp">🚴 Подтвердить слот у @Piti4</a>
+        </div>
+
+        <details style="text-align: left; background: rgba(15, 23, 42, 0.7); border: 1px solid #334155; border-radius: 10px; padding: 10px 12px;">
+          <summary style="font-size: 12px; color: #94a3b8; cursor: pointer;">🔑 Есть клубный PIN-код? Войти вручную</summary>
+          <div style="margin-top: 10px;">
+            <div class="pin-input-group">
+              <input type="text" id="camp-pin-input" maxlength="10" placeholder="********" style="text-transform: uppercase;">
+              <button class="btn-unlock" onclick="unlockCamp()">Войти</button>
+            </div>
+            <div id="pin-error-msg" class="pin-error" style="display: none;">❌ Неверный PIN-код. Проверь код из чата.</div>
+          </div>
+        </details>
       </div>
 
-      <div id="sub-info" class="sub-tab-content" style="display: none;">
-        <div class="section-title">Важная информация</div>
-        <div id="camp-memo-content" class="memo-card"></div>
+      <!-- 2. Кабинет участника (динамический под купленные слоты) -->
+      <div id="my-camp-unlocked" class="my-camp-dashboard" style="display: none;">
+        <div id="my-camp-slot-switcher" class="slot-switcher" style="display: none;"></div>
+        <div class="camp-welcome-card">
+          <div id="camp-status-pill" class="status-pill">🔥 Активный кемп</div>
+          <h2 id="camp-title-display">Abhaz Band 2027</h2>
+          <p id="camp-dates-display">📅 Гагра / Сухум, Абхазия</p>
+        </div>
+
+        <!-- Оплата и остаток по активному слоту -->
+        <div id="slot-payments-summary"></div>
+
+        <div class="sub-tab-bar">
+          <button class="sub-tab-btn active" onclick="switchSubTab('sub-tracks', this)">🗺️ Маршруты</button>
+          <button class="sub-tab-btn" onclick="switchSubTab('sub-checklist', this)">🎒 Чек-лист</button>
+          <button class="sub-tab-btn" onclick="switchSubTab('sub-info', this)">📋 Памятка</button>
+        </div>
+
+        <div id="sub-tracks" class="sub-tab-content">
+          <div class="section-title">Заезды по дням & GPX</div>
+          <div id="gpx-tracks-list" class="tracks-grid"></div>
+        </div>
+
+        <div id="sub-checklist" class="sub-tab-content" style="display: none;">
+          <div class="section-title">Чек-лист снаряжения</div>
+          <div class="checklist-progress">
+            <span>Прогресс сборов:</span>
+            <div class="progress-bar-bg">
+              <div id="checklist-progress-bar" class="progress-bar-fill" style="width: 0%;"></div>
+            </div>
+            <strong id="checklist-count">0 / 0</strong>
+          </div>
+          <div id="checklist-items" class="checklist-group"></div>
+        </div>
+
+        <div id="sub-info" class="sub-tab-content" style="display: none;">
+          <div class="section-title">Важная информация</div>
+          <div id="camp-memo-content" class="memo-card"></div>
+        </div>
       </div>
     </div>
 
+    <!-- Подвкладка 2: Форма, сохранённые замеры и история заказов -->
+    <div id="cab-kit" class="cab-sub-content" style="display: none;"></div>
+
+    <!-- Подвкладка 3: Настройки профиля и дайджеста (зеркало бота) -->
+    <div id="cab-settings" class="cab-sub-content" style="display: none;"></div>
+
+    <!-- Шторка истории бонусов -->
+    <div id="bonus-sheet-overlay" class="bottom-sheet-overlay" onclick="closeBonusHistoryModal(event)">
+      <div class="bottom-sheet-modal" id="bonus-sheet-modal" onclick="event.stopPropagation()"></div>
+    </div>
   </div>
 
   <!-- ==================== ВКЛАДКА: SOCIAL RIDES ==================== -->
@@ -318,7 +343,7 @@
       <span class="tab-icon">⛺</span>Кэмпы
     </div>
     <div class="tab-item" onclick="switchTab('my-camp-tab', this)">
-      <span class="tab-icon">🏕️</span>Мой кэмп
+      <span class="tab-icon">👤</span>Кабинет
     </div>
       <div class="tab-item" onclick="switchTab('rides-tab', this)">
     <span class="tab-icon">🚴</span>Календарь
