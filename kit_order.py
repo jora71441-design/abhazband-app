@@ -2,6 +2,7 @@ import html
 import json
 import re
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 KIT_ITEMS: List[Dict[str, Any]] = [
@@ -38,6 +39,21 @@ CLUB_DISCOUNT_LABELS: Dict[int, str] = {
 # Активные сессии заполнения анкеты по user_id
 KIT_ORDER_STATE: Dict[int, Dict[str, Any]] = {}
 KIT_STATE_TTL_SEC = 1800.0  # 30 минут
+
+
+def get_kit_share_url(bot_username: str = "AbhazBand_bot") -> str:
+    """Генерирует ссылку для пересылки анкеты заказа велоформы в 1 клик."""
+    uname = (bot_username or "AbhazBand_bot").strip().lstrip("@")
+    deep_link = f"https://t.me/{uname}?start=kit"
+    share_text = (
+        "Привет! Вот быстрая анкета для заказа клубной велоформы Abhaz Band — "
+        "выбираешь позиции, вводишь замеры по схеме одним сообщением (или в мини-аппе), "
+        "и готовая заявка сразу прилетит организатору:"
+    )
+    return "https://t.me/share/url?" + urllib.parse.urlencode(
+        {"url": deep_link, "text": share_text},
+        quote_via=urllib.parse.quote,
+    )
 
 
 def fmt_rub(val: Any) -> str:
@@ -233,6 +249,7 @@ def get_kit_selection_ui(
     discount_pct: int = 0,
     existing_measurements: Optional[Dict[str, str]] = None,
     miniapp_url: str = "",
+    bot_username: str = "AbhazBand_bot",
 ) -> Tuple[str, Dict[str, Any]]:
     subtotal, pct, final_total = calc_kit_totals(selected_keys, discount_pct)
     steps = get_required_steps(selected_keys)
@@ -297,7 +314,8 @@ def get_kit_selection_ui(
             rows.append([{"text": "📏 Перейти к замерам →", "callback_data": "kit_go_meas_all"}])
 
     if miniapp_url:
-        rows.append([{"text": "🚀 Открыть Abhaz Band Hub (мини-апп)", "web_app": {"url": f"{miniapp_url.rstrip('/')}/"}}])
+        rows.append([{"text": "✨ Заполнить красиво в мини-аппе", "web_app": {"url": f"{miniapp_url.rstrip('/')}/?tab=shop"}}])
+    rows.append([{"text": "📤 Поделиться анкетой", "url": get_kit_share_url(bot_username)}])
 
     rows.append([
         {"text": "👤 В кабинет", "callback_data": "pf_home"},
