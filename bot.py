@@ -1872,6 +1872,46 @@ async def sb_update_subscriber(session: ClientSession, user_id: int, fields: Dic
         return False
 
 
+async def sb_save_kit_order(
+    session: ClientSession,
+    user_id: int,
+    username: str,
+    items: List[str],
+    measurements: Dict[str, str],
+    subtotal: int,
+    discount_pct: int,
+    final_total: int,
+    formatted_text: str,
+) -> Optional[dict]:
+    """Сохраняет заявку на клубную велоформу в таблицу kit_orders (для синхронизации бот <-> мини-апп)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/kit_orders"
+    payload = {
+        "user_id": int(user_id),
+        "username": (username or "").strip().lstrip("@")[:80],
+        "items": items,
+        "measurements": measurements,
+        "subtotal": int(subtotal),
+        "discount_pct": int(discount_pct),
+        "final_total": int(final_total),
+        "formatted_text": formatted_text,
+        "status": "new",
+    }
+    try:
+        headers = dict(_sb_headers())
+        headers["Prefer"] = "return=representation"
+        async with session.post(url, headers=headers, json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+            txt = await resp.text()
+            logging.warning(f"sb_save_kit_order HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_save_kit_order error: {exc}")
+    return None
+
+
 async def sb_save_digest(
     session: ClientSession,
     topic: str,
@@ -3595,12 +3635,15 @@ async def build_profile_ui(
 
     club_disc = int((sub or {}).get("club_discount_pct") or 0)
     club_lvl_str = kit_order.format_club_level(club_disc)
+    saved_meas = kit_order.parse_saved_measurements((sub or {}).get("body_measurements"))
+    meas_line = f"• 📏 Замеры велоформы: <b>сохранены ({len(saved_meas)} точек) ✅</b>\n" if saved_meas else ""
 
     text = (
         f"👤 <b>Личный кабинет — {html.escape(uname)}</b>\n\n"
         f"• 🏅 Статус клуба: <b>{html.escape(club_lvl_str)}</b>\n"
         f"• 💰 Бонусный счёт: <b>{_fmt_rub(bonus_bal)} ₽</b>\n"
         f"{pay_line}"
+        f"{meas_line}"
         f"• 📍 Регион: <b>{html.escape(reg_lbl)}</b>\n"
         f"• 🚴 Профиль: <b>{html.escape(profs_str)}</b>\n"
         f"• 📰 Дайджест: <b>{html.escape(dg_str)}</b>\n"
@@ -6808,16 +6851,21 @@ async def handle_text(session: ClientSession, message: dict):
         if text.startswith("/start") and payload in ("kit", "form", "forma", "equip"):
             sub_k = await sb_get_subscriber(session, user_id)
             disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
+            saved_m = kit_order.parse_saved_measurements((sub_k or {}).get("body_measurements"))
             kit_order.KIT_ORDER_STATE[user_id] = {
                 "ts": time.monotonic(),
                 "stage": "select",
                 "selected": [],
-                "measurements": {},
-                "steps": [],
-                "step_idx": 0,
+                "measurements": saved_m,
+                "target_steps": [],
                 "discount_pct": disc_k,
             }
-            t_kit, m_kit = kit_order.get_kit_selection_ui([], discount_pct=disc_k)
+            t_kit, m_kit = kit_order.get_kit_selection_ui(
+                [],
+                discount_pct=disc_k,
+                existing_measurements=saved_m,
+                miniapp_url=MINIAPP_URL,
+            )
             await send_message(session, chat_id, t_kit, reply_markup=m_kit, message_thread_id=thread_id)
             return
         if text.startswith("/start") and payload.startswith("digest_id_"):
@@ -6949,30 +6997,30 @@ async def handle_text(session: ClientSession, message: dict):
         k_state = kit_order.KIT_ORDER_STATE.get(user_id)
         if k_state and k_state.get("stage") == "measuring":
             if (time.monotonic() - float(k_state.get("ts") or 0)) < kit_order.KIT_STATE_TTL_SEC:
-                steps_k = k_state.get("steps") or []
-                idx_k = int(k_state.get("step_idx") or 0)
-                if idx_k < len(steps_k):
-                    cur_sk = steps_k[idx_k]
-                    val_str, val_err = kit_order.parse_cm_value(text, cur_sk)
-                    if val_err or not val_str:
-                        await send_message(
-                            session,
-                            chat_id,
-                            f"⚠️ {html.escape(val_err or 'Некорректное значение.')}",
-                            message_thread_id=thread_id,
-                        )
-                        return
-                    k_state["ts"] = time.monotonic()
-                    k_state.setdefault("measurements", {})[cur_sk] = val_str
-                    k_state["step_idx"] = idx_k + 1
-                    if k_state["step_idx"] < len(steps_k):
-                        t_ms, m_ms = kit_order.get_measurement_step_ui(k_state)
-                        await send_message(session, chat_id, t_ms, reply_markup=m_ms, message_thread_id=thread_id)
-                    else:
-                        k_state["stage"] = "confirm"
-                        t_cf, m_cf = kit_order.get_order_confirm_ui(k_state)
-                        await send_message(session, chat_id, t_cf, reply_markup=m_cf, message_thread_id=thread_id)
+                target_steps = k_state.get("target_steps") or kit_order.get_required_steps(k_state.get("selected") or [])
+                parsed_m, m_err = kit_order.parse_bulk_measurements(text, target_steps)
+                if m_err or not parsed_m:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ {m_err or 'Не удалось разобрать замеры.'}",
+                        reply_markup={
+                            "inline_keyboard": [
+                                [
+                                    {"text": "⬅️ К выбору экипа", "callback_data": "kit_start"},
+                                    {"text": "❌ Отмена", "callback_data": "kit_cancel"},
+                                ]
+                            ]
+                        },
+                        message_thread_id=thread_id,
+                    )
                     return
+                k_state["ts"] = time.monotonic()
+                k_state.setdefault("measurements", {}).update(parsed_m)
+                k_state["stage"] = "confirm"
+                t_cf, m_cf = kit_order.get_order_confirm_ui(k_state)
+                await send_message(session, chat_id, t_cf, reply_markup=m_cf, message_thread_id=thread_id)
+                return
             kit_order.KIT_ORDER_STATE.pop(user_id, None)
         await handle_concierge_query(session, chat_id, user, text, thread_id=thread_id)
         return
@@ -7111,17 +7159,25 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif data == "kit_start":
         sub_k = await sb_ensure_subscriber(session, user)
         disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
-        prev_sel = list((kit_order.KIT_ORDER_STATE.get(user_id) or {}).get("selected") or [])
+        saved_m = kit_order.parse_saved_measurements((sub_k or {}).get("body_measurements"))
+        prev_st = kit_order.KIT_ORDER_STATE.get(user_id) or {}
+        prev_sel = list(prev_st.get("selected") or [])
+        merged_m = dict(saved_m)
+        merged_m.update(prev_st.get("measurements") or {})
         kit_order.KIT_ORDER_STATE[user_id] = {
             "ts": time.monotonic(),
             "stage": "select",
             "selected": prev_sel,
-            "measurements": {},
-            "steps": [],
-            "step_idx": 0,
+            "measurements": merged_m,
+            "target_steps": [],
             "discount_pct": disc_k,
         }
-        t_k, m_k = kit_order.get_kit_selection_ui(prev_sel, discount_pct=disc_k)
+        t_k, m_k = kit_order.get_kit_selection_ui(
+            prev_sel,
+            discount_pct=disc_k,
+            existing_measurements=merged_m,
+            miniapp_url=MINIAPP_URL,
+        )
         await edit_message(session, chat_id, msg_id, t_k, m_k)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -7129,13 +7185,13 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         item_key = data.split(":", 1)[1].strip()
         sub_k = await sb_ensure_subscriber(session, user)
         disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
+        saved_m = kit_order.parse_saved_measurements((sub_k or {}).get("body_measurements"))
         st_k = kit_order.KIT_ORDER_STATE.get(user_id) or {
             "ts": time.monotonic(),
             "stage": "select",
             "selected": [],
-            "measurements": {},
-            "steps": [],
-            "step_idx": 0,
+            "measurements": saved_m,
+            "target_steps": [],
             "discount_pct": disc_k,
         }
         sel = list(st_k.get("selected") or [])
@@ -7148,23 +7204,51 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         st_k["ts"] = time.monotonic()
         st_k["discount_pct"] = disc_k
         kit_order.KIT_ORDER_STATE[user_id] = st_k
-        t_k, m_k = kit_order.get_kit_selection_ui(sel, discount_pct=disc_k)
+        t_k, m_k = kit_order.get_kit_selection_ui(
+            sel,
+            discount_pct=disc_k,
+            existing_measurements=st_k.get("measurements") or {},
+            miniapp_url=MINIAPP_URL,
+        )
         await edit_message(session, chat_id, msg_id, t_k, m_k)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
-    elif data in ("kit_go_meas", "kit_restart_meas"):
+    elif data == "kit_to_confirm":
         st_k = kit_order.KIT_ORDER_STATE.get(user_id)
         if not st_k or not st_k.get("selected"):
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну позицию.", "show_alert": True})
             return
-        steps_k = kit_order.get_required_steps(st_k["selected"])
-        st_k["steps"] = steps_k
-        st_k["step_idx"] = 0
-        st_k["measurements"] = {}
+        req_steps = kit_order.get_required_steps(st_k["selected"])
+        meas = st_k.get("measurements") or {}
+        if any(s not in meas for s in req_steps):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Нужно дозаполнить недостающие замеры.", "show_alert": True})
+            return
+        st_k["stage"] = "confirm"
+        st_k["ts"] = time.monotonic()
+        t_cf, m_cf = kit_order.get_order_confirm_ui(st_k)
+        await edit_message(session, chat_id, msg_id, t_cf, m_cf)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data in ("kit_go_meas_all", "kit_go_meas_missing", "kit_go_meas", "kit_restart_meas"):
+        st_k = kit_order.KIT_ORDER_STATE.get(user_id)
+        if not st_k or not st_k.get("selected"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сначала выбери хотя бы одну позицию.", "show_alert": True})
+            return
+        all_steps = kit_order.get_required_steps(st_k["selected"])
+        meas = st_k.get("measurements") or {}
+        is_partial = (data == "kit_go_meas_missing")
+        target_steps = [s for s in all_steps if s not in meas] if is_partial else all_steps
+        if not target_steps:
+            st_k["stage"] = "confirm"
+            t_cf, m_cf = kit_order.get_order_confirm_ui(st_k)
+            await edit_message(session, chat_id, msg_id, t_cf, m_cf)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        st_k["target_steps"] = target_steps
         st_k["stage"] = "measuring"
         st_k["ts"] = time.monotonic()
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Переходим к замерам"})
-        need_body = any(s != "head" for s in steps_k)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправь замеры одним сообщением"})
+        need_body = any(s != "head" for s in target_steps)
         if need_body:
             guide_url = f"{PAGES_BASE_URL}/assets/size_guide.jpg"
             await send_photo(
@@ -7174,19 +7258,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 caption="📐 <b>Шпаргалка для снятия замеров Abhaz Band</b>\n<i>Ориентируйся на номера точек (1)–(9) на схеме.</i>",
                 message_thread_id=thread_id,
             )
-        t_ms, m_ms = kit_order.get_measurement_step_ui(st_k)
+        t_ms, m_ms = kit_order.get_bulk_measurements_ui(target_steps, is_partial=is_partial)
         await send_message(session, chat_id, t_ms, reply_markup=m_ms, message_thread_id=thread_id)
-        return
-    elif data == "kit_prev":
-        st_k = kit_order.KIT_ORDER_STATE.get(user_id)
-        if not st_k or st_k.get("stage") != "measuring":
-            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
-            return
-        st_k["step_idx"] = max(0, int(st_k.get("step_idx") or 0) - 1)
-        st_k["ts"] = time.monotonic()
-        t_ms, m_ms = kit_order.get_measurement_step_ui(st_k)
-        await edit_message(session, chat_id, msg_id, t_ms, m_ms)
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data == "kit_cancel":
         kit_order.KIT_ORDER_STATE.pop(user_id, None)
@@ -7211,11 +7284,32 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not st_k or not st_k.get("selected"):
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заявка уже отправлена или устарела.", "show_alert": True})
             return
-        tpl_text = kit_order.format_order_template(
-            st_k["selected"],
-            st_k.get("measurements") or {},
-            int(st_k.get("discount_pct") or 0),
+        selected_k = list(st_k["selected"])
+        meas_k = dict(st_k.get("measurements") or {})
+        disc_k = int(st_k.get("discount_pct") or 0)
+        subtotal_k, pct_k, final_k = kit_order.calc_kit_totals(selected_k, disc_k)
+        tpl_text = kit_order.format_order_template(selected_k, meas_k, pct_k)
+
+        # Синхронизация с Supabase: сохраняем замеры в профиль и заказ в kit_orders
+        if user_id and meas_k:
+            sub_cur = await sb_get_subscriber(session, int(user_id))
+            old_m = kit_order.parse_saved_measurements((sub_cur or {}).get("body_measurements"))
+            old_m.update(meas_k)
+            await sb_update_subscriber(session, int(user_id), {"body_measurements": old_m})
+
+        saved_order = await sb_save_kit_order(
+            session=session,
+            user_id=int(user_id),
+            username=user.get("username") or "",
+            items=selected_k,
+            measurements=meas_k,
+            subtotal=subtotal_k,
+            discount_pct=pct_k,
+            final_total=final_k,
+            formatted_text=tpl_text,
         )
+        ord_badge = f" #{saved_order['id']}" if (saved_order and saved_order.get("id")) else ""
+
         uname_k = f"@{user['username']}" if user.get("username") else html.escape(user.get("first_name", "Райдер"))
         bal_k = await aggregator.sb_get_bonus_balance(session, int(user_id)) if user_id else 0
         admin_rows_k: List[List[Dict[str, Any]]] = [
@@ -7226,7 +7320,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await send_message(
             session,
             ADMIN_ID,
-            f"👕 <b>Новая заявка на велоформу Abhaz Band!</b>\n"
+            f"👕 <b>Новая заявка на велоформу Abhaz Band{ord_badge}!</b>\n"
             f"• Райдер: {uname_k} (ID: <code>{user_id}</code>)\n"
             f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal_k)} ₽</b>\n\n"
             f"<pre>{html.escape(tpl_text)}</pre>",
@@ -7237,8 +7331,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             session,
             chat_id,
             msg_id,
-            "✅ <b>Заявка на велоформу отправлена!</b>\n\n"
+            f"✅ <b>Заявка на велоформу{ord_badge} отправлена!</b>\n\n"
             f"<pre>{html.escape(tpl_text)}</pre>\n\n"
+            "Замеры сохранены в твоём Личном кабинете — при следующем заказе в боте или мини-аппе они подставятся автоматически.\n"
             "Организатор (@Piti4) скоро свяжется с тобой для подтверждения дизайна и деталей заказа.",
             {
                 "inline_keyboard": [
