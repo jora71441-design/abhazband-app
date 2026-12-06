@@ -45,10 +45,11 @@
     <div id="cabinet-profile-header"></div>
 
     <!-- Навигация внутри Кабинета -->
-    <div class="sub-tab-bar" style="margin-bottom: 14px;">
-      <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)">🏕 Мой кемп</button>
-      <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)">👕 Форма</button>
-      <button class="sub-tab-btn" id="cab-btn-settings" onclick="switchCabinetSubTab('cab-settings', this)">⚙️ Настройки</button>
+    <div class="sub-tab-bar" style="margin-bottom: 14px; gap: 4px;">
+      <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)" style="font-size: 11px; padding: 8px 4px;">🏕 Кемп</button>
+      <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)" style="font-size: 11px; padding: 8px 4px;">👕 Форма</button>
+      <button class="sub-tab-btn" id="cab-btn-buddies" onclick="switchCabinetSubTab('cab-buddies', this)" style="font-size: 11px; padding: 8px 4px;">🤝 Попутчики</button>
+      <button class="sub-tab-btn" id="cab-btn-settings" onclick="switchCabinetSubTab('cab-settings', this)" style="font-size: 11px; padding: 8px 4px;">⚙️ Профиль</button>
     </div>
 
     <!-- Подвкладка 1: Мой кемп и оплаты слотов -->
@@ -146,6 +147,9 @@
 
     <!-- Подвкладка 2: Форма, сохранённые замеры и история заказов -->
     <div id="cab-kit" class="cab-sub-content" style="display: none;"></div>
+
+    <!-- Подвкладка 3: Поиск компаньона и мои попутчики (синхронизация с ботом) -->
+    <div id="cab-buddies" class="cab-sub-content" style="display: none;"></div>
 
     <!-- Подвкладка 3: Настройки профиля и дайджеста (зеркало бота) -->
     <div id="cab-settings" class="cab-sub-content" style="display: none;"></div>
