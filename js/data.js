@@ -2662,8 +2662,8 @@ const rides = [
 ];
 
 // Переменные состояния интерактивного календаря
-let calendarCurrentYear = 2026;
-let calendarCurrentMonth = 10; // 10 = Ноябрь (в JS месяцы от 0 до 11)
+let calendarCurrentYear = new Date().getFullYear();
+let calendarCurrentMonth = new Date().getMonth(); // Текущий реальный месяц (0–11)
 
 // --- МЕДИА-КАНАЛЫ ---
 const mediaChannels = [
