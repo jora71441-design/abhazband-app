@@ -1617,6 +1617,9 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📚 Последние выпуски", "callback_data": "dg_sent_list"},
             ],
             [
+                {"text": "📤 Поделиться анкетой формы", "url": kit_order.get_kit_share_url(BOT_USERNAME)},
+            ],
+            [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -6865,6 +6868,7 @@ async def handle_text(session: ClientSession, message: dict):
                 discount_pct=disc_k,
                 existing_measurements=saved_m,
                 miniapp_url=MINIAPP_URL,
+                bot_username=BOT_USERNAME,
             )
             await send_message(session, chat_id, t_kit, reply_markup=m_kit, message_thread_id=thread_id)
             return
@@ -10490,6 +10494,125 @@ async def polling_loop(app: web.Application):
                 await asyncio.sleep(3)
 
 
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+}
+
+
+async def api_kit_order_options(request: web.Request):
+    return web.Response(status=204, headers=CORS_HEADERS)
+
+
+async def api_kit_order_post(request: web.Request):
+    """API-мост для одноэкранной формы заказа велоформы из Mini App."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    raw_uid = body.get("user_id")
+    if not raw_uid or not str(raw_uid).isdigit():
+        return web.json_response({"ok": False, "error": "Missing user_id"}, status=400, headers=CORS_HEADERS)
+
+    user_id = int(raw_uid)
+    username = str(body.get("username") or "").strip().lstrip("@")
+    first_name = str(body.get("first_name") or "").strip()
+    raw_items = body.get("items") or []
+    raw_meas = body.get("measurements") or {}
+
+    selected = [k for k in raw_items if isinstance(k, str) and k in kit_order.KIT_ITEMS_BY_KEY]
+    if not selected:
+        return web.json_response({"ok": False, "error": "Не выбрано ни одной позиции."}, status=400, headers=CORS_HEADERS)
+
+    meas_clean: Dict[str, str] = {}
+    if isinstance(raw_meas, dict):
+        for k, v in raw_meas.items():
+            ks = str(k).strip()
+            if ks in kit_order.MEASUREMENTS and v is not None and str(v).strip():
+                meas_clean[ks] = str(v).strip()
+
+    async with ClientSession() as session:
+        sub = await sb_ensure_subscriber(
+            session,
+            {"id": user_id, "username": username, "first_name": first_name},
+        )
+        disc_pct = int((sub or {}).get("club_discount_pct") or 0)
+        subtotal, pct, final_total = kit_order.calc_kit_totals(selected, disc_pct)
+        tpl_text = kit_order.format_order_template(selected, meas_clean, pct)
+
+        if meas_clean:
+            old_m = kit_order.parse_saved_measurements((sub or {}).get("body_measurements"))
+            old_m.update(meas_clean)
+            await sb_update_subscriber(session, user_id, {"body_measurements": old_m})
+
+        saved_order = await sb_save_kit_order(
+            session=session,
+            user_id=user_id,
+            username=username,
+            items=selected,
+            measurements=meas_clean,
+            subtotal=subtotal,
+            discount_pct=pct,
+            final_total=final_total,
+            formatted_text=tpl_text,
+        )
+        ord_id = saved_order.get("id") if isinstance(saved_order, dict) else None
+        ord_badge = f" #{ord_id}" if ord_id else ""
+
+        uname_disp = f"@{username}" if username else html.escape(first_name or f"ID {user_id}")
+        bal_k = await aggregator.sb_get_bonus_balance(session, user_id)
+        admin_rows: List[List[Dict[str, Any]]] = [
+            [{"text": "👤 Карточка райдера / скидка / бонусы", "callback_data": f"adm_usr_lead:{user_id}"}],
+        ]
+        if username:
+            admin_rows.append([{"text": f"💬 Написать @{username}", "url": f"https://t.me/{username}"}])
+
+        await send_message(
+            session,
+            ADMIN_ID,
+            f"👕 <b>Новая заявка на велоформу из Mini App{ord_badge}!</b>\n"
+            f"• Райдер: {uname_disp} (ID: <code>{user_id}</code>)\n"
+            f"• 💰 Бонусный баланс: <b>{_fmt_rub(bal_k)} ₽</b>\n\n"
+            f"<pre>{html.escape(tpl_text)}</pre>",
+            reply_markup={"inline_keyboard": admin_rows},
+            message_thread_id=LEADS_TOPIC_ID,
+        )
+
+        try:
+            await send_message(
+                session,
+                user_id,
+                f"✅ <b>Заявка на велоформу{ord_badge} принята из Mini App!</b>\n\n"
+                f"<pre>{html.escape(tpl_text)}</pre>\n\n"
+                "Замеры сохранены в твоём Личном кабинете. Организатор (@Piti4) скоро свяжется для подтверждения дизайна и деталей.",
+                reply_markup={
+                    "inline_keyboard": [
+                        [{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}],
+                        [
+                            {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
+                            {"text": "🏠 Меню", "callback_data": "nav_overview"},
+                        ],
+                    ]
+                },
+            )
+        except Exception as exc:
+            logging.warning(f"api_kit_order user notify error ({user_id}): {exc}")
+
+    return web.json_response(
+        {
+            "ok": True,
+            "order_id": ord_id,
+            "subtotal": subtotal,
+            "discount_pct": pct,
+            "final_total": final_total,
+            "formatted_text": tpl_text,
+        },
+        headers=CORS_HEADERS,
+    )
+
+
 async def healthcheck(request: web.Request):
     return web.Response(text="OK", status=200)
 
@@ -10515,6 +10638,8 @@ def main():
     app = web.Application()
     app.router.add_get("/", healthcheck)
     app.router.add_get("/health", healthcheck)
+    app.router.add_options("/api/kit-order", api_kit_order_options)
+    app.router.add_post("/api/kit-order", api_kit_order_post)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     web.run_app(app, host="0.0.0.0", port=PORT)
