@@ -980,6 +980,7 @@ function selectActiveUserSlot(slotId) {
   }
   renderSlotSwitcher();
   updateCampHeaderForSlot();
+  if (typeof renderSlotPaymentsSummary === 'function') renderSlotPaymentsSummary();
   renderTracksList();
 }
 
@@ -1036,6 +1037,7 @@ function showUnlockedCamp() {
 
   renderSlotSwitcher();
   updateCampHeaderForSlot();
+  if (typeof renderSlotPaymentsSummary === 'function') renderSlotPaymentsSummary();
   renderTracksList();
   renderChecklistUI();
   renderMemoUI();
@@ -1823,6 +1825,9 @@ async function submitKitOrderMiniApp() {
     });
     kitAppState.submitting = false;
     kitAppState.lastSuccess = { orderId: res?.orderId || null, formattedText: res?.formattedText || formattedText };
+    if (typeof refreshCabinetData === 'function') {
+      refreshCabinetData();
+    }
     if (window.Telegram?.WebApp?.HapticFeedback) {
       try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
     }
@@ -1889,12 +1894,9 @@ function renderKitOrderApp() {
 
   box.innerHTML = `
     <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <div>
-          <span class="badge" style="background:#38bdf8;color:#0f172a;font-size:10px;">ЗАКАЗ ЭКИПИРОВКИ</span>
-          <h3 style="margin:4px 0 0 0;font-size:17px;color:#fff;">👕 Клубная форма Abhaz Band</h3>
-        </div>
-        <button onclick="shareKitFormFromMiniApp()" style="background:#0f172a;color:#38bdf8;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;">📤 Поделиться</button>
+      <div style="margin-bottom:8px;">
+        <span class="badge" style="background:#38bdf8;color:#0f172a;font-size:10px;">ЗАКАЗ ЭКИПИРОВКИ</span>
+        <h3 style="margin:4px 0 0 0;font-size:17px;color:#fff;">👕 Клубная форма Abhaz Band</h3>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:#cbd5e1;">
         <span style="background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);padding:3px 8px;border-radius:6px;">${lvlText}</span>
@@ -1943,4 +1945,572 @@ function renderKitOrderApp() {
 
 document.addEventListener('DOMContentLoaded', () => {
   setTimeout(() => { initKitOrderApp(); }, 150);
+});
+
+
+// ==================== ЕДИНЫЙ ЛИЧНЫЙ КАБИНЕТ (СИНХРОНИЗАЦИЯ MINI APP <-> БОТ) ====================
+const CABINET_REGIONS = [
+  { key: 'sochi_abhazia', label: '🌴 Абхазия / Сочи' },
+  { key: 'msk', label: '🏙 Москва и МО' },
+  { key: 'spb', label: '⚓ Санкт-Петербург' },
+  { key: 'krasnodar', label: '☀️ Краснодар / Юг' },
+  { key: 'other', label: '🌍 Другой регион' }
+];
+
+const CABINET_PROFILES = [
+  { key: 'road', label: '🛣️ Шоссе' },
+  { key: 'gravel', label: '🪨 Гравел' },
+  { key: 'mtb', label: '🚵 МТБ' }
+];
+
+const CABINET_DIGEST_TOPICS = [
+  { key: 'road', label: '🛣️ Шоссе' },
+  { key: 'gravel', label: '🪨 Гравел' },
+  { key: 'local_clubs', label: '📍 Клубы региона' },
+  { key: 'online', label: '💻 Станок и Онлайн' },
+  { key: 'nutrition', label: '🥗 Питание' },
+  { key: 'tech', label: '⚙️ Железо и тесты' },
+  { key: 'photo', label: '📸 Фото' },
+  { key: 'deals', label: '🏷️ Акции' }
+];
+
+const CABINET_DIGEST_HOURS = [8, 10, 12, 18, 21];
+
+const KIT_STATUS_META = {
+  new: { label: '🆕 Новый', color: '#38bdf8' },
+  confirmed: { label: '✅ Подтверждён', color: '#4cd964' },
+  in_production: { label: '🧵 В пошиве', color: '#f59e0b' },
+  ready: { label: '📦 Готов', color: '#10b981' },
+  cancelled: { label: '❌ Отменён', color: '#ef4444' }
+};
+
+const cabinetState = {
+  loaded: false,
+  userId: 0,
+  profile: null,
+  bonusTxs: [],
+  slotPayments: [],
+  kitOrders: [],
+  counts: { reminders: 0, buddies: 0 },
+  activeSubTab: 'cab-camp',
+  saveToast: ''
+};
+
+function _getCabinetUser() {
+  if (typeof tgUser !== 'undefined' && tgUser && tgUser.id) return tgUser;
+  return window.Telegram?.WebApp?.initDataUnsafe?.user || {};
+}
+
+function _parseJsonArraySafe(val, fallback) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const p = JSON.parse(val);
+      if (Array.isArray(p)) return p;
+    } catch (e) {}
+  }
+  return fallback;
+}
+
+function _fmtDateShortRu(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const d = new Date(isoStr);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return `${dd}.${mm}`;
+  } catch (e) {
+    return '';
+  }
+}
+
+function _escHtmlCab(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function initCabinetApp() {
+  const headerEl = document.getElementById('cabinet-profile-header');
+  if (!headerEl) return;
+  await refreshCabinetData();
+}
+
+async function refreshCabinetData() {
+  const u = _getCabinetUser();
+  const uid = u && u.id ? Number(u.id) : 0;
+  cabinetState.userId = uid;
+
+  if (uid) {
+    const [prof, bTxs, sPays, kOrds, cnts] = await Promise.all([
+      typeof fetchUserProfile === 'function' ? fetchUserProfile(uid) : Promise.resolve(null),
+      typeof fetchUserBonusTransactions === 'function' ? fetchUserBonusTransactions(uid, 15) : Promise.resolve([]),
+      typeof fetchUserSlotPayments === 'function' ? fetchUserSlotPayments(uid, 15) : Promise.resolve([]),
+      typeof fetchUserKitOrders === 'function' ? fetchUserKitOrders(uid, 15) : Promise.resolve([]),
+      typeof fetchUserActivityCounts === 'function' ? fetchUserActivityCounts(uid) : Promise.resolve({ reminders: 0, buddies: 0 })
+    ]);
+    cabinetState.profile = prof || {
+      user_id: uid,
+      first_name: u.first_name || 'Райдер',
+      username: u.username || '',
+      region: 'sochi_abhazia',
+      riding_profiles: ['road', 'gravel'],
+      digest_enabled: true,
+      digest_hour: 10,
+      digest_topics: ['road', 'gravel', 'local_clubs', 'online', 'tech'],
+      club_discount_pct: 0,
+      bonus_balance: 0,
+      body_measurements: {},
+      club_xp: 0,
+      achievements: []
+    };
+    cabinetState.bonusTxs = bTxs || [];
+    cabinetState.slotPayments = sPays || [];
+    cabinetState.kitOrders = kOrds || [];
+    cabinetState.counts = cnts || { reminders: 0, buddies: 0 };
+
+    // Синхронизируем скидку и замеры с формой заказа экипа
+    if (typeof kitAppState !== 'undefined' && cabinetState.profile) {
+      kitAppState.discountPct = Number(cabinetState.profile.club_discount_pct || 0);
+      kitAppState.bonusBalance = Number(cabinetState.profile.bonus_balance || 0);
+      if (cabinetState.profile.body_measurements && typeof cabinetState.profile.body_measurements === 'object') {
+        kitAppState.measurements = Object.assign({}, cabinetState.profile.body_measurements, kitAppState.measurements);
+      }
+    }
+  } else {
+    cabinetState.profile = {
+      first_name: 'Гость',
+      region: 'sochi_abhazia',
+      riding_profiles: ['road', 'gravel'],
+      digest_enabled: true,
+      digest_hour: 10,
+      digest_topics: ['road', 'gravel'],
+      club_discount_pct: 0,
+      bonus_balance: 0,
+      body_measurements: {},
+      club_xp: 0,
+      achievements: []
+    };
+  }
+
+  cabinetState.loaded = true;
+  renderCabinetHeader();
+  renderSlotPaymentsSummary();
+  renderCabinetKitTab();
+  renderCabinetSettingsTab();
+}
+
+function switchCabinetSubTab(subId, btnEl) {
+  cabinetState.activeSubTab = subId;
+  document.querySelectorAll('.cab-sub-content').forEach(el => {
+    el.style.display = (el.id === subId) ? 'block' : 'none';
+  });
+  const bar = btnEl ? btnEl.parentElement : null;
+  if (bar) {
+    bar.querySelectorAll('.sub-tab-btn').forEach(b => b.classList.remove('active'));
+    btnEl.classList.add('active');
+  }
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  if (subId === 'cab-kit') renderCabinetKitTab();
+  if (subId === 'cab-settings') renderCabinetSettingsTab();
+}
+
+function renderCabinetHeader() {
+  const el = document.getElementById('cabinet-profile-header');
+  if (!el) return;
+  const p = cabinetState.profile || {};
+  const u = _getCabinetUser();
+  const displayName = (p.first_name || u.first_name || 'Райдер').trim();
+  const discPct = Number(p.club_discount_pct || 0);
+  const bonusBal = Number(p.bonus_balance || 0);
+  const regObj = CABINET_REGIONS.find(r => r.key === (p.region || 'sochi_abhazia')) || CABINET_REGIONS[0];
+  const profs = _parseJsonArraySafe(p.riding_profiles, ['road', 'gravel']);
+  const profShort = profs.map(k => (k === 'road' ? 'Шоссе' : k === 'gravel' ? 'Гравел' : 'МТБ')).join(' • ');
+
+  const statusBadge = discPct === 15
+    ? { txt: '🏆 VIP (−15%)', bg: 'rgba(245,158,11,0.18)', col: '#fbbf24', brd: 'rgba(245,158,11,0.45)' }
+    : discPct === 10
+      ? { txt: '🏅 Участник клуба (−10%)', bg: 'rgba(16,185,129,0.18)', col: '#4cd964', brd: 'rgba(16,185,129,0.45)' }
+      : discPct > 0
+        ? { txt: `🏅 Скидка −${discPct}%`, bg: 'rgba(56,189,248,0.18)', col: '#38bdf8', brd: 'rgba(56,189,248,0.45)' }
+        : { txt: '🚴 Базовый (0%)', bg: 'rgba(148,163,184,0.15)', col: '#cbd5e1', brd: '#334155' };
+
+  const xp = Number(p.club_xp || 0);
+  const achArr = _parseJsonArraySafe(p.achievements, []);
+
+  el.innerHTML = `
+    <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px solid #334155;border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 6px 18px rgba(0,0,0,0.22);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px;">
+        <div>
+          <div style="font-size:11px;color:#94a3b8;font-weight:600;">ЛИЧНЫЙ КАБИНЕТ ABHAZ BAND</div>
+          <h2 style="margin:2px 0 0 0;font-size:19px;color:#fff;">👤 ${_escHtmlCab(displayName)}</h2>
+        </div>
+        <span style="background:${statusBadge.bg};color:${statusBadge.col};border:1px solid ${statusBadge.brd};font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;white-space:nowrap;">${statusBadge.txt}</span>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div onclick="openBonusHistoryModal()" style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px 11px;cursor:pointer;">
+          <div style="font-size:10px;color:#94a3b8;margin-bottom:2px;">💰 Бонусный счёт ›</div>
+          <div style="font-size:16px;font-weight:800;color:#4cd964;">${bonusBal.toLocaleString('ru-RU')} ₽</div>
+        </div>
+        <div onclick="switchCabinetSubTab('cab-settings', document.getElementById('cab-btn-settings'))" style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px 11px;cursor:pointer;">
+          <div style="font-size:10px;color:#94a3b8;margin-bottom:2px;">${regObj.label}</div>
+          <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🚴 ${_escHtmlCab(profShort || 'Шоссе')}</div>
+        </div>
+      </div>
+
+      ${(xp > 0 || achArr.length > 0) ? `
+        <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(51,65,85,0.6);display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;">
+          <span>⚡ Опыт клуба: <b style="color:#38bdf8;">${xp} XP</b></span>
+          <span>🏆 Достижения: <b style="color:#fbbf24;">${achArr.length}</b></span>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderSlotPaymentsSummary() {
+  const box = document.getElementById('slot-payments-summary');
+  if (!box) return;
+  if (!activeUserSlot) {
+    box.innerHTML = '';
+    return;
+  }
+  const tot = Number(activeUserSlot.total_amount || 0);
+  const paid = Number(activeUserSlot.paid_amount || 0);
+  const tariff = (activeUserSlot.tariff_note || '').trim();
+  if (tot <= 0 && paid <= 0 && !tariff) {
+    box.innerHTML = '';
+    return;
+  }
+
+  const rem = tot > 0 ? Math.max(0, tot - paid) : 0;
+  const pct = tot > 0 ? Math.min(100, Math.round((paid / tot) * 100)) : 100;
+  const relatedPays = (cabinetState.slotPayments || []).filter(p =>
+    (activeUserSlot.id && Number(p.user_slot_id) === Number(activeUserSlot.id)) ||
+    (p.slot_id && p.slot_id === activeUserSlot.slot_id)
+  );
+
+  const historyHtml = relatedPays.length > 0 ? `
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid #334155;font-size:11px;color:#94a3b8;">
+      ${relatedPays.slice(0, 4).map(p => {
+        const amt = Number(p.amount || 0);
+        const sign = amt >= 0 ? `+${amt.toLocaleString('ru-RU')}` : `−${Math.abs(amt).toLocaleString('ru-RU')}`;
+        return `<div style="display:flex;justify-content:space-between;margin-top:3px;"><span>${_fmtDateShortRu(p.created_at)} • ${_escHtmlCab(p.note || 'Оплата')}</span><b style="color:${amt >= 0 ? '#4cd964' : '#ef4444'};">${sign} ₽</b></div>`;
+      }).join('')}
+    </div>
+  ` : '';
+
+  box.innerHTML = `
+    <div style="background:#1e293b;border:1px solid ${rem === 0 && tot > 0 ? '#10b981' : '#334155'};border-radius:12px;padding:12px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span style="font-size:12px;font-weight:700;color:#fff;">💳 Оплата по слоту</span>
+        ${tariff ? `<span style="font-size:10px;color:#38bdf8;background:rgba(56,189,248,0.12);padding:2px 7px;border-radius:6px;">${_escHtmlCab(tariff)}</span>` : ''}
+      </div>
+      ${tot > 0 ? `
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:#cbd5e1;margin-bottom:6px;">
+          <span>Внесено: <b style="color:#4cd964;">${paid.toLocaleString('ru-RU')} ₽</b> из <b>${tot.toLocaleString('ru-RU')} ₽</b></span>
+          <span>${rem === 0 ? '<b style="color:#4cd964;">Оплачено ✅</b>' : `Остаток: <b style="color:#fbbf24;">${rem.toLocaleString('ru-RU')} ₽</b>`}</span>
+        </div>
+        <div style="height:6px;background:#0f172a;border-radius:999px;overflow:hidden;">
+          <div style="height:100%;width:${pct}%;background:${rem === 0 ? '#10b981' : '#38bdf8'};"></div>
+        </div>
+      ` : `
+        <div style="font-size:12px;color:#cbd5e1;">Внесено: <b style="color:#4cd964;">${paid.toLocaleString('ru-RU')} ₽</b></div>
+      `}
+      ${historyHtml}
+    </div>
+  `;
+}
+
+function jumpToKitFormFromCabinet() {
+  const shopNavBtn = document.querySelector(".tab-bar .tab-item[onclick*='shop-tab']");
+  if (typeof switchTab === 'function') {
+    switchTab('shop-tab', shopNavBtn || undefined);
+  }
+  const abhazBtn = document.querySelector("#shop-tab .sub-tab-btn");
+  if (typeof switchShopSubTab === 'function') {
+    switchShopSubTab('shop-abhazband', abhazBtn || undefined);
+  }
+  if (typeof initKitOrderApp === 'function') {
+    initKitOrderApp();
+  }
+}
+
+function renderCabinetKitTab() {
+  const box = document.getElementById('cab-kit');
+  if (!box) return;
+
+  const p = cabinetState.profile || {};
+  const savedMeas = (p.body_measurements && typeof p.body_measurements === 'object') ? p.body_measurements : {};
+  const measKeys = ['head', '1', '2', '3', '4', '5', '6', '7', '8', '9'].filter(k => savedMeas[k]);
+
+  const measHtml = measKeys.length > 0 ? `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px;">
+      ${measKeys.map(k => {
+        const meta = KIT_APP_MEAS[k];
+        return `
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:7px 9px;display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:11px;color:#94a3b8;">${meta ? meta.short : k}</span>
+            <b style="font-size:12px;color:#fff;">${_escHtmlCab(savedMeas[k])} см</b>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  ` : `
+    <p style="font-size:12px;color:#94a3b8;margin:0 0 12px 0;line-height:1.4;">
+      Замеры пока не сохранены. Заполни их один раз при заказе формы — они автоматически подтянутся и в боте, и в мини-аппе.
+    </p>
+  `;
+
+  const orders = cabinetState.kitOrders || [];
+  const ordersHtml = orders.length > 0 ? orders.map(ord => {
+    const stMeta = KIT_STATUS_META[ord.status] || { label: ord.status || 'Новый', color: '#38bdf8' };
+    const itemKeys = _parseJsonArraySafe(ord.items, []);
+    const itemNames = itemKeys.map(k => {
+      const it = KIT_APP_ITEMS.find(x => x.key === k);
+      return it ? `${it.emoji} ${it.label}` : k;
+    }).join(', ');
+    return `
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <b style="font-size:13px;color:#fff;">Заказ #${ord.id} • ${_fmtDateShortRu(ord.created_at)}</b>
+          <span style="font-size:10px;font-weight:700;color:${stMeta.color};">${stMeta.label}</span>
+        </div>
+        <div style="font-size:12px;color:#cbd5e1;margin-bottom:4px;">${_escHtmlCab(itemNames || 'Клубная форма')}</div>
+        <div style="font-size:12px;color:#4cd964;font-weight:700;">
+          💰 ${Number(ord.final_total || 0).toLocaleString('ru-RU')} ₽
+          ${Number(ord.discount_pct || 0) > 0 ? `<span style="color:#94a3b8;font-weight:400;font-size:11px;"> (скидка −${ord.discount_pct}%)</span>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('') : `
+    <p style="font-size:12px;color:#94a3b8;margin:0;">Оформленных заказов велоформы пока нет.</p>
+  `;
+
+  box.innerHTML = `
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;font-size:15px;color:#fff;">📏 Мои замеры</h3>
+        <span style="font-size:11px;color:#38bdf8;">${measKeys.length > 0 ? `${measKeys.length} точек` : 'Не заполнены'}</span>
+      </div>
+      ${measHtml}
+      <button onclick="jumpToKitFormFromCabinet()" class="btn" style="width:100%;padding:10px 0;font-size:13px;">
+        ${measKeys.length > 0 ? '👕 Заказать форму / Обновить замеры' : '👕 Заполнить замеры и заказать форму'}
+      </button>
+    </div>
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:14px;">
+      <h3 style="margin:0 0 10px 0;font-size:15px;color:#fff;">📦 Мои заказы экипировки</h3>
+      ${ordersHtml}
+    </div>
+  `;
+}
+
+function renderCabinetSettingsTab() {
+  const box = document.getElementById('cab-settings');
+  if (!box) return;
+
+  const p = cabinetState.profile || {};
+  const u = _getCabinetUser();
+  const curName = (p.first_name || u.first_name || '').trim();
+  const curReg = p.region || 'sochi_abhazia';
+  const curProfs = _parseJsonArraySafe(p.riding_profiles, ['road', 'gravel']);
+  const dgEnabled = (p.digest_enabled !== false);
+  const dgHour = Number(p.digest_hour || 10);
+  const dgTopics = _parseJsonArraySafe(p.digest_topics, ['road', 'gravel', 'local_clubs', 'online', 'tech']);
+
+  const regBtns = CABINET_REGIONS.map(r => {
+    const act = r.key === curReg;
+    return `<button onclick="setCabinetRegion('${r.key}')" style="padding:8px 10px;border-radius:9px;font-size:12px;font-weight:${act ? '700' : '500'};cursor:pointer;text-align:left;background:${act ? 'rgba(56,189,248,0.16)' : '#0f172a'};color:${act ? '#38bdf8' : '#cbd5e1'};border:1px solid ${act ? '#38bdf8' : '#334155'};">${act ? '✅ ' : ''}${r.label}</button>`;
+  }).join('');
+
+  const profBtns = CABINET_PROFILES.map(pr => {
+    const act = curProfs.includes(pr.key);
+    return `<button onclick="toggleCabinetProfile('${pr.key}')" style="flex:1;padding:8px 6px;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;background:${act ? 'rgba(56,189,248,0.16)' : '#0f172a'};color:${act ? '#38bdf8' : '#94a3b8'};border:1px solid ${act ? '#38bdf8' : '#334155'};">${act ? '✅ ' : ''}${pr.label}</button>`;
+  }).join('');
+
+  const hourBtns = CABINET_DIGEST_HOURS.map(h => {
+    const act = h === dgHour;
+    return `<button onclick="setCabinetDigestHour(${h})" style="flex:1;padding:7px 4px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;background:${act ? '#38bdf8' : '#0f172a'};color:${act ? '#0f172a' : '#cbd5e1'};border:1px solid ${act ? '#38bdf8' : '#334155'};">${String(h).padStart(2, '0')}:00</button>`;
+  }).join('');
+
+  const topicBtns = CABINET_DIGEST_TOPICS.map(t => {
+    const act = dgTopics.includes(t.key);
+    return `<button onclick="toggleCabinetDigestTopic('${t.key}')" style="padding:7px 9px;border-radius:8px;font-size:11px;font-weight:600;cursor:pointer;text-align:left;background:${act ? 'rgba(16,185,129,0.15)' : '#0f172a'};color:${act ? '#4cd964' : '#94a3b8'};border:1px solid ${act ? '#10b981' : '#334155'};">${act ? '✅ ' : '⬜ '}${t.label}</button>`;
+  }).join('');
+
+  box.innerHTML = `
+    ${cabinetState.saveToast ? `<div style="background:rgba(16,185,129,0.16);border:1px solid #10b981;color:#4cd964;border-radius:10px;padding:8px 12px;font-size:12px;font-weight:700;margin-bottom:10px;">${_escHtmlCab(cabinetState.saveToast)}</div>` : ''}
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">👤 Имя и профиль</div>
+      <div style="display:flex;gap:8px;margin-bottom:12px;">
+        <input id="cab-name-input" type="text" maxlength="35" value="${_escHtmlCab(curName)}" placeholder="Твоё имя"
+          style="flex:1;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:9px;padding:8px 10px;font-size:13px;outline:none;">
+        <button onclick="saveCabinetName()" class="btn" style="width:auto;padding:8px 14px;font-size:12px;">Сохранить</button>
+      </div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">🚴 Дисциплины:</div>
+      <div style="display:flex;gap:6px;margin-bottom:12px;">${profBtns}</div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">📍 Основной регион:</div>
+      <div style="display:grid;grid-template-columns:1fr;gap:6px;">${regBtns}</div>
+    </div>
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:13px;font-weight:700;color:#fff;">📰 Персональный велодайджест</span>
+        <label class="switch">
+          <input type="checkbox" ${dgEnabled ? 'checked' : ''} onchange="toggleCabinetDigestEnabled(this.checked)">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">⏰ Час доставки (МСК):</div>
+      <div style="display:flex;gap:5px;margin-bottom:12px;">${hourBtns}</div>
+
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">📌 Рубрики:</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">${topicBtns}</div>
+    </div>
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:14px;">
+      <div style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">🤖 Инструменты в чате с ботом</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px;text-align:center;">
+          <div style="font-size:11px;color:#94a3b8;">🔔 Напоминания</div>
+          <div style="font-size:16px;font-weight:800;color:#fff;margin-top:2px;">${cabinetState.counts.reminders}</div>
+        </div>
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px;text-align:center;">
+          <div style="font-size:11px;color:#94a3b8;">🤝 Попутчики</div>
+          <div style="font-size:16px;font-weight:800;color:#fff;margin-top:2px;">${cabinetState.counts.buddies}</div>
+        </div>
+      </div>
+      <a href="https://t.me/AbhazBand_bot" target="_blank" class="btn btn-secondary" style="display:block;text-align:center;padding:10px 0;font-size:12px;text-decoration:none;">💬 Открыть чат с @AbhazBand_bot</a>
+    </div>
+  `;
+}
+
+function _showCabToast(msg) {
+  cabinetState.saveToast = msg;
+  renderCabinetSettingsTab();
+  setTimeout(() => {
+    cabinetState.saveToast = '';
+    if (cabinetState.activeSubTab === 'cab-settings') renderCabinetSettingsTab();
+  }, 2200);
+}
+
+async function _patchCabinetField(fields, toastMsg) {
+  if (!cabinetState.profile) cabinetState.profile = {};
+  Object.assign(cabinetState.profile, fields);
+  renderCabinetHeader();
+  renderCabinetSettingsTab();
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch (e) {}
+  }
+  if (cabinetState.userId && typeof updateUserProfile === 'function') {
+    const res = await updateUserProfile(cabinetState.userId, fields);
+    if (res && res.ok && toastMsg) _showCabToast(toastMsg);
+  }
+}
+
+async function saveCabinetName() {
+  const inp = document.getElementById('cab-name-input');
+  if (!inp) return;
+  const val = inp.value.trim();
+  if (val.length < 2) {
+    _showCabToast('⚠️ Введи имя от 2 символов');
+    return;
+  }
+  await _patchCabinetField({ first_name: val }, '✅ Имя синхронизировано с ботом');
+}
+
+async function setCabinetRegion(regKey) {
+  await _patchCabinetField({ region: regKey }, '📍 Регион обновлён');
+}
+
+async function toggleCabinetProfile(profKey) {
+  const cur = _parseJsonArraySafe(cabinetState.profile?.riding_profiles, ['road', 'gravel']).slice();
+  const idx = cur.indexOf(profKey);
+  if (idx >= 0) {
+    if (cur.length <= 1) return;
+    cur.splice(idx, 1);
+  } else {
+    cur.push(profKey);
+  }
+  await _patchCabinetField({ riding_profiles: cur }, '🚴 Профиль обновлён');
+}
+
+async function toggleCabinetDigestEnabled(isEnabled) {
+  await _patchCabinetField({ digest_enabled: !!isEnabled }, isEnabled ? '🔔 Дайджест включён' : '🔕 Дайджест отключён');
+}
+
+async function setCabinetDigestHour(hour) {
+  await _patchCabinetField({ digest_hour: Number(hour), digest_enabled: true }, `⏰ Доставка в ${String(hour).padStart(2, '0')}:00 МСК`);
+}
+
+async function toggleCabinetDigestTopic(topicKey) {
+  const cur = _parseJsonArraySafe(cabinetState.profile?.digest_topics, ['road', 'gravel']).slice();
+  const idx = cur.indexOf(topicKey);
+  if (idx >= 0) {
+    cur.splice(idx, 1);
+  } else {
+    cur.push(topicKey);
+  }
+  await _patchCabinetField({ digest_topics: cur }, '📰 Рубрики сохранены');
+}
+
+function openBonusHistoryModal() {
+  const modal = document.getElementById('bonus-sheet-modal');
+  const overlay = document.getElementById('bonus-sheet-overlay');
+  if (!modal || !overlay) return;
+
+  const bal = Number(cabinetState.profile?.bonus_balance || 0);
+  const txs = cabinetState.bonusTxs || [];
+  const txsHtml = txs.length > 0 ? txs.map(tx => {
+    const amt = Number(tx.amount || 0);
+    const sign = amt >= 0 ? `+${amt.toLocaleString('ru-RU')}` : `−${Math.abs(amt).toLocaleString('ru-RU')}`;
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#0f172a;border:1px solid #334155;border-radius:9px;margin-bottom:6px;">
+        <div style="padding-right:8px;">
+          <div style="font-size:12px;color:#fff;">${_escHtmlCab(tx.note || 'Операция')}</div>
+          <div style="font-size:10px;color:#94a3b8;">${_fmtDateShortRu(tx.created_at)}</div>
+        </div>
+        <b style="font-size:13px;color:${amt >= 0 ? '#4cd964' : '#ef4444'};white-space:nowrap;">${sign} ₽</b>
+      </div>
+    `;
+  }).join('') : `<p style="font-size:12px;color:#94a3b8;">Операций по бонусному счёту пока нет.</p>`;
+
+  modal.innerHTML = `
+    <div class="bottom-sheet-handle"></div>
+    <div class="sheet-top-nav">
+      <button class="sheet-back-btn" onclick="closeBonusHistoryModal()"><span>‹</span> Назад в кабинет</button>
+      <button class="sheet-close-btn" onclick="closeBonusHistoryModal()">✕</button>
+    </div>
+    <h3 class="sheet-title" style="margin-bottom:6px;">💰 Бонусный счёт</h3>
+    <div style="font-size:24px;font-weight:800;color:#4cd964;margin-bottom:10px;">${bal.toLocaleString('ru-RU')} ₽</div>
+    <p style="font-size:12px;color:#cbd5e1;line-height:1.4;margin:0 0 14px 0;">
+      1 бонус = 1 ₽. Бонусами можно оплатить часть стоимости кемпа Abhaz Band, клубного мерча «Велоуют» или подбора велосипеда в LifeRideLife.
+    </p>
+    <div class="sheet-section-title">📜 История операций</div>
+    <div style="margin-bottom:16px;">${txsHtml}</div>
+  `;
+
+  overlay.classList.add('active');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeBonusHistoryModal(event) {
+  if (event && event.target && event.target.closest('#bonus-sheet-modal') && !event.target.closest('.sheet-back-btn') && !event.target.closest('.sheet-close-btn')) {
+    return;
+  }
+  const overlay = document.getElementById('bonus-sheet-overlay');
+  if (overlay) {
+    overlay.classList.remove('active');
+    document.body.style.overflow = '';
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => { initCabinetApp(); }, 180);
 });
