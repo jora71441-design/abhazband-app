@@ -2776,14 +2776,77 @@ async def digest_scheduler_loop():
         await asyncio.sleep(300)
 
 
+COLLECT_TOPIC_OPTIONS: List[Tuple[str, str]] = [
+    ("road", "🛣️ Шоссе"),
+    ("gravel", "🪨 Гравел"),
+    ("local_clubs", "📍 Клубы региона"),
+    ("online", "💻 Станок и Онлайн"),
+    ("nutrition", "🥗 Питание"),
+    ("tech_road", "⚙️ Железо: Шоссе"),
+    ("tech_gravel", "⚙️ Железо: Гравел"),
+    ("photo", "📸 Фото"),
+    ("deals", "🏷️ Акции и скидки"),
+]
+COLLECT_TOPIC_LABELS: Dict[str, str] = {k: lbl for k, lbl in COLLECT_TOPIC_OPTIONS}
+
+
+async def build_collect_menu_ui(session: ClientSession) -> Tuple[str, Dict[str, Any]]:
+    """Меню выборочного сбора источников по рубрикам (включая раздельные профили Железа)."""
+    sources = await aggregator.sb_list_sources(session, active_only=True)
+    auto_cnt = sum(1 for s in sources if (s.get("topic") or "").strip().lower() == "auto")
+
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [{"text": f"🚀 Собрать всё ({len(sources)} ист.)", "callback_data": "ag_collect_go:all"}],
+    ]
+    buf: List[Dict[str, Any]] = []
+    for key, label in COLLECT_TOPIC_OPTIONS:
+        prof_cnt = sum(
+            1 for s in sources
+            if (s.get("topic") or "").strip().lower() != "auto"
+            and aggregator._source_matches_topic_filter(s, key)
+        )
+        cnt_tag = f" ({prof_cnt})" if prof_cnt > 0 else ""
+        buf.append({"text": f"{label}{cnt_tag}", "callback_data": f"ag_collect_go:{key}"})
+        if len(buf) == 2:
+            kb_rows.append(buf)
+            buf = []
+    if buf:
+        kb_rows.append(buf)
+
+    kb_rows.append([
+        {"text": "📡 Источники", "callback_data": "ag_sources"},
+        {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+    ])
+    text = (
+        "🔄 <b>Выборочный сбор черновиков</b>\n\n"
+        f"• Всего активных источников: <b>{len(sources)}</b> (из них 🤖 auto: <b>{auto_cnt}</b>)\n"
+        "• При выборе одной рубрики бот проверит её профильные каналы и подхватит свежие посты из 🤖 auto-источников "
+        "через раздельный курсор (без потери других тем и без дублей).\n\n"
+        "<i>Выбери рубрику для сбора или запусти полный прогон:</i>"
+    )
+    return text, {"inline_keyboard": kb_rows}
+
+
 async def run_aggregator_and_notify(
     session: ClientSession,
     chat_id: int = ADMIN_ID,
     thread_id: Optional[int] = None,
     silent_if_empty: bool = False,
+    topic_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Запускает сбор постов из sources, индексирует события и присылает админу компактную сводку с кнопками черновиков."""
-    drafts, stats = await aggregator.collect_and_draft_all(session)
+    """Запускает сбор постов из sources (полный или по одной рубрике), индексирует события и присылает сводку."""
+    tf = (topic_filter or "").strip().lower() or None
+    drafts, stats = await aggregator.collect_and_draft_all(session, topic_filter=tf)
+    if stats.get("busy"):
+        if not silent_if_empty:
+            await send_message(
+                session,
+                chat_id,
+                "⏳ <b>Сбор источников уже идёт.</b> Подожди 15–20 секунд и попробуй снова.",
+                message_thread_id=thread_id,
+            )
+        return stats
+
     if not silent_if_empty or drafts or stats.get("errors") or stats.get("events_indexed"):
         published_today = await sb_get_today_published_keys(session) if drafts else set()
         err_block = ""
@@ -2797,19 +2860,20 @@ async def run_aggregator_and_notify(
             if drafts
             else ""
         )
+        scope_title = f" ({COLLECT_TOPIC_LABELS.get(tf, tf)})" if tf else ""
         summary = (
-            f"📡 <b>Сбор источников завершён</b>\n"
-            f"• Каналов проверено: <b>{stats['sources_total']}</b>\n"
+            f"📡 <b>Сбор источников завершён{html.escape(scope_title)}</b>\n"
+            f"• Источников проверено: <b>{stats['sources_total']}</b>\n"
             f"• Новых постов обработано: <b>{stats['new_posts']}</b>\n"
             f"• Собрано / обновлено черновиков: <b>{stats['drafts_created']}</b>\n"
             f"• Событий добавлено в индекс: <b>{stats.get('events_indexed', 0)}</b>"
             f"{err_block}{legend}"
         )
         wd_now = datetime.datetime.now(MSK_TZ).weekday()
-        today_only = [d for d in drafts if _is_draft_scheduled_for_day(d, wd_now)]
-        other_days_cnt = len(drafts) - len(today_only)
+        visible_drafts = drafts if tf else [d for d in drafts if _is_draft_scheduled_for_day(d, wd_now)]
+        other_days_cnt = len(drafts) - len(visible_drafts)
         kb_rows: List[List[Dict[str, Any]]] = []
-        for d in today_only[:15]:
+        for d in visible_drafts[:15]:
             d_id = int(d["id"])
             kb_rows.append([
                 {
@@ -2821,15 +2885,19 @@ async def run_aggregator_and_notify(
             kb_rows.append([
                 {"text": f"📂 Все черновики (ещё {other_days_cnt} на др. дни)", "callback_data": "ag_drafts_all"},
             ])
+        if tf and not drafts:
+            kb_rows.append([
+                {"text": f"🔁 Пересобрать: {COLLECT_TOPIC_LABELS.get(tf, tf)}", "callback_data": f"ag_reparse_topic:{tf}"},
+            ])
         if drafts:
             kb_rows.append([
-                {"text": "📝 На сегодня", "callback_data": "ag_drafts"},
-                {"text": "🗑 Пропустить все", "callback_data": "ag_skip_all_ask"},
+                {"text": "🔄 Собрать ещё тему", "callback_data": "ag_collect"},
+                {"text": "📝 Все черновики", "callback_data": "ag_drafts_all"},
             ])
         else:
             kb_rows.append([
+                {"text": "🔄 Выбрать другую тему", "callback_data": "ag_collect"},
                 {"text": "📝 Черновики", "callback_data": "ag_drafts"},
-                {"text": "🗓 Индекс событий", "callback_data": "mem_events"},
             ])
         await send_message(
             session,
@@ -6662,8 +6730,28 @@ async def handle_text(session: ClientSession, message: dict):
             return
 
         if text.startswith("/collect"):
-            await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
-            await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+            parts = text.split(maxsplit=1)
+            arg = parts[1].strip().lower() if len(parts) > 1 else ""
+            if not arg:
+                c_txt, c_kb = await build_collect_menu_ui(session)
+                await send_message(session, chat_id, c_txt, reply_markup=c_kb, message_thread_id=thread_id)
+                return
+            if arg == "all":
+                await send_message(session, chat_id, "⏳ Сканирую все источники и собираю черновики через Gemini…", message_thread_id=thread_id)
+                await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False, topic_filter=None)
+                return
+            if arg in COLLECT_TOPIC_LABELS:
+                lbl = COLLECT_TOPIC_LABELS[arg]
+                await send_message(session, chat_id, f"⏳ Собираю черновик по теме <b>{html.escape(lbl)}</b>…", message_thread_id=thread_id)
+                await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False, topic_filter=arg)
+                return
+            valid_keys = ", ".join(f"<code>{k}</code>" for k, _ in COLLECT_TOPIC_OPTIONS)
+            await send_message(
+                session,
+                chat_id,
+                f"⚠️ Неизвестная тема <code>{html.escape(arg)}</code>.\nДоступны: <code>all</code>, {valid_keys}",
+                message_thread_id=thread_id,
+            )
             return
 
         if text.startswith("/reparse"):
@@ -9338,9 +9426,57 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data == "ag_collect":
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Запускаю сбор…"})
-        await send_message(session, chat_id, "⏳ Сканирую каналы и собираю черновики через Gemini…", message_thread_id=thread_id)
-        await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False)
+        c_txt, c_kb = await build_collect_menu_ui(session)
+        await edit_message(session, chat_id, msg_id, c_txt, c_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_collect_go:"):
+        target_key = data.split(":", 1)[1].strip().lower()
+        if aggregator.is_collect_running():
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "⏳ Сбор уже идёт, подожди 15–20 сек.", "show_alert": True},
+            )
+            return
+        if target_key == "all":
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Запускаю полный сбор…"})
+            await send_message(session, chat_id, "⏳ Сканирую все источники и собираю черновики через Gemini…", message_thread_id=thread_id)
+            await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False, topic_filter=None)
+            return
+        if target_key in COLLECT_TOPIC_LABELS:
+            lbl = COLLECT_TOPIC_LABELS[target_key]
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Собираю: {lbl}"})
+            await send_message(session, chat_id, f"⏳ Собираю черновик по теме <b>{html.escape(lbl)}</b>…", message_thread_id=thread_id)
+            await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False, topic_filter=target_key)
+            return
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Неизвестная рубрика"})
+        return
+    elif user_id == ADMIN_ID and data.startswith("ag_reparse_topic:"):
+        target_key = data.split(":", 1)[1].strip().lower()
+        if target_key not in COLLECT_TOPIC_LABELS:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Неизвестная рубрика"})
+            return
+        if aggregator.is_collect_running():
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": "⏳ Сбор уже идёт, подожди 15–20 сек.", "show_alert": True},
+            )
+            return
+        lbl = COLLECT_TOPIC_LABELS[target_key]
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Сбрасываю курсоры: {lbl}"})
+        ok_rst, rst_cnt = await aggregator.sb_reset_topic_cursors(session, target_key)
+        if not ok_rst:
+            await send_message(session, chat_id, "⚠️ Не удалось сбросить курсоры по теме.", message_thread_id=thread_id)
+            return
+        await send_message(
+            session,
+            chat_id,
+            f"⏳ Курсоры по теме <b>{html.escape(lbl)}</b> сброшены ({rst_cnt} ист.). Запускаю пересбор…",
+            message_thread_id=thread_id,
+        )
+        await run_aggregator_and_notify(session, chat_id=chat_id, thread_id=thread_id, silent_if_empty=False, topic_filter=target_key)
         return
     elif user_id == ADMIN_ID and data == "ag_reparse_ask":
         await edit_message(
