@@ -361,6 +361,43 @@ BUDDY_DISC_META: Dict[str, Tuple[str, str]] = {
 PENDING_PROFILE_NAME: Dict[int, Dict[str, Any]] = {}
 PROFILE_NAME_TTL_SEC = 900.0  # 15 минут
 WELCOME_BONUS_AMOUNT = 1000
+BDAY_BONUS_CODE = "bday_2026_1888"
+BDAY_BONUS_AMOUNT = 1888
+BDAY_BONUS_EXPIRES_DAYS = 365
+BDAY_PROMO_END_MSK = datetime.datetime(2026, 12, 13, 23, 59, 59, tzinfo=MSK_TZ)
+BDAY_CLAIMED_CACHE: set = set()
+
+
+def is_bday_promo_active() -> bool:
+    return datetime.datetime.now(MSK_TZ) <= BDAY_PROMO_END_MSK
+
+
+async def grant_bday_bonus_if_eligible(
+    session: ClientSession,
+    user_id: int,
+) -> Tuple[bool, int, str]:
+    """Однократно начисляет праздничный подарок +1 888 ₽ сроком на 1 год (365 дней)."""
+    uid = int(user_id)
+    if not is_bday_promo_active():
+        cur = await aggregator.sb_get_bonus_balance(session, uid)
+        return False, cur, "expired"
+    if uid in BDAY_CLAIMED_CACHE or await aggregator.sb_has_bonus_code(session, uid, BDAY_BONUS_CODE):
+        BDAY_CLAIMED_CACHE.add(uid)
+        cur = await aggregator.sb_get_bonus_balance(session, uid)
+        return False, cur, "already_granted"
+    BDAY_CLAIMED_CACHE.add(uid)
+    ok, new_bal, msg = await aggregator.sb_adjust_bonus(
+        session=session,
+        user_id=uid,
+        amount=BDAY_BONUS_AMOUNT,
+        note="Подарок на день рождения Кирилла (Abhaz Band) — действует 1 год",
+        code=BDAY_BONUS_CODE,
+        expires_days=BDAY_BONUS_EXPIRES_DAYS,
+        allow_negative=False,
+    )
+    if not ok and msg != "already_granted":
+        BDAY_CLAIMED_CACHE.discard(uid)
+    return ok, new_bal, msg
 
 
 
@@ -3617,7 +3654,7 @@ def get_invite_friend_ui():
     return text, markup
 
 
-def get_overview_ui(user_name: Optional[str] = None):
+def get_overview_ui(user_name: Optional[str] = None, show_bday_btn: bool = False):
     cur_y, cur_m = get_allowed_months()[0]
     clean_n = _clean_display_name(user_name)
     header_line = (
@@ -3636,8 +3673,10 @@ def get_overview_ui(user_name: Optional[str] = None):
         "<b>Abhaz Band Hub</b> (кнопка <b>«Экосистема»</b> внизу слева).\n\n"
         "<i>А если удобнее кнопками — всё под рукой ниже 👇</i>"
     )
-    markup = {
-        "inline_keyboard": [
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if show_bday_btn and is_bday_promo_active():
+        kb_rows.append([{"text": f"🎂 Забрать подарок +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽", "callback_data": "claim_bday_1888"}])
+    kb_rows.extend([
             [
                 {"text": "⚡ Спросить помощника", "callback_data": "ai_menu"},
                 {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
@@ -3657,8 +3696,8 @@ def get_overview_ui(user_name: Optional[str] = None):
             [
                 {"text": "💬 Вопрос организатору (@Piti4)", "url": "https://t.me/Piti4"},
             ],
-        ]
-    }
+    ])
+    markup = {"inline_keyboard": kb_rows}
     return text, markup
 
 
@@ -5187,7 +5226,12 @@ def get_onboarding_step1_ui(suggested_name: str = "") -> Tuple[str, Dict[str, An
     text = (
         "👋 <b>Привет! Я помощник Abhaz Band Hub.</b>\n"
         "Давай познакомимся за 15 секунд — так я сразу настроюсь под твой город, "
-        "стиль катания и вело-погоду, а после знакомства начислю <b>+1 000 ₽</b> на твой бонусный счёт в Личном кабинете!\n\n"
+        + (
+            f"стиль катания и вело-погоду, а в честь дня рождения подарю <b>+{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽</b> на целый год на твой бонусный счёт!\n\n"
+            if is_bday_promo_active()
+            else "стиль катания и вело-погоду, а после знакомства начислю <b>+1 000 ₽</b> на твой бонусный счёт в Личном кабинете!\n\n"
+        )
+        + 
         "<b>Шаг 1 из 4 — Как тебя называть?</b>\n"
         f"{hint}"
     )
@@ -6939,6 +6983,42 @@ async def handle_text(session: ClientSession, message: dict):
             t_calc, m_calc = nutrition.get_step1_format_ui()
             await send_message(session, chat_id, t_calc, reply_markup=m_calc, message_thread_id=thread_id)
             return
+        if text.startswith("/start") and payload.lower() in ("bday", "bday2026", "birthday", "gift"):
+            ok_bd, new_bal, bd_status = await grant_bday_bonus_if_eligible(session, user_id)
+            sub_bd = await sb_get_subscriber(session, user_id)
+            uname_bd = _get_user_display_name(sub_bd, user)
+            hi_bd = f"{html.escape(uname_bd)}, с" if uname_bd else "С"
+            need_ob = bool(sub_bd and not sub_bd.get("onboarding_done", False))
+            kb_bd: List[List[Dict[str, Any]]] = []
+            if need_ob:
+                kb_bd.append([{"text": "👋 Настроить город и интересы (15 сек)", "callback_data": "pf_claim_ob"}])
+            kb_bd.append([
+                {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
+                {"text": "🚀 Abhaz Band Hub", "web_app": {"url": f"{MINIAPP_URL}/"}},
+            ])
+            kb_bd.append([{"text": "🏠 Главное меню", "callback_data": "nav_overview"}])
+            if ok_bd:
+                msg_bd = (
+                    f"🎂 <b>Подарок +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽ зачислен на твой счёт!</b>\n\n"
+                    f"{hi_bd}пасибо, что ты с <b>Abhaz Band</b>!\n"
+                    f"• 💰 Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
+                    f"• ⏳ Срок действия подарка: <b>1 год (365 дней)</b>\n"
+                    f"• 🚴 Можно потратить на любые события клуба — от гонок и Social Rides до кэмпов (и на подбор велосипеда в LifeRideLife).\n\n"
+                    "<i>Загляни в Личный кабинет или открой мини-апп Abhaz Band Hub ниже 👇</i>"
+                )
+            elif bd_status == "already_granted":
+                msg_bd = (
+                    f"🎂 <b>Ты уже забрал праздничные +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽!</b>\n\n"
+                    f"• 💰 Твой текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
+                    "• ⏳ Бонусы действуют целый год на любые события <b>Abhaz Band</b>."
+                )
+            else:
+                msg_bd = (
+                    "⏰ <b>Праздничная акция на 1 888 ₽ уже завершилась.</b>\n\n"
+                    f"• 💰 Твой текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>"
+                )
+            await send_message(session, chat_id, msg_bd, reply_markup={"inline_keyboard": kb_bd}, message_thread_id=thread_id)
+            return
         if text.startswith("/start") and payload in ("kit", "form", "forma", "equip"):
             sub_k = await sb_get_subscriber(session, user_id)
             disc_k = int((sub_k or {}).get("club_discount_pct") or 0)
@@ -7018,7 +7098,10 @@ async def handle_text(session: ClientSession, message: dict):
                 PENDING_ONBOARDING_NAME[user_id] = {"ts": time.monotonic(), "chat_id": chat_id}
                 await send_message(session, chat_id, t_ob, reply_markup=m_ob, message_thread_id=thread_id)
                 return
-        text_ui, markup = get_overview_ui(_get_user_display_name(sub_now, user))
+        show_bday = False
+        if is_bday_promo_active() and user_id:
+            show_bday = not (user_id in BDAY_CLAIMED_CACHE or await aggregator.sb_has_bonus_code(session, user_id, BDAY_BONUS_CODE))
+        text_ui, markup = get_overview_ui(_get_user_display_name(sub_now, user), show_bday_btn=show_bday)
         await send_message(session, chat_id, text_ui, reply_markup=markup, message_thread_id=thread_id)
         return
 
@@ -7165,11 +7248,51 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     if data == "nav_overview":
         is_private_cb = (msg.get("chat", {}).get("type") == "private")
         uname_ov = None
+        show_bday_ov = False
         if is_private_cb and user_id:
             sub_ov = await sb_get_subscriber(session, user_id)
             uname_ov = _get_user_display_name(sub_ov, user)
-        t, m = get_overview_ui(uname_ov)
+            if is_bday_promo_active():
+                show_bday_ov = not (user_id in BDAY_CLAIMED_CACHE or await aggregator.sb_has_bonus_code(session, user_id, BDAY_BONUS_CODE))
+        t, m = get_overview_ui(uname_ov, show_bday_btn=show_bday_ov)
         await edit_message(session, chat_id, msg_id, t, m)
+    elif data == "claim_bday_1888":
+        await sb_ensure_subscriber(session, user)
+        ok_bd, new_bal, bd_status = await grant_bday_bonus_if_eligible(session, user_id)
+        kb_bd = {
+            "inline_keyboard": [
+                [
+                    {"text": "👤 Личный кабинет", "callback_data": "pf_home"},
+                    {"text": "🚀 Abhaz Band Hub", "web_app": {"url": f"{MINIAPP_URL}/"}},
+                ],
+                [{"text": "🏠 Главное меню", "callback_data": "nav_overview"}],
+            ]
+        }
+        if ok_bd:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"🎂 <b>Подарок +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽ зачислен на твой счёт!</b>\n\n"
+                f"• 💰 Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
+                f"• ⏳ Срок действия подарка: <b>1 год (365 дней)</b>\n"
+                "• 🚴 Можно потратить на любые события <b>Abhaz Band</b> — от гонок до кэмпов (и на подбор в LifeRideLife).",
+                kb_bd,
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"🎂 +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽ начислены!"})
+        elif bd_status == "already_granted":
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"🎂 <b>Ты уже забрал праздничные +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽!</b>\n\n"
+                f"• 💰 Твой текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>",
+                kb_bd,
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Подарок уже на твоём счёте!"})
+        else:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Акция уже завершилась.", "show_alert": True})
+        return
     elif data == "nav_invite":
         t, m = get_invite_friend_ui()
         await edit_message(session, chat_id, msg_id, t, m)
@@ -8826,17 +8949,28 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             await sb_update_subscriber(session, user_id, {"digest_enabled": True, "digest_hour": int(choice), "onboarding_done": True})
         else:
             await sb_update_subscriber(session, user_id, {"onboarding_done": True})
-        granted, new_bal, _ = await aggregator.sb_grant_welcome_bonus(
-            session,
-            user_id,
-            WELCOME_BONUS_AMOUNT,
-            expires_days=90,
-        )
+        if is_bday_promo_active():
+            granted, new_bal, _ = await grant_bday_bonus_if_eligible(session, user_id)
+            awarded_amt = BDAY_BONUS_AMOUNT
+            awarded_note = " (действует 1 год)"
+        else:
+            has_bday = await aggregator.sb_has_bonus_code(session, user_id, BDAY_BONUS_CODE)
+            if has_bday:
+                granted, new_bal = False, await aggregator.sb_get_bonus_balance(session, user_id)
+            else:
+                granted, new_bal, _ = await aggregator.sb_grant_welcome_bonus(
+                    session,
+                    user_id,
+                    WELCOME_BONUS_AMOUNT,
+                    expires_days=90,
+                )
+            awarded_amt = WELCOME_BONUS_AMOUNT
+            awarded_note = ""
         uname_ob = _get_user_display_name(sub, user)
-        t_ov, m_ov = get_overview_ui(uname_ob)
+        t_ov, m_ov = get_overview_ui(uname_ob, show_bday_btn=False)
         done_name = f", {html.escape(uname_ob)}" if uname_ob else ""
         bonus_line = (
-            f"🎁 <b>На твой бонусный счёт начислено +{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽!</b> "
+            f"🎁 <b>На твой бонусный счёт начислено +{_fmt_rub(awarded_amt)} ₽{awarded_note}!</b> "
             f"(Баланс: {_fmt_rub(new_bal)} ₽ — смотри в «👤 Личный кабинет»)\n\n"
             if granted
             else ""
@@ -8851,7 +8985,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(
             session,
             "answerCallbackQuery",
-            {"callback_query_id": cb_id, "text": "🎁 +1 000 ₽ начислены!" if granted else "Настройки сохранены!"},
+            {"callback_query_id": cb_id, "text": f"🎁 +{_fmt_rub(awarded_amt)} ₽ начислены!" if granted else "Настройки сохранены!"},
         )
         return
     elif data == "dg_latest":
