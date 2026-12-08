@@ -183,7 +183,7 @@ async def sb_reset_all_cursors(session: ClientSession) -> Tuple[bool, str]:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
     url = f"{SUPABASE_URL}/rest/v1/sources?is_active=eq.true"
     try:
-        async with session.patch(url, headers=_sb_headers(), json={"last_post_id": 0}, timeout=15) as resp:
+        async with session.patch(url, headers=_sb_headers(), json={"last_post_id": 0, "topic_cursors": {}}, timeout=15) as resp:
             if resp.status in (200, 204):
                 return True, "OK"
             txt = await resp.text()
@@ -287,6 +287,102 @@ async def sb_update_source_last_post(session: ClientSession, source_id: int, las
     except Exception as exc:
         logging.warning(f"sb_update_source_last_post error: {exc}")
         return False
+
+
+COLLECT_LOCK = asyncio.Lock()
+EVENT_RELEVANT_TOPICS = {"local_clubs", "online", "road", "gravel"}
+
+
+def is_collect_running() -> bool:
+    return COLLECT_LOCK.locked()
+
+
+def _parse_topic_cursors(raw_cursors: Any) -> Dict[str, int]:
+    if isinstance(raw_cursors, dict):
+        out: Dict[str, int] = {}
+        for k, v in raw_cursors.items():
+            try:
+                out[str(k).strip().lower()] = int(v)
+            except (TypeError, ValueError):
+                pass
+        return out
+    if isinstance(raw_cursors, str):
+        try:
+            parsed = json.loads(raw_cursors)
+            if isinstance(parsed, dict):
+                return _parse_topic_cursors(parsed)
+        except Exception:
+            pass
+    return {}
+
+
+async def sb_update_source_topic_cursor(
+    session: ClientSession,
+    source_id: int,
+    topic_key: str,
+    post_id: int,
+    existing_cursors: Optional[Dict[str, int]] = None,
+) -> bool:
+    """Обновляет отдельный курсор topic_cursors[topic_key] у auto-источника, не сдвигая общий last_post_id."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    merged = dict(existing_cursors or {})
+    t_key = str(topic_key or "").strip().lower()
+    if not t_key:
+        return False
+    merged[t_key] = max(int(merged.get(t_key, 0)), int(post_id))
+    url = f"{SUPABASE_URL}/rest/v1/sources?id=eq.{int(source_id)}"
+    try:
+        async with session.patch(
+            url,
+            headers=_sb_headers(),
+            json={"topic_cursors": merged},
+            timeout=15,
+        ) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_update_source_topic_cursor error: {exc}")
+        return False
+
+
+def _source_matches_topic_filter(src: dict, topic_filter: str) -> bool:
+    """Проверяет, относится ли профильный источник (не auto) к выбранному фильтру рубрики."""
+    st = (src.get("topic") or "").strip().lower()
+    sr = (src.get("region") or "all").strip().lower()
+    tf = (topic_filter or "").strip().lower()
+    if tf == "tech_road":
+        return st == "tech" and sr in ("road", "all")
+    if tf == "tech_gravel":
+        return st == "tech" and sr in ("gravel", "all")
+    return st == tf
+
+
+async def sb_reset_topic_cursors(session: ClientSession, topic_filter: str) -> Tuple[bool, int]:
+    """Сбрасывает курсоры только для выбранной темы (last_post_id у профильных и topic_cursors[tf] у auto)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, 0
+    tf = (topic_filter or "").strip().lower()
+    sources = await sb_list_sources(session, active_only=True)
+    reset_cnt = 0
+    for src in sources:
+        sid = int(src["id"])
+        st = (src.get("topic") or "").strip().lower()
+        if st == "auto":
+            cur_map = _parse_topic_cursors(src.get("topic_cursors"))
+            if tf in cur_map and cur_map[tf] != 0:
+                cur_map[tf] = 0
+                url = f"{SUPABASE_URL}/rest/v1/sources?id=eq.{sid}"
+                try:
+                    async with session.patch(url, headers=_sb_headers(), json={"topic_cursors": cur_map}, timeout=15) as resp:
+                        if resp.status in (200, 204):
+                            reset_cnt += 1
+                except Exception:
+                    pass
+        elif _source_matches_topic_filter(src, tf):
+            ok = await sb_update_source_last_post(session, sid, 0)
+            if ok:
+                reset_cnt += 1
+    return True, reset_cnt
 
 
 async def sb_save_draft(
@@ -1063,6 +1159,8 @@ async def generate_multi_topic_drafts_with_gemini(
     region: str,
     posts: List[dict],
     source_briefs: Optional[Dict[str, str]] = None,
+    only_topic_filter: Optional[str] = None,
+    skip_topics: Optional[set] = None,
 ) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[str]]:
     """
     Автоматически раскладывает пачку постов по рубрикам (с авто-геолокацией для region='all')
@@ -1091,7 +1189,21 @@ async def generate_multi_topic_drafts_with_gemini(
         "Рубрика: Срочные акции и скидки (1–3 дня). Сюда отправляй ТОЛЬКО горячие скидки, флеш-сейлы и промокоды "
         "с ЯВНО коротким сроком действия 1–3 дня от сегодняшней даты (только сегодня, до завтра, на ближайшие выходные)."
     )
-    rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in multi_prompts.items())
+    allowed_target_keys: Optional[set] = None
+    if only_topic_filter:
+        tf = only_topic_filter.strip().lower()
+        if tf == "deals":
+            allowed_target_keys = {"deals", "deals_urgent"}
+        elif tf in multi_prompts:
+            allowed_target_keys = {tf}
+    active_prompts = {
+        k: v for k, v in multi_prompts.items()
+        if (allowed_target_keys is None or k in allowed_target_keys)
+        and (not skip_topics or k not in skip_topics)
+    }
+    if not active_prompts:
+        return {}, [], None
+    rubrics_desc = "\n".join(f'- "{k}": {v}' for k, v in active_prompts.items())
     is_global_bucket = (not region or region == "all")
     region_note = (
         "Регион источника: ОБЩИЙ / ФЕДЕРАЛЬНЫЙ (all) — посты могут относиться к разным городам России и Абхазии."
@@ -1188,7 +1300,7 @@ async def generate_multi_topic_drafts_with_gemini(
     raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
 
     result: Dict[str, str] = {}
-    allowed_base_keys = set(TOPIC_PROMPTS.keys()) | {"tech_road", "tech_gravel", "deals_urgent"}
+    allowed_base_keys = set(active_prompts.keys())
     for k, v in raw_drafts.items():
         if not isinstance(v, str) or not v.strip() or v.strip().upper() == "EMPTY":
             continue
@@ -1203,7 +1315,10 @@ async def generate_multi_topic_drafts_with_gemini(
         else:
             result[base_k] = cleaned
 
-    events_out = _normalize_extracted_events(raw_events, default_region=region or "all")
+    if only_topic_filter and only_topic_filter.strip().lower() not in EVENT_RELEVANT_TOPICS:
+        events_out = []
+    else:
+        events_out = _normalize_extracted_events(raw_events, default_region=region or "all")
     return result, events_out, None
 
 
@@ -1405,209 +1520,265 @@ def _chunk_posts(posts: List[dict], batch_size: int = GEMINI_BATCH_SIZE) -> List
         return []
     size = max(1, int(batch_size))
     return [posts[i : i + size] for i in range(0, len(posts), size)]
-async def collect_and_draft_all(session: ClientSession) -> Tuple[List[dict], Dict[str, Any]]:
-    """Сканирует все активные sources, группирует по (topic, region), собирает черновики и индексирует события."""
-    sources = await sb_list_sources(session, active_only=True)
-    stats: Dict[str, Any] = {
-        "sources_total": len(sources),
-        "new_posts": 0,
-        "drafts_created": 0,
-        "events_indexed": 0,
-        "errors": [],
-    }
-    if not sources:
-        return [], stats
+async def collect_and_draft_all(
+    session: ClientSession,
+    topic_filter: Optional[str] = None,
+) -> Tuple[List[dict], Dict[str, Any]]:
+    """
+    Сканирует активные sources, группирует по (topic, region), собирает черновики и индексирует события.
+    Если задан topic_filter (например 'nutrition', 'tech_road', 'tech_gravel', 'deals'),
+    собирает только профильные источники этой рубрики + auto-источники (с раздельными курсорами topic_cursors).
+    """
+    tf = (topic_filter or "").strip().lower() or None
+    if COLLECT_LOCK.locked():
+        return [], {
+            "busy": True,
+            "topic_filter": tf,
+            "sources_total": 0,
+            "new_posts": 0,
+            "drafts_created": 0,
+            "events_indexed": 0,
+            "errors": [],
+        }
 
-    grouped: Dict[Tuple[str, str], List[dict]] = {}
-    for src in sources:
-        ch_norm = normalize_channel(src.get("channel_username") or "")
-        # @liferidelife в рубрике tech используется только для нативной склейки с мировой тех-выжимкой
-        if ch_norm == "liferidelife" and src.get("topic") == "tech":
-            continue
-        key = (src["topic"], src.get("region") or "all")
-        grouped.setdefault(key, []).append(src)
+    async with COLLECT_LOCK:
+        all_sources = await sb_list_sources(session, active_only=True)
+        if tf:
+            sources = [
+                s for s in all_sources
+                if (s.get("topic") or "").strip().lower() == "auto"
+                or _source_matches_topic_filter(s, tf)
+            ]
+        else:
+            sources = all_sources
 
-    created_drafts: List[dict] = []
-    all_extracted_events: List[Dict[str, Any]] = []
+        stats: Dict[str, Any] = {
+            "busy": False,
+            "topic_filter": tf,
+            "sources_total": len(sources),
+            "new_posts": 0,
+            "drafts_created": 0,
+            "events_indexed": 0,
+            "errors": [],
+        }
+        if not sources:
+            return [], stats
 
-    for (topic, region), group_sources in grouped.items():
-        group_posts: List[dict] = []
-        updates_to_commit: List[Tuple[int, int]] = []
-        group_briefs: Dict[str, str] = {}
-        for s_item in group_sources:
-            cp = (s_item.get("custom_prompt") or "").strip()
-            if cp:
-                lbl_key = format_source_label(s_item.get("channel_username") or "", s_item.get("source_type") or "channel").lstrip("@")
-                group_briefs[lbl_key] = cp
-
-        for src in group_sources:
-            if src.get("source_type") == "chat":
-                posts, max_id, err = await sb_fetch_chat_posts(
-                    session,
-                    src["channel_username"],
-                    int(src.get("last_post_id") or 0),
-                )
-            elif src.get("source_type") == "rss":
-                posts, max_id, err = await fetch_rss_posts(
-                    session,
-                    src["channel_username"],
-                    int(src.get("last_post_id") or 0),
-                    topic,
-                )
-            else:
-                posts, max_id, err = await fetch_channel_posts(
-                    session,
-                    src["channel_username"],
-                    int(src.get("last_post_id") or 0),
-                    topic,
-                )
-            if err:
-                stats["errors"].append(err)
+        grouped: Dict[Tuple[str, str], List[dict]] = {}
+        for src in sources:
+            ch_norm = normalize_channel(src.get("channel_username") or "")
+            # @liferidelife в рубрике tech используется только для нативной склейки с мировой тех-выжимкой
+            if ch_norm == "liferidelife" and src.get("topic") == "tech":
                 continue
-            if max_id > int(src.get("last_post_id") or 0):
-                updates_to_commit.append((int(src["id"]), max_id))
-            group_posts.extend(posts)
+            key = (src["topic"], src.get("region") or "all")
+            grouped.setdefault(key, []).append(src)
 
-        if not group_posts:
-            for src_id, max_id in updates_to_commit:
-                await sb_update_source_last_post(session, src_id, max_id)
-            continue
+        created_drafts: List[dict] = []
+        all_extracted_events: List[Dict[str, Any]] = []
 
-        stats["new_posts"] += len(group_posts)
+        for (topic, region), group_sources in grouped.items():
+            group_posts: List[dict] = []
+            updates_to_commit: List[Tuple[int, int, Dict[str, int]]] = []
+            group_briefs: Dict[str, str] = {}
+            group_skip_topics: set = set()
+            for s_item in group_sources:
+                cp = (s_item.get("custom_prompt") or "").strip()
+                if cp:
+                    lbl_key = format_source_label(s_item.get("channel_username") or "", s_item.get("source_type") or "channel").lstrip("@")
+                    group_briefs[lbl_key] = cp
 
-        if topic == "auto":
-            batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
-            ok_batches = 0
-            any_drafts_in_group = False
-            for b_idx, batch_posts in enumerate(batches, 1):
-                multi_map, ev_list, gem_err = await generate_multi_topic_drafts_with_gemini(
-                    session, region, batch_posts, source_briefs=group_briefs
-                )
-                if gem_err:
-                    stats["errors"].append(f"auto/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
+            for src in group_sources:
+                base_cursor = int(src.get("last_post_id") or 0)
+                t_cursors = _parse_topic_cursors(src.get("topic_cursors"))
+                if topic == "auto" and tf:
+                    eff_cursor = max(base_cursor, int(t_cursors.get(tf, 0)))
+                else:
+                    eff_cursor = base_cursor
+
+                if src.get("source_type") == "chat":
+                    posts, max_id, err = await sb_fetch_chat_posts(
+                        session,
+                        src["channel_username"],
+                        eff_cursor,
+                    )
+                elif src.get("source_type") == "rss":
+                    posts, max_id, err = await fetch_rss_posts(
+                        session,
+                        src["channel_username"],
+                        eff_cursor,
+                        tf if (topic == "auto" and tf) else topic,
+                    )
+                else:
+                    posts, max_id, err = await fetch_channel_posts(
+                        session,
+                        src["channel_username"],
+                        eff_cursor,
+                        tf if (topic == "auto" and tf) else topic,
+                    )
+                if err:
+                    stats["errors"].append(err)
                     continue
-                ok_batches += 1
-                if ev_list:
-                    all_extracted_events.extend(ev_list)
-                if not multi_map:
-                    continue
-                any_drafts_in_group = True
-                for raw_sub_key, sub_text in multi_map.items():
-                    if ":" in raw_sub_key:
-                        sub_topic, explicit_reg = raw_sub_key.split(":", 1)
+                if max_id > eff_cursor:
+                    updates_to_commit.append((int(src["id"]), max_id, t_cursors))
+                if topic == "auto" and not tf and posts:
+                    # При общем сборе не дублируем темы, которые уже были собраны точечно до этого max_id
+                    for ck, cv in t_cursors.items():
+                        if cv >= max_id and max_id > 0:
+                            group_skip_topics.add(ck)
+                            if ck == "deals":
+                                group_skip_topics.add("deals_urgent")
+                group_posts.extend(posts)
+
+            async def _commit_cursors() -> None:
+                for src_id, max_id, t_cursors in updates_to_commit:
+                    if topic == "auto" and tf:
+                        await sb_update_source_topic_cursor(session, src_id, tf, max_id, existing_cursors=t_cursors)
                     else:
-                        sub_topic, explicit_reg = raw_sub_key, None
+                        await sb_update_source_last_post(session, src_id, max_id)
 
-                    if sub_topic in ("tech_road", "tech_gravel", "tech"):
-                        t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
-                        blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
-                        if blended:
-                            created_drafts.append(blended)
-                            stats["drafts_created"] += 1
+            if not group_posts:
+                await _commit_cursors()
+                continue
+
+            stats["new_posts"] += len(group_posts)
+
+            if topic == "auto":
+                batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
+                ok_batches = 0
+                any_drafts_in_group = False
+                for b_idx, batch_posts in enumerate(batches, 1):
+                    multi_map, ev_list, gem_err = await generate_multi_topic_drafts_with_gemini(
+                        session,
+                        region,
+                        batch_posts,
+                        source_briefs=group_briefs,
+                        only_topic_filter=tf,
+                        skip_topics=group_skip_topics if not tf else None,
+                    )
+                    if gem_err:
+                        stats["errors"].append(f"auto/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
+                        continue
+                    ok_batches += 1
+                    if ev_list:
+                        all_extracted_events.extend(ev_list)
+                    if not multi_map:
+                        continue
+                    any_drafts_in_group = True
+                    for raw_sub_key, sub_text in multi_map.items():
+                        if ":" in raw_sub_key:
+                            sub_topic, explicit_reg = raw_sub_key.split(":", 1)
                         else:
-                            saved = await sb_upsert_or_merge_draft(session, "tech", t_prof, sub_text)
-                            if saved:
-                                created_drafts.append(saved)
+                            sub_topic, explicit_reg = raw_sub_key, None
+
+                        if sub_topic in ("tech_road", "tech_gravel", "tech"):
+                            t_prof = "gravel" if sub_topic == "tech_gravel" else "road"
+                            blended, b_info = await blend_tech_digest_with_liferidelife(session, sub_text, profile=t_prof)
+                            if blended:
+                                created_drafts.append(blended)
                                 stats["drafts_created"] += 1
                             else:
-                                stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
+                                saved = await sb_upsert_or_merge_draft(session, "tech", t_prof, sub_text)
+                                if saved:
+                                    created_drafts.append(saved)
+                                    stats["drafts_created"] += 1
+                                else:
+                                    stats["errors"].append(f"tech/{t_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
+                            continue
+
+                        if sub_topic in REGIONAL_TOPICS:
+                            eff_region = explicit_reg if explicit_reg else (region or "all")
+                        else:
+                            eff_region = "all"
+
+                        saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
+                        if saved:
+                            created_drafts.append(saved)
+                            stats["drafts_created"] += 1
+                        else:
+                            stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
+                if ok_batches > 0:
+                    await _commit_cursors()
+                    if not any_drafts_in_group and not tf:
+                        stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
+                continue
+
+            if topic in ("local_clubs", "deals", "online"):
+                batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
+                ok_batches = 0
+                any_drafts_in_group = False
+                for b_idx, batch_posts in enumerate(batches, 1):
+                    reg_map, ev_list, gem_err = await generate_regional_split_and_events(
+                        session, topic, region, batch_posts, source_briefs=group_briefs
+                    )
+                    if gem_err:
+                        stats["errors"].append(f"{topic}/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
                         continue
+                    ok_batches += 1
+                    if ev_list and (not tf or tf in EVENT_RELEVANT_TOPICS):
+                        all_extracted_events.extend(ev_list)
+                    if not reg_map:
+                        continue
+                    any_drafts_in_group = True
+                    for r_key, r_text in reg_map.items():
+                        t_part, reg_part = r_key.split(":", 1) if ":" in r_key else (topic, region or "all")
+                        saved = await sb_upsert_or_merge_draft(session, t_part, reg_part, r_text)
+                        if saved:
+                            created_drafts.append(saved)
+                            stats["drafts_created"] += 1
+                        else:
+                            stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
+                if ok_batches > 0:
+                    await _commit_cursors()
+                    if not any_drafts_in_group:
+                        stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
+                continue
 
-                    if sub_topic in REGIONAL_TOPICS:
-                        eff_region = explicit_reg if explicit_reg else (region or "all")
-                    else:
-                        eff_region = "all"
+            draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
+            if gem_err:
+                stats["errors"].append(f"{topic}/{region}: {gem_err}")
+                continue
 
-                    saved = await sb_upsert_or_merge_draft(session, sub_topic, eff_region, sub_text)
-                    if saved:
-                        created_drafts.append(saved)
-                        stats["drafts_created"] += 1
-                    else:
-                        stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
-            if ok_batches > 0:
-                for src_id, max_id in updates_to_commit:
-                    await sb_update_source_last_post(session, src_id, max_id)
-                if not any_drafts_in_group:
-                    stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
-            continue
+            await _commit_cursors()
 
-        if topic in ("local_clubs", "deals", "online"):
-            batches = _chunk_posts(group_posts, GEMINI_BATCH_SIZE)
-            ok_batches = 0
-            any_drafts_in_group = False
-            for b_idx, batch_posts in enumerate(batches, 1):
-                reg_map, ev_list, gem_err = await generate_regional_split_and_events(
-                    session, topic, region, batch_posts, source_briefs=group_briefs
+            if draft_text == "EMPTY":
+                stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY — нет подходящих под рубрику)")
+            elif draft_text:
+                eff_tech_prof = (
+                    "road" if tf == "tech_road"
+                    else ("gravel" if tf == "tech_gravel" else (region if region in ("road", "gravel") else None))
                 )
-                if gem_err:
-                    stats["errors"].append(f"{topic}/{region} (пачка {b_idx}/{len(batches)}): {gem_err}")
-                    continue
-                ok_batches += 1
-                if ev_list:
-                    all_extracted_events.extend(ev_list)
-                if not reg_map:
-                    continue
-                any_drafts_in_group = True
-                for r_key, r_text in reg_map.items():
-                    t_part, reg_part = r_key.split(":", 1) if ":" in r_key else (topic, region or "all")
-                    saved = await sb_upsert_or_merge_draft(session, t_part, reg_part, r_text)
-                    if saved:
-                        created_drafts.append(saved)
+                if topic == "tech" and eff_tech_prof in ("road", "gravel"):
+                    blended, b_info = await blend_tech_digest_with_liferidelife(session, draft_text, profile=eff_tech_prof)
+                    if blended:
+                        created_drafts.append(blended)
                         stats["drafts_created"] += 1
                     else:
-                        stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
-            if ok_batches > 0:
-                for src_id, max_id in updates_to_commit:
-                    await sb_update_source_last_post(session, src_id, max_id)
-                if not any_drafts_in_group:
-                    stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
-            continue
-
-        draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
-        if gem_err:
-            stats["errors"].append(f"{topic}/{region}: {gem_err}")
-            continue
-
-        # Фиксируем last_post_id только после успешной обработки Gemini
-        for src_id, max_id in updates_to_commit:
-            await sb_update_source_last_post(session, src_id, max_id)
-
-        if draft_text == "EMPTY":
-            stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY — нет подходящих под рубрику)")
-        elif draft_text:
-            if topic == "tech" and region in ("road", "gravel"):
-                blended, b_info = await blend_tech_digest_with_liferidelife(session, draft_text, profile=region)
-                if blended:
-                    created_drafts.append(blended)
-                    stats["drafts_created"] += 1
+                        saved = await sb_upsert_or_merge_draft(session, topic, eff_tech_prof, draft_text)
+                        if saved:
+                            created_drafts.append(saved)
+                            stats["drafts_created"] += 1
+                        else:
+                            stats["errors"].append(f"{topic}/{eff_tech_prof}: {b_info.get('error') or 'ошибка сохранения черновика'}")
                 else:
                     saved = await sb_upsert_or_merge_draft(session, topic, region, draft_text)
                     if saved:
                         created_drafts.append(saved)
                         stats["drafts_created"] += 1
                     else:
-                        stats["errors"].append(f"{topic}/{region}: {b_info.get('error') or 'ошибка сохранения черновика'}")
-            else:
-                saved = await sb_upsert_or_merge_draft(session, topic, region, draft_text)
-                if saved:
-                    created_drafts.append(saved)
-                    stats["drafts_created"] += 1
-                else:
-                    stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
+                        stats["errors"].append(f"{topic}/{region}: не удалось сохранить черновик в digest_drafts (проверь таблицу в Supabase)")
 
-    if all_extracted_events:
-        indexed_cnt = await sb_upsert_events_index(session, all_extracted_events)
-        stats["events_indexed"] = indexed_cnt
+        if all_extracted_events:
+            indexed_cnt = await sb_upsert_events_index(session, all_extracted_events)
+            stats["events_indexed"] = indexed_cnt
 
-    # Убираем дубли, если один и тот же черновик-копилка обновился дважды за один прогон
-    dedup_map: Dict[int, dict] = {}
-    for d in created_drafts:
-        did = int(d.get("id") or 0)
-        if did:
-            dedup_map[did] = d
-    final_drafts = list(dedup_map.values()) if dedup_map else created_drafts
-    stats["drafts_created"] = len(final_drafts)
-    return final_drafts, stats
+        dedup_map: Dict[int, dict] = {}
+        for d in created_drafts:
+            did = int(d.get("id") or 0)
+            if did:
+                dedup_map[did] = d
+        final_drafts = list(dedup_map.values()) if dedup_map else created_drafts
+        stats["drafts_created"] = len(final_drafts)
+        return final_drafts, stats
 
 
 # ==================== НАТИВНАЯ СКЛЕЙКА TECH + @LIFERIDELIFE ====================
