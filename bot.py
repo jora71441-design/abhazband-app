@@ -405,9 +405,11 @@ async def grant_bday_bonus_if_eligible(
 GIVEAWAY_SHARE_BOT = "abhazband_ai"
 GIVEAWAY_REF_LIMIT = 5
 ACTIVE_DAILY_GIVEAWAY_ID = "drop_wed"
+GIVEAWAY_POST_URLS: Dict[str, str] = {}
 
 GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
     "drop_wed": {
+        "post_url": "",
         "title": "Ср, 9 дек — Форматы выходного дня & Band Pass",
         "short": "Ср • Форматы & Band Pass",
         "draw_date": "10.12.2026 в 19:00 МСК",
@@ -421,6 +423,7 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "is_super": False,
     },
     "drop_thu": {
+        "post_url": "",
         "title": "Чт, 10 дек — Hill Climb 2027",
         "short": "Чт • Hill Climb",
         "draw_date": "11.12.2026 в 19:00 МСК",
@@ -434,6 +437,7 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "is_super": False,
     },
     "drop_fri": {
+        "post_url": "",
         "title": "Пт, 11 дек — KoM: VeloRun 2027",
         "short": "Пт • KoM: VeloRun",
         "draw_date": "12.12.2026 в 19:00 МСК",
@@ -447,6 +451,7 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "is_super": False,
     },
     "drop_sat": {
+        "post_url": "",
         "title": "Сб, 12 дек — Кемпы Abhaz Band 2027",
         "short": "Сб • Кемпы 2027",
         "draw_date": "13.12.2026 в 19:00 МСК",
@@ -460,6 +465,7 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "is_super": False,
     },
     "drop_sun": {
+        "post_url": "",
         "title": "Вс 13 дек – Ср 16 дек — 🏆 СУПЕРПРИЗ",
         "short": "Вс • 🏆 СУПЕРПРИЗ",
         "draw_date": "16.12.2026 в 19:00 МСК",
@@ -473,6 +479,14 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "is_super": True,
     },
 }
+
+
+def get_giveaway_post_url(gid: str) -> str:
+    override = (GIVEAWAY_POST_URLS.get(gid) or "").strip()
+    if override:
+        return override
+    cfg = GIVEAWAYS_CONFIG.get(gid) or {}
+    return (cfg.get("post_url") or "").strip()
 
 
 def get_giveaway_ref_share_url(user_id: int) -> str:
@@ -588,9 +602,12 @@ async def handle_giveaway_entry(
         if is_new
         else f"🎟 <b>Ты уже участвуешь! Твой билет: #{ticket_num}</b>"
     )
+    p_url = get_giveaway_post_url(gid)
+    post_url_line = f'📖 <a href="{html.escape(p_url, quote=True)}">Пост о событии и условиях</a>\n' if p_url else ""
     msg_text = (
         f"{status_hdr}\n"
-        f"📌 <b>{html.escape(cfg['title'])}</b>\n\n"
+        f"📌 <b>{html.escape(cfg['title'])}</b>\n"
+        f"{post_url_line}\n"
         f"<b>Розыгрыш {html.escape(cfg.get('draw_date', 'в 19:00 МСК'))}:</b>\n{prizes_block}\n\n"
         f"🏆 <b>Твоих билетов на Суперприз (итоги 16.12): {len(my_all)}</b>\n"
         f"<i>Хочешь увеличить шансы? Позови друзей — за каждого нового райдера +1 билет в суперприз (засчитано: {my_refs_cnt}/{GIVEAWAY_REF_LIMIT}).</i>"
@@ -649,11 +666,14 @@ async def build_admin_giveaway_card_ui(session: ClientSession, gid: str) -> Tupl
     is_closed = bool(res and res.get("status") == "closed")
     deep_link = f"https://t.me/{GIVEAWAY_SHARE_BOT}?start={gid}"
 
+    p_url = get_giveaway_post_url(gid)
+    post_info = f'• Пост: <a href="{html.escape(p_url, quote=True)}">{html.escape(p_url)}</a>' if p_url else "• Пост: <i>не задан</i>"
     lines = [
         f"🎲 <b>{html.escape(cfg['title'])}</b>\n",
         f"• Статус: <b>{'✅ Завершён' if is_closed else '🟢 Идёт приём билетов'}</b>",
         f"• Билетов: <b>{len(entries)}</b> (уникальных райдеров: <b>{uniq_users}</b>)",
-        f"• Ссылка для поста: <code>{deep_link}</code>\n",
+        f"• Ссылка для поста: <code>{deep_link}</code>",
+        f"{post_info}\n",
         "<b>Призы:</b>",
         *cfg["prizes"],
     ]
@@ -666,6 +686,7 @@ async def build_admin_giveaway_card_ui(session: ClientSession, gid: str) -> Tupl
     kb_rows: List[List[Dict[str, Any]]] = []
     if not is_closed:
         kb_rows.append([{"text": "🎲 Разыграть 3 победителей прямо сейчас", "callback_data": f"gw_adm_draw:{gid}"}])
+    kb_rows.append([{"text": "🔗 Задать ссылку на пост", "callback_data": f"gw_adm_url:{gid}"}])
     kb_rows.append([
         {"text": "🔄 Обновить", "callback_data": f"gw_adm_view:{gid}"},
         {"text": "⬅️ Все розыгрыши", "callback_data": "gw_adm_home"},
@@ -743,6 +764,58 @@ async def execute_giveaway_draw(session: ClientSession, gid: str) -> Tuple[bool,
         proto_lines.append(f"{w['prize']}\n👉 <b>{who}</b> (билет #{w['ticket_num']})\n")
     proto_lines.append("Поздравляем! Победителям уже прилетели сообщения в личку. Завтра — новый пост и новый розыгрыш! ❤️🤍💚")
     return True, "\n".join(proto_lines)
+
+
+async def build_user_giveaways_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+    """Экран «🎲 Розыгрыши и билеты» в Личном кабинете пользователя."""
+    my_all = await aggregator.sb_list_giveaway_entries(session, user_id=user_id, limit=50)
+    my_refs_cnt = sum(1 for r in my_all if r.get("entry_type") == "ref")
+    my_daily_gids = {r.get("giveaway_id") for r in my_all if r.get("entry_type") != "ref"}
+
+    active_gid = ACTIVE_DAILY_GIVEAWAY_ID
+    cfg = GIVEAWAYS_CONFIG[active_gid]
+    res_active = await aggregator.sb_get_giveaway_result(session, active_gid)
+    is_active_closed = bool(res_active and res_active.get("status") == "closed")
+
+    p_url = get_giveaway_post_url(active_gid)
+    post_line = f'📖 <a href="{html.escape(p_url, quote=True)}">Пост о событии и условиях</a>\n' if p_url else ""
+
+    lines = [
+        "🎲 <b>Розыгрыши Abhaz Band</b>\n",
+        f"🏆 <b>Твоих билетов на Суперприз (итоги 16.12): {len(my_all)}</b>",
+        f"• За участие в днях: <b>{len(my_all) - my_refs_cnt}</b>",
+        f"• За приглашённых друзей: <b>{my_refs_cnt}/{GIVEAWAY_REF_LIMIT}</b>\n",
+        f"📌 <b>Текущий дроп: {html.escape(cfg['title'])}</b>",
+    ]
+    if post_line:
+        lines.append(post_line.rstrip("\n"))
+
+    if is_active_closed:
+        lines.append("• Статус: <i>розыгрыш уже завершён, ждём следующий дроп!</i>")
+    elif active_gid in my_daily_gids:
+        day_entries = await aggregator.sb_list_giveaway_entries(session, giveaway_id=active_gid, limit=1000)
+        t_num = next((i for i, r in enumerate(day_entries, 1) if int(r["user_id"]) == int(user_id)), len(day_entries))
+        lines.append(f"• Твой билет: <b>#{t_num}</b> ✅")
+        lines.append(f"• Итоги: <b>{html.escape(cfg.get('draw_date', 'в 19:00 МСК'))}</b>")
+    else:
+        lines.append(f"• Статус: <i>билет ещё не получен (итоги {html.escape(cfg.get('draw_date', 'в 19:00 МСК'))})</i>")
+
+    lines.append("\n<i>💡 +1 билет начисляется автоматически, когда новый друг переходит по твоей ссылке и запускает бота.</i>")
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if not is_active_closed and active_gid not in my_daily_gids:
+        kb_rows.append([{"text": "🎟 Забрать билет сегодняшнего розыгрыша", "callback_data": f"gw_claim:{active_gid}"}])
+    elif not is_active_closed:
+        if cfg.get("cta_web_app"):
+            kb_rows.append([{"text": cfg["cta_text"], "web_app": {"url": f"{MINIAPP_URL}{cfg['cta_web_app']}"}}])
+        elif cfg.get("cta_callback"):
+            kb_rows.append([{"text": cfg["cta_text"], "callback_data": cfg["cta_callback"]}])
+    kb_rows.append([{"text": "📤 Позвать друга (+1 билет на суперприз)", "url": get_giveaway_ref_share_url(user_id)}])
+    kb_rows.append([
+        {"text": "👤 В кабинет", "callback_data": "pf_home"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines), {"inline_keyboard": kb_rows}
 
 
 
@@ -4069,6 +4142,7 @@ async def build_profile_ui(
     slots = await aggregator.sb_list_user_slots(session, user_id, status="confirmed", limit=15)
     rems = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
     buddies = await aggregator.sb_list_ride_buddies(session, user_id=user_id, limit=10)
+    gw_entries = await aggregator.sb_list_giveaway_entries(session, user_id=user_id, limit=50)
 
     bonus_hint = (
         f"\n\n🎁 <i>Тебя ждёт приветственный бонус <b>+{_fmt_rub(WELCOME_BONUS_AMOUNT)} ₽</b> — "
@@ -4105,7 +4179,8 @@ async def build_profile_ui(
         f"• 📰 Дайджест: <b>{html.escape(dg_str)}</b>\n"
         f"• 🏕 Подтверждённые слоты: <b>{len(slots)}</b>\n"
         f"• 🔔 Активные напоминания: <b>{len(rems)}</b>\n"
-        f"• 🤝 Заявки на компаньона: <b>{len(buddies)}</b>"
+        f"• 🤝 Заявки на компаньона: <b>{len(buddies)}</b>\n"
+        f"• 🎟 Билеты на Суперприз: <b>{len(gw_entries)}</b>"
         f"{bonus_hint}"
     )
 
@@ -4126,6 +4201,7 @@ async def build_profile_ui(
             {"text": f"🔔 Напоминания ({len(rems)})", "callback_data": "rem_list"},
             {"text": f"🤝 Заявки ({len(buddies)})", "callback_data": "bd_mine"},
         ],
+        [{"text": f"🎲 Розыгрыши и билеты ({len(gw_entries)})", "callback_data": "pf_giveaways"}],
         [{"text": "👕 Заказать клубную велоформу", "callback_data": "kit_start"}],
         [
             {"text": "📰 Дайджест", "callback_data": "dg_menu"},
@@ -6627,6 +6703,28 @@ async def handle_text(session: ClientSession, message: dict):
                 t_sp, m_sp = await build_admin_slot_payment_ui(session, slot_row_id)
                 await send_message(session, chat_id, f"✅ <b>Стоимость и тариф сохранены!</b>\n\n{t_sp}", reply_markup=m_sp, message_thread_id=thread_id)
                 return
+            if mode == "gw_set_url":
+                gid = pending.get("gid") or ACTIVE_DAILY_GIVEAWAY_ID
+                clean_u = text.strip()
+                if clean_u.lower() in ("-", "clear", "удалить", "очистить"):
+                    GIVEAWAY_POST_URLS.pop(gid, None)
+                    g_txt, g_kb = await build_admin_giveaway_card_ui(session, gid)
+                    await send_message(session, chat_id, f"🗑 Ссылка на пост очищена.\n\n{g_txt}", reply_markup=g_kb, message_thread_id=thread_id)
+                    return
+                if not clean_u.startswith(("https://t.me/", "http://t.me/", "https://")):
+                    PENDING_INPUT[user_id] = {"mode": "gw_set_url", "gid": gid}
+                    await send_message(
+                        session,
+                        chat_id,
+                        "⚠️ Пришли полную ссылку вида <code>https://t.me/AbhazBandNews/123</code> (или <code>-</code> чтобы очистить):",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"gw_adm_view:{gid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                GIVEAWAY_POST_URLS[gid] = clean_u
+                g_txt, g_kb = await build_admin_giveaway_card_ui(session, gid)
+                await send_message(session, chat_id, f"✅ Ссылка на пост сохранена!\n\n{g_txt}", reply_markup=g_kb, message_thread_id=thread_id)
+                return
             if mode == "adm_sp_add":
                 slot_row_id = int(pending.get("slot_row_id") or 0)
                 delta, parsed_note = _parse_amount_and_note(text, allow_signed=True)
@@ -7671,6 +7769,20 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, g_txt, g_kb)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
+    elif user_id == ADMIN_ID and data.startswith("gw_adm_url:"):
+        gid = data.split(":", 1)[1].strip()
+        PENDING_INPUT[user_id] = {"mode": "gw_set_url", "gid": gid}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🔗 <b>Ссылка на пост для «{html.escape((GIVEAWAYS_CONFIG.get(gid) or {}).get('short', gid))}»</b>\n\n"
+            "Пришли следующим сообщением ссылку на пост в канале (например, <code>https://t.me/AbhazBandNews/123</code>) "
+            "или отправь <code>-</code>, чтобы убрать ссылку:",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"gw_adm_view:{gid}"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
     elif user_id == ADMIN_ID and data.startswith("gw_adm_draw:"):
         gid = data.split(":", 1)[1].strip()
         ok_dr, dr_text = await execute_giveaway_draw(session, gid)
@@ -7963,6 +8075,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         t_bn, m_bn = await build_bonus_ui(session, user_id)
         await edit_message(session, chat_id, msg_id, t_bn, m_bn)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data == "pf_giveaways":
+        await sb_ensure_subscriber(session, user)
+        t_gw, m_gw = await build_user_giveaways_ui(session, user_id)
+        await edit_message(session, chat_id, msg_id, t_gw, m_gw)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("gw_claim:"):
+        gid = data.split(":", 1)[1].strip()
+        await sb_ensure_subscriber(session, user)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🎟 Регистрирую билет..."})
+        await handle_giveaway_entry(session, chat_id, user, gid, thread_id=thread_id)
         return
     elif data == "pf_slots":
         await sb_ensure_subscriber(session, user)
