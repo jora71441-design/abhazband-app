@@ -3304,3 +3304,137 @@ async def sb_list_all_slots_with_payments(session: ClientSession, limit: int = 5
         if not s.get("username") and u_info.get("username"):
             s["username"] = u_info["username"]
     return slots
+
+
+# ==================== ЕЖЕДНЕВНЫЕ РОЗЫГРЫШИ И СУПЕРПРИЗ (giveaway_entries + giveaway_results) ====================
+async def sb_get_giveaway_entry(
+    session: ClientSession,
+    giveaway_id: str,
+    user_id: int,
+) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = (
+        f"{SUPABASE_URL}/rest/v1/giveaway_entries"
+        f"?giveaway_id=eq.{urllib.parse.quote(giveaway_id)}&user_id=eq.{int(user_id)}&limit=1"
+    )
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_giveaway_entry error: {exc}")
+    return None
+
+
+async def sb_add_giveaway_entry(
+    session: ClientSession,
+    giveaway_id: str,
+    user_id: int,
+    username: str = "",
+    display_name: str = "",
+    entry_type: str = "daily",
+    referred_by: Optional[int] = None,
+) -> Tuple[Optional[dict], bool, str]:
+    """
+    Добавляет билет в giveaway_entries.
+    Для daily-билетов проверяет уникальность (giveaway_id, user_id).
+    Возвращает (row, is_new, err_msg).
+    """
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None, False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    if entry_type == "daily":
+        existing = await sb_get_giveaway_entry(session, giveaway_id, user_id)
+        if existing:
+            return existing, False, "already_entered"
+
+    url = f"{SUPABASE_URL}/rest/v1/giveaway_entries"
+    payload: Dict[str, Any] = {
+        "giveaway_id": str(giveaway_id)[:60],
+        "user_id": int(user_id),
+        "username": (username or "").strip().lstrip("@")[:80],
+        "display_name": (display_name or "Райдер").strip()[:80],
+        "entry_type": entry_type if entry_type in ("daily", "ref") else "daily",
+        "referred_by": int(referred_by) if referred_by else None,
+    }
+    headers = dict(_sb_headers())
+    headers["Prefer"] = "return=representation"
+    try:
+        async with session.post(url, headers=headers, json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                row = data[0] if isinstance(data, list) and data else None
+                return row, True, "OK"
+            if resp.status == 409:
+                existing = await sb_get_giveaway_entry(session, giveaway_id, user_id)
+                return existing, False, "already_entered"
+            txt = await resp.text()
+            return None, False, f"Supabase {resp.status}: {txt[:180]}"
+    except Exception as exc:
+        return None, False, str(exc)
+
+
+async def sb_list_giveaway_entries(
+    session: ClientSession,
+    giveaway_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+    entry_type: Optional[str] = None,
+    limit: int = 1000,
+) -> List[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/giveaway_entries?order=id.asc&limit={int(limit)}"
+    if giveaway_id:
+        url += f"&giveaway_id=eq.{urllib.parse.quote(giveaway_id)}"
+    if user_id is not None:
+        url += f"&user_id=eq.{int(user_id)}"
+    if entry_type:
+        url += f"&entry_type=eq.{urllib.parse.quote(entry_type)}"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_giveaway_entries error: {exc}")
+    return []
+
+
+async def sb_get_giveaway_result(session: ClientSession, giveaway_id: str) -> Optional[dict]:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/giveaway_results?giveaway_id=eq.{urllib.parse.quote(giveaway_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_giveaway_result error: {exc}")
+    return None
+
+
+async def sb_save_giveaway_result(
+    session: ClientSession,
+    giveaway_id: str,
+    status: str,
+    winners: List[Dict[str, Any]],
+    total_tickets: int,
+) -> bool:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/giveaway_results?on_conflict=giveaway_id"
+    payload = {
+        "giveaway_id": str(giveaway_id)[:60],
+        "status": status,
+        "winners": winners,
+        "total_tickets": int(total_tickets),
+        "drawn_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            return resp.status in (200, 201)
+    except Exception as exc:
+        logging.warning(f"sb_save_giveaway_result error: {exc}")
+        return False
