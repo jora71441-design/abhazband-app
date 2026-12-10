@@ -164,6 +164,23 @@ def _build_add_region_keyboard(selected_regions: List[str]) -> Dict[str, Any]:
     reg_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
     return {"inline_keyboard": reg_rows}
 
+
+def _build_add_source_topic_keyboard() -> Dict[str, Any]:
+    top_rows: List[List[Dict[str, Any]]] = [
+        [{"text": "🤖 Авто-распределение (ИИ сам разложит)", "callback_data": "ag_add_top:auto"}]
+    ]
+    buf_t: List[Dict[str, Any]] = []
+    for t_key, t_em, t_title in DIGEST_TOPICS:
+        short_t = t_title.replace("Веломир: ", "")
+        buf_t.append({"text": f"{t_em} {short_t}", "callback_data": f"ag_add_top:{t_key}"})
+        if len(buf_t) == 2:
+            top_rows.append(buf_t)
+            buf_t = []
+    if buf_t:
+        top_rows.append(buf_t)
+    top_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
+    return {"inline_keyboard": top_rows}
+
 RIDING_PROFILES: List[Tuple[str, str, str]] = [
     ("road", "🛣️", "Шоссе"),
     ("gravel", "🪨", "Гравел"),
@@ -6431,25 +6448,48 @@ async def handle_text(session: ClientSession, message: dict):
                         message_thread_id=thread_id,
                     )
                     return
+                existing_srcs = await aggregator.sb_list_sources(session, active_only=False)
+                dup_src = next(
+                    (
+                        s for s in existing_srcs
+                        if aggregator.normalize_channel(s.get("channel_username") or "") == ch
+                    ),
+                    None,
+                )
                 PENDING_INPUT[user_id] = {"mode": "add_source_topic", "channel": ch}
-                top_rows: List[List[Dict[str, Any]]] = [
-                    [{"text": "🤖 Авто-распределение (ИИ сам разложит)", "callback_data": "ag_add_top:auto"}]
-                ]
-                buf_t: List[Dict[str, Any]] = []
-                for t_key, t_em, t_title in DIGEST_TOPICS:
-                    short_t = t_title.replace("Веломир: ", "")
-                    buf_t.append({"text": f"{t_em} {short_t}", "callback_data": f"ag_add_top:{t_key}"})
-                    if len(buf_t) == 2:
-                        top_rows.append(buf_t)
-                        buf_t = []
-                if buf_t:
-                    top_rows.append(buf_t)
-                top_rows.append([{"text": "❌ Отмена", "callback_data": "ag_add_cancel"}])
+                if dup_src:
+                    cur_top = (dup_src.get("topic") or "").strip().lower()
+                    cur_top_lbl = (
+                        "🤖 Авто-распределение"
+                        if cur_top == "auto"
+                        else f"{TOPIC_META[cur_top][0]} {TOPIC_META[cur_top][1]}"
+                        if cur_top in TOPIC_META
+                        else cur_top or "—"
+                    )
+                    cur_reg_lbl = format_regions_label(dup_src.get("region") or "all")
+                    cur_status = "✅ Активен" if dup_src.get("is_active", True) else "⏸ Отключён"
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ <b>Канал <code>@{html.escape(ch)}</code> уже есть в базе источников!</b>\n\n"
+                        f"• Текущая рубрика: <b>{html.escape(cur_top_lbl)}</b>\n"
+                        f"• Текущий регион: <b>{html.escape(cur_reg_lbl)}</b>\n"
+                        f"• Статус: <b>{cur_status}</b>\n\n"
+                        "Хочешь обновить его рубрику и регион или оставить как есть?",
+                        reply_markup={
+                            "inline_keyboard": [
+                                [{"text": "🔄 Обновить рубрику / регион", "callback_data": "ag_add_overwrite"}],
+                                [{"text": "❌ Оставить как есть", "callback_data": "ag_add_cancel"}],
+                            ]
+                        },
+                        message_thread_id=thread_id,
+                    )
+                    return
                 await send_message(
                     session,
                     chat_id,
                     f"📡 Канал: <code>@{html.escape(ch)}</code>\n\n<b>Шаг 2 из 3 — Выбери рубрику:</b>",
-                    reply_markup={"inline_keyboard": top_rows},
+                    reply_markup=_build_add_source_topic_keyboard(),
                     message_thread_id=thread_id,
                 )
                 return
@@ -10447,6 +10487,21 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     elif user_id == ADMIN_ID and data == "ag_add_cancel":
         PENDING_INPUT.pop(user_id, None)
         await edit_message(session, chat_id, msg_id, "❌ Добавление канала отменено.")
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif user_id == ADMIN_ID and data == "ag_add_overwrite":
+        pending = PENDING_INPUT.get(user_id) or {}
+        ch = pending.get("channel")
+        if not ch:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново.", "show_alert": True})
+            return
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"📡 Канал: <code>@{html.escape(ch)}</code> (обновление)\n\n<b>Шаг 2 из 3 — Выбери новую рубрику:</b>",
+            _build_add_source_topic_keyboard(),
+        )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif user_id == ADMIN_ID and data.startswith("ag_add_top:"):
