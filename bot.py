@@ -4394,6 +4394,7 @@ def _build_concierge_reply_keyboard(
     weather_city: Optional[str] = None,
     created_reminder_id: Optional[int] = None,
     quick_switch_region: Optional[str] = None,
+    buddy_region: Optional[str] = None,
 ) -> Dict[str, Any]:
     cur_y, cur_m = get_allowed_months()[0]
     rows: List[List[Dict[str, Any]]] = []
@@ -4415,7 +4416,10 @@ def _build_concierge_reply_keyboard(
                 {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
             ])
 
-    if action == "nutrition":
+    if action == "buddies":
+        bd_cb = f"bd_board:{buddy_region}" if (buddy_region and buddy_region in REGION_LABELS) else "bd_board_me"
+        rows.append([{"text": "🤝 Найти компаньона", "callback_data": bd_cb}])
+    elif action == "nutrition":
         rows.append([{"text": "⚡ Открыть калькулятор питания", "callback_data": "nt_start"}])
     elif action == "camps":
         rows.append([
@@ -4749,6 +4753,7 @@ async def handle_concierge_query(
             weather_city=eff_weather_city,
             created_reminder_id=created_rem_id,
             quick_switch_region=quick_switch_reg,
+            buddy_region=effective_region,
         ),
         message_thread_id=thread_id,
     )
