@@ -2382,19 +2382,37 @@ async def sb_cancel_ride_buddy(
         return False
 
 
+def _norm_city_stem(raw_city: str) -> str:
+    """Нормализует название города для нечёткого сопоставления (Тула/Туле -> тул, Кабардинка/Кабардинке -> кабардинк)."""
+    s = re.sub(r"[^a-zа-яё0-9\s-]+", "", (raw_city or "").strip().lower()).strip()
+    s = re.sub(r"\s+", " ", s)
+    if len(s) >= 5 and s[-1] in ("а", "я", "е", "и", "у", "ю", "ы", "ь"):
+        s = s[:-1]
+    return s
+
+
 async def sb_find_buddy_matches(
     session: ClientSession,
     region: str,
     discipline: str,
     ride_date_iso: str,
     exclude_user_id: int,
+    city_note: str = "",
 ) -> List[dict]:
-    """Ищет совпадения (авто-матчинг): тот же регион, та же дата, совместимая дисциплина, другой райдер."""
+    """
+    Ищет совпадения (авто-матчинг):
+    - если указан конкретный город (city_note), ищет по этому городу независимо от выбранного регионального центра;
+    - если city_note не указан и регион != 'other', ищет по региону среди заявок без другого конкретного города.
+    """
+    my_city_norm = _norm_city_stem(city_note)
+    if not my_city_norm and (region or "").strip().lower() == "other":
+        return []
+
     same_day = await sb_list_ride_buddies(
         session,
-        region=region,
+        region=None if my_city_norm else region,
         ride_date_iso=ride_date_iso,
-        limit=20,
+        limit=40 if my_city_norm else 25,
     )
     eff_disc = (discipline or "road").strip().lower()
     matches: List[dict] = []
@@ -2404,9 +2422,25 @@ async def sb_find_buddy_matches(
         if not uid or uid == int(exclude_user_id) or uid in seen_users:
             continue
         item_disc = (item.get("discipline") or "road").strip().lower()
-        if eff_disc == "all" or item_disc == "all" or item_disc == eff_disc:
-            seen_users.add(uid)
-            matches.append(item)
+        if not (eff_disc == "all" or item_disc == "all" or item_disc == eff_disc):
+            continue
+
+        item_city_raw = (item.get("city_note") or "").strip()
+        item_city_norm = _norm_city_stem(item_city_raw)
+        if my_city_norm:
+            det_low = (item.get("details") or "").lower()
+            city_matched = (
+                (item_city_norm and (item_city_norm == my_city_norm or my_city_norm in item_city_norm or item_city_norm in my_city_norm))
+                or (not item_city_norm and len(my_city_norm) >= 3 and my_city_norm in det_low)
+            )
+            if not city_matched:
+                continue
+        else:
+            if item_city_norm:
+                continue
+
+        seen_users.add(uid)
+        matches.append(item)
     return matches
 
 
