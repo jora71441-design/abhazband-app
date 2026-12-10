@@ -2693,10 +2693,13 @@ async def answer_concierge_question(
             f"{intro_hint}"
             f"   - Если в регионе {user_region} нашлись подходящие старты/выезды — расскажи о них, а в конце добавь короткую нативную строчку: "
             "«А если вдруг соберёшься на юг — заглядывай на наш выезд Abhaz Band в Абхазии (<ближайшая дата и название из календаря Abhaz Band>)!».\n"
-            f"   - Если в регионе {user_region} на нужные выходные/даты анонсов пока нет — честно скажи об этом "
-            "(подскажи, что локальные клубы обычно публикуют анонсы на выходные в чт–пт), ОБЯЗАТЕЛЬНО запиши пробел \"gap\" с reason_type=\"source\" "
-            f"(указав в reason_note именно регион {user_region}, а НЕ другой регион профиля!), "
-            "и в конце добавь короткий тёплый намёк: «А если вдруг соберёшься на юг — присоединяйся на ближайший заезд Abhaz Band в Абхазии (<ближайшая дата и название из календаря Abhaz Band>)!»."
+            f"   - Если по запрошенному городу или региону ({user_region}) на нужные даты анонсов пока нет — "
+            "начни ответ с упоминания именно того города, про который спросил райдер, честно скажи, что по нему пока нет свежих анонсов, "
+            "мягко предложи прислать ссылки на открытые Telegram-каналы местных велоклубов (чтобы бот научился брать новости оттуда), "
+            "живым текстом (без сухих нумерованных списков 1, 2, 3) подскажи, что можно прямо по кнопке ниже оставить заявку и найти компаньона на выезд, "
+            "катнуть онлайн на станке или прилететь на тёплые выезды и кэмпы Abhaz Band в Абхазии (<ближайшая дата и название из календаря Abhaz Band>). "
+            "Обязательно поставь \"suggested_action\": \"buddies\" и запиши пробел \"gap\" с reason_type=\"source\" "
+            f"(указав в reason_note именно запрошенный город/регион {user_region})."
         )
 
     prompt = (
@@ -2748,7 +2751,7 @@ async def answer_concierge_question(
         "   - Если пользователь НЕ просил напоминание — всегда ставь \"reminder\": null.\n"
         "10. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
         "11. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
-        "   \"none\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
+        "   \"none\" | \"buddies\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
         "{\"answer\": \"...\", \"suggested_action\": \"...\", \"is_outdoor_ride\": true|false, \"weather_city\": \"...\"|null, "
         "\"reminder\": null | {\"title\": \"...\", \"remind_at_msk\": \"YYYY-MM-DD HH:MM\", \"city_key\": \"...\"|null, \"is_ride\": true|false}, "
@@ -2790,7 +2793,7 @@ async def answer_concierge_question(
         if not answer_text:
             return None, "none", None, {}, "Пустой текст ответа консьержа."
         action = str(parsed.get("suggested_action") or "none").strip().lower()
-        if action not in ("none", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
+        if action not in ("none", "buddies", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
             action = "none"
         gap_raw = parsed.get("gap")
         gap_out: Optional[Dict[str, Any]] = None
