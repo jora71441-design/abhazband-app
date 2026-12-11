@@ -59,19 +59,19 @@ ADMIN_REMINDER_MINUTE = 30
 DIGEST_WEEKDAYS: Dict[str, set] = {
     "road": {0, 2, 4},         # Пн, Ср, Пт
     "gravel": {1, 3, 5},       # Вт, Чт, Сб
-    "tech": {0, 5},            # Пн (Шоссе), Сб (Гравел)
-    "nutrition": {1},          # Вт
-    "online": {4},             # Пт (под выходные)
-    "local_clubs": {3, 4},     # Чт–Пт (под выходные)
+    "tech": {0, 3, 5},         # Пн (Шоссе), Чт (Шоссе), Сб (Гравел)
+    "nutrition": {1, 4},       # Вт, Пт
+    "online": {3, 4},          # Чт, Пт (под выходные)
+    "local_clubs": {2, 3, 4},  # Ср–Пт (анонсы на выходные заранее)
     "deals": {4},              # Пт (для мгновенных — ежедневно 09:00–22:00 МСК)
     "photo": {6},              # Вс
 }
 TECH_PROFILE_WEEKDAYS: Dict[str, set] = {
-    "road": {0},               # Пн — Железо и тесты: Шоссе
+    "road": {0, 3},            # Пн, Чт — Железо и тесты: Шоссе
     "gravel": {5},             # Сб — Железо и тесты: Гравел
 }
 TECH_PROFILE_LABELS: Dict[str, str] = {
-    "road": "🛣️ Шоссе (Пн)",
+    "road": "🛣️ Шоссе (Пн, Чт)",
     "gravel": "🪨 Гравел (Сб)",
 }
 
@@ -421,7 +421,7 @@ async def grant_bday_bonus_if_eligible(
 # ==================== РОЗЫГРЫШИ НЕДЕЛИ (3 ПОБЕДИТЕЛЯ + СУПЕРПРИЗ) ====================
 GIVEAWAY_SHARE_BOT = "abhazband_ai"
 GIVEAWAY_REF_LIMIT = 5
-ACTIVE_DAILY_GIVEAWAY_ID = "drop_wed"
+ACTIVE_DAILY_GIVEAWAY_ID = "drop_fri"
 GIVEAWAY_POST_URLS: Dict[str, str] = {}
 
 GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
@@ -439,32 +439,20 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
         "cta_web_app": "/?tab=calendar",
         "is_super": False,
     },
-    "drop_thu": {
-        "post_url": "",
-        "title": "Чт, 10 дек — Hill Climb 2027",
-        "short": "Чт • Hill Climb",
-        "draw_date": "11.12.2026 в 19:00 МСК",
-        "prizes": [
-            "🥇 1 место: Слот на Hill Climb + велокепка Abhaz Band",
-            "🥈 2 место: Бесплатный слот на Hill Climb",
-            "🥉 3 место: Скидка 30% на слот (или +1 500 ₽ в Кабинет)",
-        ],
-        "cta_text": "⚡ Рассчитать питание на заезд",
-        "cta_callback": "nt_start",
-        "is_super": False,
-    },
     "drop_fri": {
         "post_url": "",
-        "title": "Пт, 11 дек — KoM: VeloRun 2027",
-        "short": "Пт • KoM: VeloRun",
-        "draw_date": "12.12.2026 в 19:00 МСК",
+        "title": "Пт, 11 дек — Hill Climb & KoM: VeloRun 2027",
+        "short": "Пт • Hill Climb & VeloRun",
+        "draw_date": "12.12.2026 в 21:00 МСК",
         "prizes": [
-            "🥇 1 место: Слот на KoM: VeloRun + держатель «Велоуют»",
-            "🥈 2 место: Бесплатный слот на KoM: VeloRun",
-            "🥉 3 место: Скидка 30% на слот (или +2 000 ₽ в Кабинет)",
+            "🥇 1 место: Слот на KoM: VeloRun I",
+            "🥈 2 место: Слот на Hill Climb",
+            "🥉 3 место: Скидка 50% на любой однодневный формат гонки",
         ],
-        "cta_text": "🤝 Найти попутчика / Погода",
-        "cta_callback": "bd_board_me",
+        "cta_buttons": [
+            {"text": "⚡ Прикинуть питание на подъём", "callback_data": "nt_start"},
+            {"text": "📅 Календарь сезона 2027", "web_app_path": "/?tab=calendar"},
+        ],
         "is_super": False,
     },
     "drop_sat": {
@@ -510,7 +498,7 @@ def get_giveaway_ref_share_url(user_id: int) -> str:
     deep_link = f"https://t.me/{GIVEAWAY_SHARE_BOT}?start=drop_ref_{int(user_id)}"
     share_text = (
         "Залетай в экосистему Abhaz Band! Кирилл на ДР дарит 1 888 ₽ на события клуба "
-        "и каждый день в 19:00 разыгрывает слоты на заезды, кемпы и главный Суперприз 16 декабря:"
+        "и каждый день разыгрывает слоты на заезды, кемпы и главный Суперприз 16 декабря:"
     )
     return "https://t.me/share/url?" + urllib.parse.urlencode(
         {"url": deep_link, "text": share_text},
@@ -631,7 +619,13 @@ async def handle_giveaway_entry(
     )
 
     kb_rows: List[List[Dict[str, Any]]] = []
-    if cfg.get("cta_web_app"):
+    if cfg.get("cta_buttons"):
+        for btn in cfg["cta_buttons"]:
+            if btn.get("web_app_path"):
+                kb_rows.append([{"text": btn["text"], "web_app": {"url": f"{MINIAPP_URL}{btn['web_app_path']}"}}])
+            elif btn.get("callback_data"):
+                kb_rows.append([{"text": btn["text"], "callback_data": btn["callback_data"]}])
+    elif cfg.get("cta_web_app"):
         kb_rows.append([{"text": cfg["cta_text"], "web_app": {"url": f"{MINIAPP_URL}{cfg['cta_web_app']}"}}])
     elif cfg.get("cta_callback"):
         kb_rows.append([{"text": cfg["cta_text"], "callback_data": cfg["cta_callback"]}])
@@ -817,13 +811,19 @@ async def build_user_giveaways_ui(session: ClientSession, user_id: int) -> Tuple
     else:
         lines.append(f"• Статус: <i>билет ещё не получен (итоги {html.escape(cfg.get('draw_date', 'в 19:00 МСК'))})</i>")
 
-    lines.append("\n<i>💡 +1 билет начисляется автоматически, когда новый друг переходит по твоей ссылке и запускает бота.</i>")
+    lines.append("\n<i>💡 +1 билет начисляется автоматически, когда новый друг переходит по твоей ссылке и запускает помощника.</i>")
 
     kb_rows: List[List[Dict[str, Any]]] = []
     if not is_active_closed and active_gid not in my_daily_gids:
         kb_rows.append([{"text": "🎟 Забрать билет сегодняшнего розыгрыша", "callback_data": f"gw_claim:{active_gid}"}])
     elif not is_active_closed:
-        if cfg.get("cta_web_app"):
+        if cfg.get("cta_buttons"):
+            for btn in cfg["cta_buttons"]:
+                if btn.get("web_app_path"):
+                    kb_rows.append([{"text": btn["text"], "web_app": {"url": f"{MINIAPP_URL}{btn['web_app_path']}"}}])
+                elif btn.get("callback_data"):
+                    kb_rows.append([{"text": btn["text"], "callback_data": btn["callback_data"]}])
+        elif cfg.get("cta_web_app"):
             kb_rows.append([{"text": cfg["cta_text"], "web_app": {"url": f"{MINIAPP_URL}{cfg['cta_web_app']}"}}])
         elif cfg.get("cta_callback"):
             kb_rows.append([{"text": cfg["cta_text"], "callback_data": cfg["cta_callback"]}])
@@ -5647,7 +5647,7 @@ def get_tech_settings_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     text = (
         "⚙️ <b>Железо и тесты — 2 профильных выпуска в неделю</b>\n\n"
         f"• Рубрика: <b>{status_lbl}</b>\n"
-        "• <b>Пн</b> — Шоссе (патенты, тесты сликов, азиатский R&D + подбор байков)\n"
+        "• <b>Пн и Чт</b> — Шоссе (патенты, тесты сликов, азиатский R&D + подбор байков)\n"
         "• <b>Сб</b> — Гравел (покрышки 45–50 мм, 1x13, байкпакинг + подбор гравийников)\n\n"
         "Выбери, какие профили железа тебе присылать:"
     )
