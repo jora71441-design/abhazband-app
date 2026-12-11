@@ -7786,6 +7786,12 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         return
 
+    if data.startswith("mod_unban:"):
+        await moderation.handle_unban_callback(
+            tg_request, edit_message, session, callback_query, ADMIN_ID
+        )
+        return
+
     if data == "ignore":
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -11402,6 +11408,22 @@ async def handle_inline_query(session: ClientSession, inline_query: dict):
 
 
 # ==================== LONG POLLING & RENDER HTTP SERVER ====================
+async def handle_group_update(session: ClientSession, message: dict, is_edited: bool = False):
+    """Единая точка входа для сообщений и правок в группе: /ban -> антиспам/антифлуд -> чат-ассистент."""
+    if not is_edited and "text" in message:
+        if await moderation.handle_admin_ban_command(
+            tg_request, send_message, session, message, ADMIN_ID, LEADS_TOPIC_ID
+        ):
+            return
+    is_spam = await moderation.check_group_message(
+        tg_request, send_message, session, message, ADMIN_ID, LEADS_TOPIC_ID
+    )
+    if is_spam:
+        return
+    if not is_edited and "text" in message:
+        await handle_text(session, message)
+
+
 async def polling_loop(app: web.Application):
     if not BOT_TOKEN:
         return
@@ -11413,7 +11435,11 @@ async def polling_loop(app: web.Application):
             try:
                 async with session.get(
                     f"{API_URL}/getUpdates",
-                    params={"offset": offset, "timeout": 25, "allowed_updates": ["message", "inline_query", "callback_query"]},
+                    params={
+                        "offset": offset,
+                        "timeout": 25,
+                        "allowed_updates": json.dumps(["message", "edited_message", "inline_query", "callback_query"]),
+                    },
                     timeout=35,
                 ) as resp:
                     data = await resp.json()
@@ -11425,7 +11451,8 @@ async def polling_loop(app: web.Application):
                         if "message" in update:
                             msg = update["message"]
                             msg_chat = msg.get("chat") or {}
-                            if msg_chat.get("type") in ("group", "supergroup") and is_partner_chat(msg_chat):
+                            is_group_chat = msg_chat.get("type") in ("group", "supergroup")
+                            if is_group_chat and is_partner_chat(msg_chat):
                                 if "text" in msg or "caption" in msg:
                                     asyncio.create_task(handle_partner_chat_message(session, msg))
                             elif "new_chat_members" in msg:
@@ -11436,6 +11463,8 @@ async def polling_loop(app: web.Application):
                                 asyncio.create_task(
                                     moderation.handle_left_chat_member(tg_request, session, msg)
                                 )
+                            elif is_group_chat:
+                                asyncio.create_task(handle_group_update(session, msg, is_edited=False))
                             elif "write_access_allowed" in msg:
                                 asyncio.create_task(handle_write_access(session, msg))
                             elif "document" in msg:
@@ -11444,6 +11473,11 @@ async def polling_loop(app: web.Application):
                                 asyncio.create_task(handle_photo(session, msg))
                             elif "text" in msg:
                                 asyncio.create_task(handle_text(session, msg))
+                        elif "edited_message" in update:
+                            emsg = update["edited_message"]
+                            echat = emsg.get("chat") or {}
+                            if echat.get("type") in ("group", "supergroup") and not is_partner_chat(echat):
+                                asyncio.create_task(handle_group_update(session, emsg, is_edited=True))
                         elif "inline_query" in update:
                             asyncio.create_task(handle_inline_query(session, update["inline_query"]))
                         elif "callback_query" in update:
