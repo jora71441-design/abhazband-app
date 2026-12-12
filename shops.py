@@ -72,6 +72,28 @@ def _clean_cat_list(raw: Any) -> List[str]:
     return []
 
 
+def _clean_tags_list(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        out = []
+        for x in raw:
+            t = str(x or "").strip()[:50]
+            if t and t != "-" and t not in out:
+                out.append(t)
+        return out[:4]
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned or cleaned == "-":
+            return []
+        parts = re.split(r"[,;\n]+", cleaned)
+        out = []
+        for p in parts:
+            t = p.strip()[:50]
+            if t and t != "-" and t not in out:
+                out.append(t)
+        return out[:4]
+    return []
+
+
 # ==================== SUPABASE CRUD ====================
 async def sb_list_shops(
     session: ClientSession,
@@ -122,6 +144,7 @@ async def sb_add_shop(session: ClientSession, payload: Dict[str, Any]) -> Tuple[
         "in_stock_categories": _clean_cat_list(payload.get("in_stock_categories")),
         "on_order_categories": _clean_cat_list(payload.get("on_order_categories")),
         "is_partner": bool(payload.get("is_partner", False)),
+        "tags": _clean_tags_list(payload.get("tags")),
         "promo_code": str(payload.get("promo_code") or "").strip()[:80],
         "url": str(payload.get("url") or "").strip()[:260],
         "notes": str(payload.get("notes") or "").strip()[:500],
@@ -239,11 +262,13 @@ def format_shops_context(shops_list: List[dict]) -> str:
         p_tag = " [ПАРТНЁР ABHAZ BAND]" if s.get("is_partner") else ""
         in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "нет"
         ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "нет"
+        tags_list = _clean_tags_list(s.get("tags"))
+        tags_part = f" | градации/фишки: {', '.join(tags_list)}" if tags_list else ""
         promo = f" | промокод: {s['promo_code']}" if s.get("promo_code") else ""
         url = f" | ссылка: {s['url']}" if s.get("url") else ""
         notes = f" | заметка: {s['notes']}" if s.get("notes") else ""
         lines.append(
-            f"- {s.get('name')}{p_tag} [{loc}, {rf_tag}] | в наличии: {in_c} | под заказ: {ord_c}{promo}{notes}{url}"
+            f"- {s.get('name')}{p_tag} [{loc}, {rf_tag}] | в наличии: {in_c} | под заказ: {ord_c}{tags_part}{promo}{notes}{url}"
         )
     return "\n".join(lines) if lines else "База магазинов и сервисов пока пуста."
 
@@ -280,13 +305,19 @@ def _format_shop_line(s: dict) -> str:
     city = (s.get("city") or "").strip()
     city_part = f" ({html.escape(city)})" if city else ""
     partner_badge = " ⭐️ <b>Партнёр</b>" if s.get("is_partner") else ""
+    tags_list = _clean_tags_list(s.get("tags"))
+    tags_part = (
+        "\n  " + " • ".join(f"<code>{html.escape(t)}</code>" for t in tags_list)
+        if tags_list
+        else ""
+    )
     promo = (s.get("promo_code") or "").strip()
     promo_part = f"\n  🎁 Промокод: <code>{html.escape(promo)}</code>" if promo else ""
     notes = (s.get("notes") or "").strip()
     notes_part = f"\n  <i>{html.escape(notes[:160])}</i>" if notes else ""
     url = (s.get("url") or "").strip()
     url_part = f"\n  🔗 {html.escape(url)}" if url else ""
-    return f"• <b>{name}</b>{city_part}{partner_badge}{notes_part}{promo_part}{url_part}"
+    return f"• <b>{name}</b>{city_part}{partner_badge}{tags_part}{notes_part}{promo_part}{url_part}"
 
 
 def build_shops_results_ui(
@@ -344,7 +375,7 @@ def build_shops_results_ui(
         ],
     ]
     if category in ("bikes", "parts", "wheels"):
-        kb_rows.append([{"text": "🚲 Подбор байка / запчастей в LifeRideLife", "url": "https://t.me/liferidelife_bot/app"}])
+        kb_rows.append([{"text": "🚲 Подбор байка / запчастей в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
     kb_rows.append([
         {"text": "⬅️ Все категории", "callback_data": "sh_menu"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
@@ -354,16 +385,17 @@ def build_shops_results_ui(
 
 # ==================== АДМИН-UI И ПАРСЕР ДОБАВЛЕНИЯ ====================
 ADMIN_SHOP_TEMPLATE = (
-    "Название: Веломаркет ЦСКА\n"
+    "Название: FREE-RIDE. Велосалон\n"
     "Регион: msk\n"
     "Город: Москва\n"
     "Доставка по РФ: да\n"
-    "В наличии: wheels, parts, gear\n"
-    "Под заказ: bikes\n"
-    "Партнёр: нет\n"
+    "В наличии: bikes, wheels, parts, service\n"
+    "Под заказ: bikes, wheels\n"
+    "Фишки: 💎 Премиум, 🏬 Шоурум / Примерка\n"
+    "Партнёр: да\n"
     "Промокод: -\n"
-    "Ссылка: https://velomarket-cska.ru\n"
-    "Заметка: Большой выбор шоссейных покрышек и экипировки в наличии"
+    "Ссылка: https://t.me/velosalon_free_ride\n"
+    "Заметка: Брендовые велосипеды, топовые компоненты и сервис на ул. Ткацкой, д.5, с.2 (@Free_Ride_store)"
 )
 
 
@@ -399,6 +431,10 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
     if not in_stock and not on_order:
         return None, "Укажи хотя бы одну категорию в «В наличии» или «Под заказ» (wheels, parts, gear, bikes, nutrition, service)."
 
+    tags = _clean_tags_list(
+        fields.get("фишки") or fields.get("градации") or fields.get("теги") or fields.get("tags") or ""
+    )
+
     promo = fields.get("промокод") or fields.get("promo") or ""
     if promo == "-":
         promo = ""
@@ -419,6 +455,7 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
         "in_stock_categories": in_stock,
         "on_order_categories": on_order,
         "is_partner": is_partner,
+        "tags": tags,
         "promo_code": promo,
         "url": url,
         "notes": notes,
@@ -459,6 +496,7 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
         f"• Доставка по РФ: <b>{'✅ Да' if s.get('ships_rf') else '❌ Нет'}</b>\n"
         f"• 🟢 В наличии: <code>{html.escape(in_c)}</code>\n"
         f"• ⏳ Под заказ: <code>{html.escape(ord_c)}</code>\n"
+        f"• 🏷 Фишки / градации: <i>{html.escape(', '.join(_clean_tags_list(s.get('tags'))) or '—')}</i>\n"
         f"• ⭐️ Партнёр клуба: <b>{'Да' if is_p else 'Нет'}</b>\n"
         f"• 🎁 Промокод: <code>{html.escape(str(s.get('promo_code') or '—'))}</code>\n"
         f"• 🔗 Ссылка: {html.escape(str(s.get('url') or '—'))}\n"
