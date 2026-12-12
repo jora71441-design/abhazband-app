@@ -6818,6 +6818,27 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
+            if mode == "adm_sh_disc":
+                sid = int(pending.get("shop_id") or 0)
+                clean_d = "" if text.strip().lower() in ("-", "clear", "удалить", "очистить", "нет") else text.strip()[:120]
+                ok_d, err_d = await shops.sb_update_shop_discount(session, sid, clean_d)
+                if not ok_d:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Не удалось обновить скидку в Supabase: <code>{html.escape(err_d)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ К карточке магазина", "callback_data": f"adm_sh_view:{sid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                row = await shops.sb_get_shop(session, sid)
+                if row:
+                    s_txt, s_kb = shops.build_admin_shop_card_ui(row)
+                    status_hdr = f"✅ <b>Скидка клуба Abhaz Band сохранена:</b> {html.escape(clean_d)}" if clean_d else "🗑 <b>Скидка очищена.</b>"
+                    await send_message(session, chat_id, f"{status_hdr}\n\n{s_txt}", reply_markup=s_kb, message_thread_id=thread_id)
+                else:
+                    await send_message(session, chat_id, "✅ Скидка обновлена.", message_thread_id=thread_id)
+                return
             if mode == "gw_set_url":
                 gid = pending.get("gid") or ACTIVE_DAILY_GIVEAWAY_ID
                 clean_u = text.strip()
@@ -7929,6 +7950,25 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 t_sh, m_sh = shops.build_admin_shop_card_ui(row)
                 await edit_message(session, chat_id, msg_id, t_sh, m_sh)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Статус партнёра обновлён"})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_disc:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        sid = int(sid_s)
+        PENDING_INPUT[user_id] = {"mode": "adm_sh_disc", "shop_id": sid}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🎁 <b>Скидка клуба Abhaz Band для магазина #{sid}</b>\n\n"
+            "Пришли следующим сообщением текст скидки (например: <code>5%</code> или <code>5% на компоненты и ТО</code>).\n"
+            "<i>Чтобы убрать скидку — отправь <code>-</code>.</i>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
 
     if user_id == ADMIN_ID and data.startswith("adm_sh_del:"):
