@@ -18,6 +18,7 @@ import chat_assistant
 import aggregator
 import nutrition
 import kit_order
+import shops
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -2096,6 +2097,7 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📤 Анкета формы", "url": kit_order.get_kit_share_url(BOT_USERNAME)},
             ],
             [
+                {"text": "🛒 Магазины", "callback_data": "adm_sh_list"},
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -4412,7 +4414,8 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
                 {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
             ],
             [
-                {"text": "🏕 Кэмпы Abhaz Band", "callback_data": "ai_q:camps"},
+                {"text": "🛒 Где купить", "callback_data": "sh_menu"},
+                {"text": "🏕 Кемпы Abhaz Band", "callback_data": "ai_q:camps"},
             ],
             [
                 {"text": f"📍 {region_label}", "callback_data": "dg_reg_menu"},
@@ -4452,7 +4455,9 @@ def _build_concierge_reply_keyboard(
                 {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
             ])
 
-    if action == "buddies":
+    if action == "shops":
+        rows.append([{"text": "🛒 Открыть каталог «Где купить»", "callback_data": "sh_menu"}])
+    elif action == "buddies":
         bd_cb = f"bd_board:{buddy_region}" if (buddy_region and buddy_region in REGION_LABELS) else "bd_board_me"
         rows.append([{"text": "🤝 Найти компаньона", "callback_data": bd_cb}])
     elif action == "nutrition":
@@ -4676,6 +4681,7 @@ async def handle_concierge_query(
 
     knowledge_items = await aggregator.sb_list_knowledge(session, active_only=True, limit=30)
     recent_digests = await aggregator.sb_list_digests_context(session, limit=16)
+    shops_list = await shops.sb_list_shops(session, active_only=True, limit=60)
 
     explicit_region = detect_explicit_region(low)
     effective_region = explicit_region or user_region
@@ -4696,6 +4702,7 @@ async def handle_concierge_query(
         chat_history=chat_hist,
         user_name=user_name,
         explicit_query_region=explicit_region,
+        shops_blob=shops.format_shops_context(shops_list),
     )
 
     if err or not answer_text:
@@ -6784,6 +6791,37 @@ async def handle_text(session: ClientSession, message: dict):
                 t_sp, m_sp = await build_admin_slot_payment_ui(session, slot_row_id)
                 await send_message(session, chat_id, f"✅ <b>Стоимость и тариф сохранены!</b>\n\n{t_sp}", reply_markup=m_sp, message_thread_id=thread_id)
                 return
+            if mode == "adm_sh_add":
+                parsed_sh, err_sh = shops.parse_admin_shop_text(text)
+                if not parsed_sh:
+                    PENDING_INPUT[user_id] = {"mode": "adm_sh_add"}
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ {html.escape(err_sh)}\n\nОтправь исправленный текст по шаблону или нажми отмену:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "adm_sh_list"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                saved_sh, sb_err = await shops.sb_add_shop(session, parsed_sh)
+                if not saved_sh:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Ошибка сохранения магазина в Supabase: <code>{html.escape(sb_err)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "🛒 К списку магазинов", "callback_data": "adm_sh_list"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                s_txt, s_kb = shops.build_admin_shop_card_ui(saved_sh)
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ <b>Магазин добавлен в каталог!</b>\n\n{s_txt}",
+                    reply_markup=s_kb,
+                    message_thread_id=thread_id,
+                )
+                return
             if mode == "gw_set_url":
                 gid = pending.get("gid") or ACTIVE_DAILY_GIVEAWAY_ID
                 clean_u = text.strip()
@@ -7459,6 +7497,13 @@ async def handle_text(session: ClientSession, message: dict):
         await send_message(session, chat_id, t_bd, reply_markup=m_bd, message_thread_id=thread_id)
         return
 
+    if text.startswith("/shops"):
+        sub_sh = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
+        t_sh, m_sh = shops.build_shops_menu_ui(u_reg)
+        await send_message(session, chat_id, t_sh, reply_markup=m_sh, message_thread_id=thread_id)
+        return
+
     if text.startswith("/onboarding"):
         PENDING_INPUT.pop(user_id, None)
         sub_ob = await sb_ensure_subscriber(session, user)
@@ -7790,6 +7835,83 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await moderation.handle_unban_callback(
             tg_request, edit_message, session, callback_query, ADMIN_ID
         )
+        return
+
+    if data == "sh_menu":
+        sub_sh = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
+        t_sh, m_sh = shops.build_shops_menu_ui(u_reg)
+        await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("sh_cat:"):
+        parts = data.split(":")
+        cat_k = parts[1].strip().lower() if len(parts) >= 2 else "wheels"
+        mode_k = parts[2].strip().lower() if len(parts) >= 3 else "all"
+        sub_sh = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
+        sh_list = await shops.sb_list_shops(session, active_only=True, limit=100)
+        t_sh, m_sh = shops.build_shops_results_ui(sh_list, cat_k, u_reg, mode=mode_k)
+        await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data == "adm_sh_list":
+        PENDING_INPUT.pop(user_id, None)
+        sh_list = await shops.sb_list_shops(session, active_only=False, limit=50)
+        t_sh, m_sh = shops.build_admin_shops_ui(sh_list)
+        await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data == "adm_sh_add":
+        PENDING_INPUT[user_id] = {"mode": "adm_sh_add"}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "➕ <b>Добавление магазина в каталог</b>\n\n"
+            "Скопируй и заполни шаблон ниже (категории: <code>wheels, parts, gear, bikes, nutrition, service</code>; "
+            "регионы: <code>sochi_abhazia, msk, spb, krasnodar, other, all</code>):\n\n"
+            f"<pre>{html.escape(shops.ADMIN_SHOP_TEMPLATE)}</pre>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "adm_sh_list"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_view:"):
+        sid_s = data.split(":", 1)[1].strip()
+        row = await shops.sb_get_shop(session, int(sid_s)) if sid_s.isdigit() else None
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Магазин не найден", "show_alert": True})
+            return
+        t_sh, m_sh = shops.build_admin_shop_card_ui(row)
+        await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_part:"):
+        parts = data.split(":")
+        if len(parts) >= 3 and parts[1].isdigit():
+            sid = int(parts[1])
+            new_p = parts[2] == "1"
+            await shops.sb_toggle_shop_partner(session, sid, new_p)
+            row = await shops.sb_get_shop(session, sid)
+            if row:
+                t_sh, m_sh = shops.build_admin_shop_card_ui(row)
+                await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Статус партнёра обновлён"})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_del:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if sid_s.isdigit():
+            await shops.sb_delete_shop(session, int(sid_s))
+        sh_list = await shops.sb_list_shops(session, active_only=False, limit=50)
+        t_sh, m_sh = shops.build_admin_shops_ui(sh_list)
+        await edit_message(session, chat_id, msg_id, t_sh, m_sh)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Магазин удалён"})
         return
 
     if data == "ignore":
