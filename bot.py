@@ -7837,6 +7837,37 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         return
 
+    if data == "ignore":
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "cal_limit":
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {
+                "callback_query_id": cb_id,
+                "text": "В виджете показаны 4 ближайших месяца. Остальные даты — в кнопке «Полный календарь».",
+                "show_alert": False,
+            },
+        )
+        return
+
+    if not msg:
+        return
+
+    chat_id = msg["chat"]["id"]
+    msg_id = msg["message_id"]
+    thread_id = msg.get("message_thread_id")
+    if user_id:
+        PENDING_ONBOARDING_NAME.pop(user_id, None)
+        if not data.startswith("bd_"):
+            PENDING_BUDDY_INPUT.pop(user_id, None)
+        if not data.startswith("pf_"):
+            PENDING_PROFILE_NAME.pop(user_id, None)
+        if not data.startswith("kit_"):
+            kit_order.KIT_ORDER_STATE.pop(user_id, None)
+
     if data == "sh_menu":
         sub_sh = await sb_ensure_subscriber(session, user)
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
@@ -7913,37 +7944,6 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await edit_message(session, chat_id, msg_id, t_sh, m_sh)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Магазин удалён"})
         return
-
-    if data == "ignore":
-        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
-        return
-
-    if data == "cal_limit":
-        await tg_request(
-            session,
-            "answerCallbackQuery",
-            {
-                "callback_query_id": cb_id,
-                "text": "В виджете показаны 4 ближайших месяца. Остальные даты — в кнопке «Полный календарь».",
-                "show_alert": False,
-            },
-        )
-        return
-
-    if not msg:
-        return
-
-    chat_id = msg["chat"]["id"]
-    msg_id = msg["message_id"]
-    thread_id = msg.get("message_thread_id")
-    if user_id:
-        PENDING_ONBOARDING_NAME.pop(user_id, None)
-        if not data.startswith("bd_"):
-            PENDING_BUDDY_INPUT.pop(user_id, None)
-        if not data.startswith("pf_"):
-            PENDING_PROFILE_NAME.pop(user_id, None)
-        if not data.startswith("kit_"):
-            kit_order.KIT_ORDER_STATE.pop(user_id, None)
 
     if data == "nav_overview":
         is_private_cb = (msg.get("chat", {}).get("type") == "private")
