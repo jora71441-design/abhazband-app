@@ -1310,7 +1310,7 @@ def get_capabilities_ui(user_name: Optional[str], region_label: str) -> Tuple[st
         "• <b>🔔 Персональные напоминания в личку</b> — нажми «Напомнить» в календаре заездов или просто напиши: <i>«Напомни в пятницу в 18:00 про выезд»</i>.\n"
         "• <b>📰 Персональный велодайджест</b> — новости шоссе и гравела, железо, питание, клубы региона и акции в удобный тебе час по МСК.\n"
         "• <b>⚡ Калькулятор питания</b> — за 15 секунд посчитает гели и углеводы на гонку, заезд или кэмп.\n"
-        "• <b>📅 Календарь, кэмпы и Abhaz Band Hub</b> — расписание выездов и сборов в Абхазии, bike-fit, давление в шинах и подбор велосипедов LifeRideLife.\n\n"
+        "• <b>📅 Календарь, кэмпы и Abhaz Band Hub</b> — расписание выездов и сборов в Абхазии, bike-fit, давление в шинах и подбор велосипедов Life Ride Life.\n\n"
         "<i>💬 Пробуй прямо сейчас — жми любую кнопку ниже или просто напиши свой вопрос в чат!</i>"
     )
     markup = {
@@ -2064,10 +2064,6 @@ def preview_controls_keyboard(branch: str) -> Dict[str, Any]:
 def admin_panel_keyboard() -> Dict[str, Any]:
     return {
         "inline_keyboard": [
-            [
-                {"text": "🌿 Новая preview-ветка", "callback_data": "sys_new_pv"},
-                {"text": "📋 Список preview", "callback_data": "sys_list_pv"},
-            ],
             [
                 {"text": "📊 Статус", "callback_data": "sys_status"},
                 {"text": "⏪ Откатить main", "callback_data": "sys_rb_ask"},
@@ -4278,7 +4274,7 @@ async def build_bonus_ui(session: ClientSession, user_id: int) -> Tuple[str, Dic
         f"Доступно: <b>{_fmt_rub(bal)} ₽</b>\n",
         "<b>Как использовать бонусы:</b>",
         "• 1 бонус = 1 ₽.",
-        "• Можно оплатить часть стоимости кемпа Abhaz Band или подбора велосипеда в LifeRideLife.",
+        "• Можно оплатить часть стоимости кемпа Abhaz Band или подбора велосипеда в Life Ride Life.",
         "• При любой заявке в боте баланс автоматически подтягивается — просто скажи организатору, что хочешь списать бонусы.\n",
     ]
     if txs:
@@ -4477,7 +4473,7 @@ def _build_concierge_reply_keyboard(
     elif action == "region":
         rows.append([{"text": "📍 Сменить регион", "callback_data": "dg_reg_menu"}])
     elif action == "liferidelife":
-        rows.append([{"text": "🚲 Подбор в LifeRideLife", "url": "https://t.me/liferidelife_bot/app"}])
+        rows.append([{"text": "🚲 Подбор в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
     elif action == "piti4":
         rows.append([{"text": "💬 Написать организатору (@Piti4)", "url": "https://t.me/Piti4"}])
 
@@ -5191,7 +5187,7 @@ KB_TOPICS: List[Tuple[str, str]] = [
     ("festivals", "🏆 Фестивали и гонки"),
     ("logistics", "🚆 Логистика / Граница"),
     ("shop", "🛍 Магазин / Велоуют"),
-    ("bikes", "🚲 Железо / LifeRideLife"),
+    ("bikes", "🚲 Железо / Life Ride Life"),
     ("nutrition", "🥗 Питание и партнёры"),
     ("general", "📌 Правила и FAQ"),
 ]
@@ -5229,7 +5225,7 @@ KB_TEMPLATES: Dict[str, str] = {
         "• Оплата бонусами и заказ: @Piti4"
     ),
     "bikes": (
-        "LifeRideLife — подбор велосипедов и комплектующих:\n"
+        "Life Ride Life — подбор велосипедов и комплектующих:\n"
         "• Что подбираем (шоссе, гравел, рамы, Di2/AXS/WheelTop): ...\n"
         "• Условия, проверка геометрии и сроки доставки: ...\n"
         "• Каталог и подбор в боте: https://t.me/liferidelife_bot/app"
@@ -7594,7 +7590,7 @@ async def handle_text(session: ClientSession, message: dict):
                     f"{hi_bd}пасибо, что ты с <b>Abhaz Band</b>!\n"
                     f"• 💰 Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
                     f"• ⏳ Срок действия подарка: <b>1 год (365 дней)</b>\n"
-                    f"• 🚴 Можно потратить на любые события клуба — от гонок и Social Rides до кэмпов (и на подбор велосипеда в LifeRideLife).\n\n"
+                    f"• 🚴 Можно потратить на любые события клуба — от гонок и Social Rides до кэмпов (и на подбор велосипеда в Life Ride Life).\n\n"
                     "<i>Загляни в Личный кабинет или открой мини-апп Abhaz Band Hub ниже 👇</i>"
                 )
             elif bd_status == "already_granted":
@@ -7976,7 +7972,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 f"🎂 <b>Подарок +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽ зачислен на твой счёт!</b>\n\n"
                 f"• 💰 Текущий баланс: <b>{_fmt_rub(new_bal)} ₽</b>\n"
                 f"• ⏳ Срок действия подарка: <b>1 год (365 дней)</b>\n"
-                "• 🚴 Можно потратить на любые события <b>Abhaz Band</b> — от гонок до кэмпов (и на подбор в LifeRideLife).",
+                "• 🚴 Можно потратить на любые события <b>Abhaz Band</b> — от гонок до кэмпов (и на подбор в Life Ride Life).",
                 kb_bd,
             )
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"🎂 +{_fmt_rub(BDAY_BONUS_AMOUNT)} ₽ начислены!"})
