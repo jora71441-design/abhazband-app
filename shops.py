@@ -1,0 +1,474 @@
+import html
+import logging
+import os
+import re
+import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple
+from aiohttp import ClientSession
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+
+SHOP_CATEGORIES: List[Tuple[str, str, str]] = [
+    ("wheels", "🛞", "Колёса и покрышки"),
+    ("parts", "⚙️", "Запчасти и трансмиссия"),
+    ("gear", "👕", "Экипировка и шлемы"),
+    ("bikes", "🚲", "Велосипеды и рамы"),
+    ("nutrition", "⚡", "Питание и гели"),
+    ("service", "🔧", "Велосервис и ТО"),
+]
+SHOP_CAT_META: Dict[str, Tuple[str, str]] = {k: (em, title) for k, em, title in SHOP_CATEGORIES}
+VALID_SHOP_CATS = set(SHOP_CAT_META.keys())
+
+SHOP_REGIONS: Dict[str, str] = {
+    "sochi_abhazia": "🌴 Абхазия / Сочи",
+    "msk": "🏙 Москва и ЦФО",
+    "spb": "⚓ СПб и Северо-Запад",
+    "krasnodar": "☀️ Краснодар и Юг",
+    "other": "🌍 Другой город",
+    "all": "🇷🇺 Вся Россия",
+}
+
+CAT_ALIASES: Dict[str, str] = {
+    "wheels": "wheels", "колеса": "wheels", "колёса": "wheels", "покрышки": "wheels",
+    "parts": "parts", "запчасти": "parts", "трансмиссия": "parts", "комплектующие": "parts",
+    "gear": "gear", "экип": "gear", "экипировка": "gear", "одежда": "gear", "шлемы": "gear",
+    "bikes": "bikes", "велосипеды": "bikes", "велы": "bikes", "рамы": "bikes",
+    "nutrition": "nutrition", "питание": "nutrition", "гели": "nutrition",
+    "service": "service", "сервис": "service", "то": "service", "мастерская": "service",
+}
+
+
+def _sb_headers() -> Dict[str, str]:
+    key = os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip()
+    return {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "Prefer": "return=representation",
+    }
+
+
+def _sb_url() -> str:
+    return os.getenv("SUPABASE_URL", SUPABASE_URL).strip().rstrip("/")
+
+
+def _clean_cat_list(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        out = []
+        for x in raw:
+            k = CAT_ALIASES.get(str(x or "").strip().lower())
+            if k and k not in out:
+                out.append(k)
+        return out
+    if isinstance(raw, str):
+        parts = re.split(r"[,;/\s]+", raw.strip().lower())
+        out = []
+        for p in parts:
+            k = CAT_ALIASES.get(p.strip())
+            if k and k not in out:
+                out.append(k)
+        return out
+    return []
+
+
+# ==================== SUPABASE CRUD ====================
+async def sb_list_shops(
+    session: ClientSession,
+    active_only: bool = True,
+    limit: int = 100,
+) -> List[dict]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return []
+    url = f"{base}/rest/v1/shops?order=is_partner.desc,id.desc&limit={int(limit)}"
+    if active_only:
+        url += "&is_active=eq.true"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data if isinstance(data, list) else []
+    except Exception as exc:
+        logging.warning(f"sb_list_shops error: {exc}")
+    return []
+
+
+async def sb_get_shop(session: ClientSession, shop_id: int) -> Optional[dict]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return None
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_shop error: {exc}")
+    return None
+
+
+async def sb_add_shop(session: ClientSession, payload: Dict[str, Any]) -> Tuple[Optional[dict], str]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{base}/rest/v1/shops"
+    clean_payload = {
+        "name": str(payload.get("name") or "").strip()[:120],
+        "region": str(payload.get("region") or "all").strip().lower()[:40],
+        "city": str(payload.get("city") or "").strip()[:80],
+        "ships_rf": bool(payload.get("ships_rf", True)),
+        "in_stock_categories": _clean_cat_list(payload.get("in_stock_categories")),
+        "on_order_categories": _clean_cat_list(payload.get("on_order_categories")),
+        "is_partner": bool(payload.get("is_partner", False)),
+        "promo_code": str(payload.get("promo_code") or "").strip()[:80],
+        "url": str(payload.get("url") or "").strip()[:260],
+        "notes": str(payload.get("notes") or "").strip()[:500],
+        "is_active": True,
+    }
+    if not clean_payload["name"]:
+        return None, "Не указано название магазина."
+    if not clean_payload["in_stock_categories"] and not clean_payload["on_order_categories"]:
+        return None, "Укажи хотя бы одну категорию в «В наличии» или «Под заказ»."
+    try:
+        async with session.post(url, headers=_sb_headers(), json=clean_payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                return (data[0] if isinstance(data, list) and data else None), "OK"
+            txt = await resp.text()
+            return None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return None, str(exc)
+
+
+async def sb_toggle_shop_partner(session: ClientSession, shop_id: int, is_partner: bool) -> bool:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return False
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"is_partner": bool(is_partner)}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_toggle_shop_partner error: {exc}")
+    return False
+
+
+async def sb_delete_shop(session: ClientSession, shop_id: int) -> bool:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return False
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    try:
+        async with session.delete(url, headers=_sb_headers(), timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_delete_shop error: {exc}")
+    return False
+
+
+# ==================== 4-СТУПЕНЧАТАЯ СОРТИРОВКА ====================
+def filter_and_rank_shops(
+    shops_list: List[dict],
+    category: str,
+    user_region: str,
+    mode: str = "all",
+) -> Dict[str, List[dict]]:
+    """
+    Раскладывает магазины по 4 приоритетным ступеням:
+      1) in_stock_local  — 🟢 В наличии в твоём регионе
+      2) in_stock_rf     — 📦 В наличии с доставкой по РФ
+      3) on_order_local  — ⏳ Под заказ в твоём регионе
+      4) on_order_rf     — 🌍 Под заказ с доставкой по РФ
+    Внутри каждой ступени партнёры Abhaz Band всегда идут первыми.
+    """
+    eff_reg = (user_region or "sochi_abhazia").strip().lower()
+    tiers: Dict[str, List[dict]] = {
+        "in_stock_local": [],
+        "in_stock_rf": [],
+        "on_order_local": [],
+        "on_order_rf": [],
+    }
+
+    for s in shops_list or []:
+        if not s.get("is_active", True):
+            continue
+        in_cats = set(_clean_cat_list(s.get("in_stock_categories")))
+        ord_cats = set(_clean_cat_list(s.get("on_order_categories")))
+        s_reg = (s.get("region") or "all").strip().lower()
+        ships_rf = bool(s.get("ships_rf", False))
+        is_local = (s_reg == eff_reg)
+
+        has_stock = category in in_cats
+        has_order = category in ord_cats
+
+        placed_in_stock = False
+        if mode in ("all", "in_stock") and has_stock:
+            if is_local:
+                tiers["in_stock_local"].append(s)
+                placed_in_stock = True
+            elif ships_rf or s_reg == "all":
+                tiers["in_stock_rf"].append(s)
+                placed_in_stock = True
+
+        if mode in ("all", "on_order") and has_order and not placed_in_stock:
+            if is_local:
+                tiers["on_order_local"].append(s)
+            elif ships_rf or s_reg == "all":
+                tiers["on_order_rf"].append(s)
+
+    for k in tiers:
+        tiers[k].sort(key=lambda x: (not bool(x.get("is_partner")), str(x.get("name") or "").lower()))
+
+    return tiers
+
+
+# ==================== КОНТЕКСТ ДЛЯ ИИ-КОНСЬЕРЖА ====================
+def format_shops_context(shops_list: List[dict]) -> str:
+    if not shops_list:
+        return "База магазинов и сервисов пока пуста."
+    lines: List[str] = []
+    for s in shops_list[:40]:
+        if not s.get("is_active", True):
+            continue
+        reg = s.get("region") or "all"
+        city = (s.get("city") or "").strip()
+        loc = f"{reg}/{city}" if city else reg
+        rf_tag = "доставка по РФ" if s.get("ships_rf") else "только локально"
+        p_tag = " [ПАРТНЁР ABHAZ BAND]" if s.get("is_partner") else ""
+        in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "нет"
+        ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "нет"
+        promo = f" | промокод: {s['promo_code']}" if s.get("promo_code") else ""
+        url = f" | ссылка: {s['url']}" if s.get("url") else ""
+        notes = f" | заметка: {s['notes']}" if s.get("notes") else ""
+        lines.append(
+            f"- {s.get('name')}{p_tag} [{loc}, {rf_tag}] | в наличии: {in_c} | под заказ: {ord_c}{promo}{notes}{url}"
+        )
+    return "\n".join(lines) if lines else "База магазинов и сервисов пока пуста."
+
+
+# ==================== ПОЛЬЗОВАТЕЛЬСКИЙ UI ====================
+def build_shops_menu_ui(user_region: str) -> Tuple[str, Dict[str, Any]]:
+    reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
+    text = (
+        f"🛒 <b>Где купить — {html.escape(reg_lbl)}</b>\n\n"
+        "Помощник подбирает проверенные веломагазины и сервисы по жёсткому приоритету:\n"
+        "1. 🟢 <b>В наличии</b> в твоём регионе\n"
+        "2. 📦 <b>В наличии</b> с доставкой по РФ\n"
+        "3. ⏳ <b>Под заказ</b> в регионе или по РФ\n\n"
+        "<i>Выбери категорию, что именно ищешь:</i>"
+    )
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for k, em, title in SHOP_CATEGORIES:
+        buf.append({"text": f"{em} {title}", "callback_data": f"sh_cat:{k}:all"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([
+        {"text": f"📍 {reg_lbl}", "callback_data": "dg_reg_menu"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return text, {"inline_keyboard": rows}
+
+
+def _format_shop_line(s: dict) -> str:
+    name = html.escape(str(s.get("name") or ""))
+    city = (s.get("city") or "").strip()
+    city_part = f" ({html.escape(city)})" if city else ""
+    partner_badge = " ⭐️ <b>Партнёр</b>" if s.get("is_partner") else ""
+    promo = (s.get("promo_code") or "").strip()
+    promo_part = f"\n  🎁 Промокод: <code>{html.escape(promo)}</code>" if promo else ""
+    notes = (s.get("notes") or "").strip()
+    notes_part = f"\n  <i>{html.escape(notes[:160])}</i>" if notes else ""
+    url = (s.get("url") or "").strip()
+    url_part = f"\n  🔗 {html.escape(url)}" if url else ""
+    return f"• <b>{name}</b>{city_part}{partner_badge}{notes_part}{promo_part}{url_part}"
+
+
+def build_shops_results_ui(
+    shops_list: List[dict],
+    category: str,
+    user_region: str,
+    mode: str = "all",
+) -> Tuple[str, Dict[str, Any]]:
+    em, cat_title = SHOP_CAT_META.get(category, ("🛒", category))
+    reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
+    tiers = filter_and_rank_shops(shops_list, category, user_region, mode=mode)
+
+    mode_lbl = {
+        "all": "Сначала в наличии",
+        "in_stock": "Только в наличии",
+        "on_order": "Под заказ",
+    }.get(mode, "Сначала в наличии")
+
+    lines = [
+        f"{em} <b>{html.escape(cat_title)} — {html.escape(reg_lbl)}</b>",
+        f"<i>Фильтр: {mode_lbl}</i>\n",
+    ]
+
+    tier_headers = [
+        ("in_stock_local", "🟢 <b>В наличии в твоём регионе:</b>"),
+        ("in_stock_rf", "📦 <b>В наличии с доставкой по РФ:</b>"),
+        ("on_order_local", "⏳ <b>Под заказ в твоём регионе:</b>"),
+        ("on_order_rf", "🌍 <b>Под заказ с доставкой по РФ:</b>"),
+    ]
+
+    total_found = 0
+    for t_key, t_hdr in tier_headers:
+        items = tiers.get(t_key) or []
+        if not items:
+            continue
+        total_found += len(items)
+        lines.append(t_hdr)
+        for s in items[:5]:
+            lines.append(_format_shop_line(s))
+        lines.append("")
+
+    if total_found == 0:
+        lines.append(
+            "Пока по этому фильтру в базе нет проверенных магазинов.\n"
+            "Если знаешь хороший магазин в своём городе — просто напиши его название в чат, мы добавим его в каталог!"
+        )
+
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [
+            {"text": f"{'✅ ' if mode == 'all' else ''}Все (сначала наличие)", "callback_data": f"sh_cat:{category}:all"},
+        ],
+        [
+            {"text": f"{'✅ ' if mode == 'in_stock' else ''}🟢 Только наличие", "callback_data": f"sh_cat:{category}:in_stock"},
+            {"text": f"{'✅ ' if mode == 'on_order' else ''}⏳ Под заказ", "callback_data": f"sh_cat:{category}:on_order"},
+        ],
+    ]
+    if category in ("bikes", "parts", "wheels"):
+        kb_rows.append([{"text": "🚲 Подбор байка / запчастей в LifeRideLife", "url": "https://t.me/liferidelife_bot/app"}])
+    kb_rows.append([
+        {"text": "⬅️ Все категории", "callback_data": "sh_menu"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+# ==================== АДМИН-UI И ПАРСЕР ДОБАВЛЕНИЯ ====================
+ADMIN_SHOP_TEMPLATE = (
+    "Название: Веломаркет ЦСКА\n"
+    "Регион: msk\n"
+    "Город: Москва\n"
+    "Доставка по РФ: да\n"
+    "В наличии: wheels, parts, gear\n"
+    "Под заказ: bikes\n"
+    "Партнёр: нет\n"
+    "Промокод: -\n"
+    "Ссылка: https://velomarket-cska.ru\n"
+    "Заметка: Большой выбор шоссейных покрышек и экипировки в наличии"
+)
+
+
+def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Парсит структурированный текст добавления магазина от админа."""
+    fields: Dict[str, str] = {}
+    for ln in (raw_text or "").splitlines():
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        fields[k.strip().lower()] = v.strip()
+
+    name = fields.get("название") or fields.get("name") or ""
+    if not name:
+        return None, "Не найдена строка «Название: ...»."
+
+    reg_raw = (fields.get("регион") or fields.get("region") or "all").strip().lower()
+    if reg_raw not in SHOP_REGIONS:
+        reg_raw = "all"
+
+    city = fields.get("город") or fields.get("city") or ""
+    if city == "-":
+        city = ""
+
+    rf_raw = (fields.get("доставка по рф") or fields.get("доставка") or fields.get("ships_rf") or "да").strip().lower()
+    ships_rf = rf_raw not in ("нет", "no", "false", "0", "-")
+
+    part_raw = (fields.get("партнёр") or fields.get("партнер") or fields.get("partner") or "нет").strip().lower()
+    is_partner = part_raw in ("да", "yes", "true", "1", "+")
+
+    in_stock = _clean_cat_list(fields.get("в наличии") or fields.get("in_stock") or "")
+    on_order = _clean_cat_list(fields.get("под заказ") or fields.get("on_order") or "")
+    if not in_stock and not on_order:
+        return None, "Укажи хотя бы одну категорию в «В наличии» или «Под заказ» (wheels, parts, gear, bikes, nutrition, service)."
+
+    promo = fields.get("промокод") or fields.get("promo") or ""
+    if promo == "-":
+        promo = ""
+
+    url = fields.get("ссылка") or fields.get("url") or ""
+    if url == "-":
+        url = ""
+
+    notes = fields.get("заметка") or fields.get("notes") or ""
+    if notes == "-":
+        notes = ""
+
+    return {
+        "name": name,
+        "region": reg_raw,
+        "city": city,
+        "ships_rf": ships_rf,
+        "in_stock_categories": in_stock,
+        "on_order_categories": on_order,
+        "is_partner": is_partner,
+        "promo_code": promo,
+        "url": url,
+        "notes": notes,
+    }, "OK"
+
+
+def build_admin_shops_ui(shops_list: List[dict]) -> Tuple[str, Dict[str, Any]]:
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [{"text": "➕ Добавить магазин", "callback_data": "adm_sh_add"}],
+    ]
+    if not shops_list:
+        text = (
+            "🛒 <b>Магазины и партнёры (база пуста)</b>\n\n"
+            "Добавь первые проверенные магазины — помощник сразу начнёт рекомендовать их райдерам "
+            "с приоритетом «сначала в наличии, потом под заказ»."
+        )
+    else:
+        text = f"🛒 <b>Магазины и партнёры ({len(shops_list)})</b>\n\nНажми на магазин, чтобы открыть карточку, переключить статус партнёра или удалить:"
+        for s in shops_list[:15]:
+            sid = int(s["id"])
+            star = "⭐️ " if s.get("is_partner") else ""
+            city = (s.get("city") or s.get("region") or "").strip()
+            kb_rows.append([{"text": f"{star}{str(s.get('name') or '')[:26]} ({city[:14]})", "callback_data": f"adm_sh_view:{sid}"}])
+
+    kb_rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
+    return text, {"inline_keyboard": kb_rows}
+
+
+def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
+    sid = int(s["id"])
+    reg_lbl = SHOP_REGIONS.get(s.get("region") or "all", s.get("region") or "all")
+    in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "—"
+    ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "—"
+    is_p = bool(s.get("is_partner"))
+    text = (
+        f"🛒 <b>Магазин #{sid}: {html.escape(str(s.get('name') or ''))}</b>\n\n"
+        f"• Регион: <b>{html.escape(reg_lbl)}</b> ({html.escape(str(s.get('city') or '—'))})\n"
+        f"• Доставка по РФ: <b>{'✅ Да' if s.get('ships_rf') else '❌ Нет'}</b>\n"
+        f"• 🟢 В наличии: <code>{html.escape(in_c)}</code>\n"
+        f"• ⏳ Под заказ: <code>{html.escape(ord_c)}</code>\n"
+        f"• ⭐️ Партнёр клуба: <b>{'Да' if is_p else 'Нет'}</b>\n"
+        f"• 🎁 Промокод: <code>{html.escape(str(s.get('promo_code') or '—'))}</code>\n"
+        f"• 🔗 Ссылка: {html.escape(str(s.get('url') or '—'))}\n"
+        f"• 📝 Заметка: <i>{html.escape(str(s.get('notes') or '—'))}</i>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": "⭐️ Убрать статус партнёра" if is_p else "⭐️ Сделать партнёром", "callback_data": f"adm_sh_part:{sid}:{0 if is_p else 1}"}],
+            [{"text": "🗑 Удалить магазин", "callback_data": f"adm_sh_del:{sid}"}],
+            [{"text": "⬅️ К списку магазинов", "callback_data": "adm_sh_list"}],
+        ]
+    }
+    return text, markup
