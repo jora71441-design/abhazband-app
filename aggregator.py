@@ -826,13 +826,14 @@ async def _call_gemini_text(
     timeout: int = 45,
     err_prefix: str = "Gemini API",
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Единый вызов Gemini API с автопереключением (приоритет -> запасная) при 429/503/404 и защитой от RPM."""
+    """Единый вызов Gemini API с автопереключением (приоритет -> запасная -> gemini-2.5-flash), ретраями 503/429 и защитой от RPM."""
     global _GEMINI_LAST_CALL_TS
     primary_model = (model or "").strip() or "gemini-3-flash-preview"
     fallback_model = (os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-2.5-flash")
     models_chain: List[str] = [primary_model]
-    if fallback_model and fallback_model != primary_model:
-        models_chain.append(fallback_model)
+    for candidate in (fallback_model, "gemini-2.5-flash"):
+        if candidate and candidate not in models_chain:
+            models_chain.append(candidate)
 
     last_err = f"{err_prefix}: превышено число попыток"
     for m_idx, cur_model in enumerate(models_chain):
@@ -865,14 +866,18 @@ async def _call_gemini_text(
                                 f"переключаюсь на запасную модель {models_chain[m_idx + 1]}"
                             )
                             break
+                        if resp.status == 404:
+                            return None, last_err
                         if resp.status == 429 and attempt < max_attempts - 1:
                             retry_hdr = (resp.headers.get("Retry-After") or "").strip()
                             delay = float(retry_hdr) if retry_hdr.isdigit() else (16.0 * (attempt + 1))
-                            logging.warning(f"{err_prefix} ({cur_model}) 429 rate-limit, retry {attempt + 1}/2 after {delay}s")
+                            logging.warning(f"{err_prefix} ({cur_model}) 429 rate-limit, retry {attempt + 1}/{max_attempts - 1} after {delay}s")
                             await asyncio.sleep(min(delay, 45.0))
                             continue
-                        if resp.status in (503, 502, 504) and attempt == 0:
-                            await asyncio.sleep(3.0)
+                        if resp.status in (503, 502, 504) and attempt < max_attempts - 1:
+                            delay = 6.0 if attempt == 0 else 14.0
+                            logging.warning(f"{err_prefix} ({cur_model}) HTTP {resp.status}, retry {attempt + 1}/{max_attempts - 1} after {delay}s")
+                            await asyncio.sleep(delay)
                             continue
                         return None, last_err
                     if resp.status != 200:
@@ -901,8 +906,8 @@ async def _call_gemini_text(
                 if has_fallback:
                     logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
                     break
-                if attempt == 0:
-                    await asyncio.sleep(2.0)
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(3.0 * (attempt + 1))
                     continue
                 return None, last_err
     return None, last_err
@@ -1696,10 +1701,10 @@ async def collect_and_draft_all(
                             stats["drafts_created"] += 1
                         else:
                             stats["errors"].append(f"{sub_topic}/{eff_region}: не удалось сохранить черновик в digest_drafts")
-                if ok_batches > 0:
+                if ok_batches == len(batches):
                     await _commit_cursors()
                     if not any_drafts_in_group and not tf:
-                        stats["errors"].append(f"auto/{region}: Gemini не нашёл постов под рубрики")
+                        logging.info(f"auto/{region}: Gemini не нашёл постов под рубрики (EMPTY)")
                 continue
 
             if topic in ("local_clubs", "deals", "online"):
@@ -1727,10 +1732,10 @@ async def collect_and_draft_all(
                             stats["drafts_created"] += 1
                         else:
                             stats["errors"].append(f"{t_part}/{reg_part}: не удалось сохранить черновик в digest_drafts")
-                if ok_batches > 0:
+                if ok_batches == len(batches):
                     await _commit_cursors()
                     if not any_drafts_in_group:
-                        stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
+                        logging.info(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY)")
                 continue
 
             draft_text, gem_err = await generate_digest_with_gemini(session, topic, region, group_posts, source_briefs=group_briefs)
@@ -1741,7 +1746,7 @@ async def collect_and_draft_all(
             await _commit_cursors()
 
             if draft_text == "EMPTY":
-                stats["errors"].append(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY — нет подходящих под рубрику)")
+                logging.info(f"{topic}/{region}: Gemini отфильтровал посты (EMPTY — нет подходящих под рубрику)")
             elif draft_text:
                 eff_tech_prof = (
                     "road" if tf == "tech_road"
@@ -2591,6 +2596,7 @@ async def answer_concierge_question(
     chat_history: Optional[List[Tuple[str, str]]] = None,
     user_name: Optional[str] = None,
     explicit_query_region: Optional[str] = None,
+    shops_blob: str = "",
 ) -> Tuple[Optional[str], str, Optional[Dict[str, Any]], Dict[str, Any], Optional[str]]:
     """
     Отвечает на свободный вопрос райдера с опорой на профиль, базу знаний bot_knowledge,
@@ -2754,6 +2760,9 @@ async def answer_concierge_question(
         "про подходящие фестивали или гонки Abhaz Band (из блока «ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND» или «БАЗА ЗНАНИЙ» — в первую очередь в тот же сезон, "
         "или ближайшие по дате). Без навязчивости и строго по реальным датам из блоков ниже.\n"
         "4. Если пользователь спрашивает про подбор велосипеда/комплектующих — коротко дай полезный ориентир и нативно предложи подбор через бота LifeRideLife (https://t.me/liferidelife_bot/app).\n"
+        "4.1. МАГАЗИНЫ, КОЛЁСА, ЗАПЧАСТИ И ЭКИПИРОВКА: если райдер спрашивает, где купить колёса, покрышки, запчасти, экипировку, питание или найти велосервис — опирайся на блок «МАГАЗИНЫ И СЕРВИСЫ». "
+        "ВСЕГДА сначала предлагай варианты В НАЛИЧИИ в регионе пользователя, затем В НАЛИЧИИ с доставкой по РФ, и только потом ПОД ЗАКАЗ. "
+        "Обязательно указывай промокоды и ссылки из блока и ставь \"suggested_action\": \"shops\". Если подходящего магазина нет — запиши пробел \"gap\" с reason_type=\"partner\".\n"
         "5. Если пользователь просит помочь собрать/настроить дайджест под себя — посоветуй конкретные рубрики из доступных (Шоссе, Гравел, Клубы региона, Станок и Онлайн, Питание, Железо и тесты, Фото, Акции и скидки) и предложи открыть настройки кнопкой ниже.\n"
         "6. ЕСЛИ В ДАННЫХ НИЖЕ НЕТ ТОЧНОГО ОТВЕТА (нет выездов на нужные выходные в регионе пользователя, нет факта о логистике/границе или спрашивают про локальный сервис/клуб, которого нет в базе):\n"
         "   - Заполни объект \"gap\" с needed=true, указав тип пробела:\n"
@@ -2785,7 +2794,7 @@ async def answer_concierge_question(
         "   - Если пользователь НЕ просил напоминание — всегда ставь \"reminder\": null.\n"
         "10. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
         "11. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
-        "   \"none\" | \"buddies\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
+        "   \"none\" | \"shops\" | \"buddies\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
         "{\"answer\": \"...\", \"suggested_action\": \"...\", \"is_outdoor_ride\": true|false, \"weather_city\": \"...\"|null, "
         "\"reminder\": null | {\"title\": \"...\", \"remind_at_msk\": \"YYYY-MM-DD HH:MM\", \"city_key\": \"...\"|null, \"is_ride\": true|false}, "
@@ -2798,6 +2807,8 @@ async def answer_concierge_question(
         f"{camps_blob}\n\n"
         "=== ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND (ЛОКАЦИЯ: АБХАЗИЯ, РЕГИОН: sochi_abhazia) ===\n"
         f"{festivals_blob}\n\n"
+        "=== МАГАЗИНЫ И СЕРВИСЫ (shops) ===\n"
+        f"{shops_blob or 'База магазинов и сервисов пока пуста.'}\n\n"
         "=== БАЗА ЗНАНИЙ (bot_knowledge) ===\n"
         f"{kb_blob}\n\n"
         "=== СВЕЖИЕ ВЫПУСКИ ДАЙДЖЕСТА ===\n"
@@ -2827,7 +2838,7 @@ async def answer_concierge_question(
         if not answer_text:
             return None, "none", None, {}, "Пустой текст ответа консьержа."
         action = str(parsed.get("suggested_action") or "none").strip().lower()
-        if action not in ("none", "buddies", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
+        if action not in ("none", "shops", "buddies", "nutrition", "camps", "calendar", "digest", "region", "liferidelife", "piti4"):
             action = "none"
         gap_raw = parsed.get("gap")
         gap_out: Optional[Dict[str, Any]] = None
