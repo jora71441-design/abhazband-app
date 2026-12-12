@@ -145,6 +145,7 @@ async def sb_add_shop(session: ClientSession, payload: Dict[str, Any]) -> Tuple[
         "on_order_categories": _clean_cat_list(payload.get("on_order_categories")),
         "is_partner": bool(payload.get("is_partner", False)),
         "tags": _clean_tags_list(payload.get("tags")),
+        "discount": str(payload.get("discount") or "").strip()[:120],
         "promo_code": str(payload.get("promo_code") or "").strip()[:80],
         "url": str(payload.get("url") or "").strip()[:260],
         "notes": str(payload.get("notes") or "").strip()[:500],
@@ -176,6 +177,23 @@ async def sb_toggle_shop_partner(session: ClientSession, shop_id: int, is_partne
     except Exception as exc:
         logging.warning(f"sb_toggle_shop_partner error: {exc}")
     return False
+
+
+async def sb_update_shop_discount(session: ClientSession, shop_id: int, discount: str) -> Tuple[bool, str]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    clean_d = str(discount or "").strip()[:120]
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"discount": clean_d}, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, "OK"
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_update_shop_discount error: {exc}")
+        return False, str(exc)
 
 
 async def sb_delete_shop(session: ClientSession, shop_id: int) -> bool:
@@ -264,11 +282,13 @@ def format_shops_context(shops_list: List[dict]) -> str:
         ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "нет"
         tags_list = _clean_tags_list(s.get("tags"))
         tags_part = f" | градации/фишки: {', '.join(tags_list)}" if tags_list else ""
+        disc_val = str(s.get("discount") or "").strip()
+        disc_part = f" | скидка клуба Abhaz Band: {disc_val}" if disc_val else ""
         promo = f" | промокод: {s['promo_code']}" if s.get("promo_code") else ""
         url = f" | ссылка: {s['url']}" if s.get("url") else ""
         notes = f" | заметка: {s['notes']}" if s.get("notes") else ""
         lines.append(
-            f"- {s.get('name')}{p_tag} [{loc}, {rf_tag}] | в наличии: {in_c} | под заказ: {ord_c}{tags_part}{promo}{notes}{url}"
+            f"- {s.get('name')}{p_tag} [{loc}, {rf_tag}] | в наличии: {in_c} | под заказ: {ord_c}{tags_part}{disc_part}{promo}{notes}{url}"
         )
     return "\n".join(lines) if lines else "База магазинов и сервисов пока пуста."
 
@@ -311,13 +331,21 @@ def _format_shop_line(s: dict) -> str:
         if tags_list
         else ""
     )
+    discount = str(s.get("discount") or "").strip()
     promo = (s.get("promo_code") or "").strip()
-    promo_part = f"\n  🎁 Промокод: <code>{html.escape(promo)}</code>" if promo else ""
+    if discount and promo:
+        benefit_part = f"\n  🎁 Скидка клуба Abhaz Band: <b>{html.escape(discount)}</b> (промокод: <code>{html.escape(promo)}</code>)"
+    elif discount:
+        benefit_part = f"\n  🎁 Скидка клуба Abhaz Band: <b>{html.escape(discount)}</b>"
+    elif promo:
+        benefit_part = f"\n  🎁 Промокод для клуба Abhaz Band: <code>{html.escape(promo)}</code>"
+    else:
+        benefit_part = ""
     notes = (s.get("notes") or "").strip()
     notes_part = f"\n  <i>{html.escape(notes[:160])}</i>" if notes else ""
     url = (s.get("url") or "").strip()
     url_part = f"\n  🔗 {html.escape(url)}" if url else ""
-    return f"• <b>{name}</b>{city_part}{partner_badge}{tags_part}{notes_part}{promo_part}{url_part}"
+    return f"• <b>{name}</b>{city_part}{partner_badge}{tags_part}{notes_part}{benefit_part}{url_part}"
 
 
 def build_shops_results_ui(
@@ -393,6 +421,7 @@ ADMIN_SHOP_TEMPLATE = (
     "Под заказ: bikes, wheels\n"
     "Фишки: 💎 Премиум, 🏬 Шоурум / Примерка\n"
     "Партнёр: да\n"
+    "Скидка: 5%\n"
     "Промокод: -\n"
     "Ссылка: https://t.me/velosalon_free_ride\n"
     "Заметка: Брендовые велосипеды, топовые компоненты и сервис на ул. Ткацкой, д.5, с.2 (@Free_Ride_store)"
@@ -435,6 +464,10 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
         fields.get("фишки") or fields.get("градации") or fields.get("теги") or fields.get("tags") or ""
     )
 
+    discount = fields.get("скидка") or fields.get("discount") or ""
+    if discount == "-":
+        discount = ""
+
     promo = fields.get("промокод") or fields.get("promo") or ""
     if promo == "-":
         promo = ""
@@ -456,6 +489,7 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
         "on_order_categories": on_order,
         "is_partner": is_partner,
         "tags": tags,
+        "discount": discount,
         "promo_code": promo,
         "url": url,
         "notes": notes,
@@ -498,12 +532,14 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
         f"• ⏳ Под заказ: <code>{html.escape(ord_c)}</code>\n"
         f"• 🏷 Фишки / градации: <i>{html.escape(', '.join(_clean_tags_list(s.get('tags'))) or '—')}</i>\n"
         f"• ⭐️ Партнёр клуба: <b>{'Да' if is_p else 'Нет'}</b>\n"
-        f"• 🎁 Промокод: <code>{html.escape(str(s.get('promo_code') or '—'))}</code>\n"
+        f"• 🎁 Скидка клуба Abhaz Band: <b>{html.escape(str(s.get('discount') or '—'))}</b>\n"
+        f"• 🏷 Промокод: <code>{html.escape(str(s.get('promo_code') or '—'))}</code>\n"
         f"• 🔗 Ссылка: {html.escape(str(s.get('url') or '—'))}\n"
         f"• 📝 Заметка: <i>{html.escape(str(s.get('notes') or '—'))}</i>"
     )
     markup = {
         "inline_keyboard": [
+            [{"text": "🎁 Задать скидку клуба", "callback_data": f"adm_sh_disc:{sid}"}],
             [{"text": "⭐️ Убрать статус партнёра" if is_p else "⭐️ Сделать партнёром", "callback_data": f"adm_sh_part:{sid}:{0 if is_p else 1}"}],
             [{"text": "🗑 Удалить магазин", "callback_data": f"adm_sh_del:{sid}"}],
             [{"text": "⬅️ К списку магазинов", "callback_data": "adm_sh_list"}],
