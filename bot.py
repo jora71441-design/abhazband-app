@@ -4253,7 +4253,10 @@ async def build_profile_ui(
             {"text": f"🤝 Заявки ({len(buddies)})", "callback_data": "bd_mine"},
         ],
         [{"text": f"🎲 Розыгрыши и билеты ({len(gw_entries)})", "callback_data": "pf_giveaways"}],
-        [{"text": "👕 Заказать клубную велоформу", "callback_data": "kit_start"}],
+        [
+            {"text": "🎯 Найти своё", "callback_data": "sh_menu"},
+            {"text": "👕 Клубная форма", "callback_data": "kit_start"},
+        ],
         [
             {"text": "📰 Дайджест", "callback_data": "dg_menu"},
             {"text": "🚀 Мой кэмп", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}},
@@ -4698,7 +4701,7 @@ async def handle_concierge_query(
         chat_history=chat_hist,
         user_name=user_name,
         explicit_query_region=explicit_region,
-        shops_blob=shops.format_shops_context(shops_list),
+        shops_blob=shops.format_shops_context(shops_list, user_region=effective_region),
     )
 
     if err or not answer_text:
