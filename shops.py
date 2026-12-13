@@ -22,6 +22,7 @@ SHOP_MENU_CATEGORIES: List[Tuple[str, str, str]] = [
     ("parts", "⚙️", "Комплектующие"),
     ("gear", "👕", "Экип"),
     ("nutrition", "⚡", "Питание"),
+    ("service", "🔧", "Велосервис и ТО"),
 ]
 SHOP_CAT_META: Dict[str, Tuple[str, str]] = {k: (em, title) for k, em, title in SHOP_CATEGORIES}
 VALID_SHOP_CATS = set(SHOP_CAT_META.keys())
@@ -411,7 +412,13 @@ def build_shop_narrow_prompt_ui(
     cnt_stock = len(tiers["in_stock_local"]) + len(tiers["in_stock_rf"])
     cnt_order = len(tiers["on_order_local"]) + len(tiers["on_order_rf"])
 
-    if cnt_stock or cnt_order:
+    if category == "service":
+        total_srv = cnt_stock + cnt_order
+        if total_srv:
+            summary_line = f"В твоём регионе найдено проверенных мастерских: <b>{total_srv}</b>.\n\n"
+        else:
+            summary_line = "По велосервисам в твоём регионе база ещё наполняется, но я помогу сориентироваться.\n\n"
+    elif cnt_stock or cnt_order:
         parts_cnt: List[str] = []
         if cnt_stock:
             parts_cnt.append(f"🟢 в наличии: <b>{cnt_stock}</b>")
@@ -492,17 +499,27 @@ def build_shops_results_ui(
         "on_order": "Под заказ",
     }.get(mode, "Сначала в наличии")
 
-    lines = [
-        f"{em} <b>{html.escape(cat_title)} — {html.escape(reg_lbl)}</b>",
-        f"<i>Фильтр: {mode_lbl}</i>\n",
-    ]
-
-    tier_headers = [
-        ("in_stock_local", f"🟢 <b>В наличии в твоём регионе (по {dlg['dative']}):</b>"),
-        ("in_stock_rf", f"📦 <b>В наличии с доставкой по РФ (по {dlg['dative']}):</b>"),
-        ("on_order_local", f"⏳ <b>Под заказ в твоём регионе (по {dlg['dative']}):</b>"),
-        ("on_order_rf", f"🌍 <b>Под заказ с доставкой по РФ (по {dlg['dative']}):</b>"),
-    ]
+    if category == "service":
+        lines = [
+            f"{em} <b>{html.escape(cat_title)} — {html.escape(reg_lbl)}</b>\n",
+        ]
+        tier_headers = [
+            ("in_stock_local", "🔧 <b>Проверенные мастерские в твоём регионе:</b>"),
+            ("on_order_local", "🔧 <b>По записи в твоём регионе:</b>"),
+            ("in_stock_rf", "📦 <b>Сервисы с отправкой по РФ:</b>"),
+            ("on_order_rf", "🌍 <b>Под заказ / удалённо:</b>"),
+        ]
+    else:
+        lines = [
+            f"{em} <b>{html.escape(cat_title)} — {html.escape(reg_lbl)}</b>",
+            f"<i>Фильтр: {mode_lbl}</i>\n",
+        ]
+        tier_headers = [
+            ("in_stock_local", f"🟢 <b>В наличии в твоём регионе (по {dlg['dative']}):</b>"),
+            ("in_stock_rf", f"📦 <b>В наличии с доставкой по РФ (по {dlg['dative']}):</b>"),
+            ("on_order_local", f"⏳ <b>Под заказ в твоём регионе (по {dlg['dative']}):</b>"),
+            ("on_order_rf", f"🌍 <b>Под заказ с доставкой по РФ (по {dlg['dative']}):</b>"),
+        ]
 
     total_found = 0
     for t_key, t_hdr in tier_headers:
@@ -526,15 +543,17 @@ def build_shops_results_ui(
             "Просто напиши сюда в чат — помогу разобраться!</i>"
         )
 
-    kb_rows: List[List[Dict[str, Any]]] = [
-        [
-            {"text": f"{'✅ ' if mode == 'all' else ''}Все (сначала наличие)", "callback_data": f"sh_cat:{category}:all"},
-        ],
-        [
-            {"text": f"{'✅ ' if mode == 'in_stock' else ''}🟢 Только наличие", "callback_data": f"sh_cat:{category}:in_stock"},
-            {"text": f"{'✅ ' if mode == 'on_order' else ''}⏳ Под заказ", "callback_data": f"sh_cat:{category}:on_order"},
-        ],
-    ]
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if category != "service":
+        kb_rows.extend([
+            [
+                {"text": f"{'✅ ' if mode == 'all' else ''}Все (сначала наличие)", "callback_data": f"sh_cat:{category}:all"},
+            ],
+            [
+                {"text": f"{'✅ ' if mode == 'in_stock' else ''}🟢 Только наличие", "callback_data": f"sh_cat:{category}:in_stock"},
+                {"text": f"{'✅ ' if mode == 'on_order' else ''}⏳ Под заказ", "callback_data": f"sh_cat:{category}:on_order"},
+            ],
+        ])
     if category == "nutrition":
         kb_rows.append([{"text": "⚡ Рассчитать питание на заезд", "callback_data": "nt_start"}])
     if category in ("bikes", "parts", "wheels"):
