@@ -10,15 +10,74 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 
 SHOP_CATEGORIES: List[Tuple[str, str, str]] = [
-    ("wheels", "🛞", "Колёса и покрышки"),
-    ("parts", "⚙️", "Запчасти и трансмиссия"),
-    ("gear", "👕", "Экипировка и шлемы"),
+    ("wheels", "🛞", "Колёса"),
+    ("parts", "⚙️", "Комплектующие"),
+    ("gear", "👕", "Экип"),
     ("bikes", "🚲", "Велосипеды и рамы"),
-    ("nutrition", "⚡", "Питание и гели"),
+    ("nutrition", "⚡", "Питание"),
     ("service", "🔧", "Велосервис и ТО"),
+]
+SHOP_MENU_CATEGORIES: List[Tuple[str, str, str]] = [
+    ("wheels", "🛞", "Колёса"),
+    ("parts", "⚙️", "Комплектующие"),
+    ("gear", "👕", "Экип"),
+    ("nutrition", "⚡", "Питание"),
 ]
 SHOP_CAT_META: Dict[str, Tuple[str, str]] = {k: (em, title) for k, em, title in SHOP_CATEGORIES}
 VALID_SHOP_CATS = set(SHOP_CAT_META.keys())
+
+SHOP_DIALOG_PROMPTS: Dict[str, Dict[str, str]] = {
+    "wheels": {
+        "dative": "колёсам",
+        "question": (
+            "Какие именно колёса ищешь — под шоссе или гравел? "
+            "Высокий аэропрофиль (50–60 мм) или лёгкие горные? "
+            "Можешь сразу указать примерный бюджет — подскажу, на что смотреть и где лучше взять."
+        ),
+        "history_user": "Ищу колёса, помоги подобрать",
+    },
+    "parts": {
+        "dative": "комплектующим",
+        "question": (
+            "Что именно присматриваешь — электронику (Di2 / AXS / WheelTop), "
+            "трансмиссию и расходники, покрышки или апгрейд кокпита? "
+            "Напиши своими словами — сориентирую по вариантам и наличию."
+        ),
+        "history_user": "Ищу велокомплектующие, помоги подобрать",
+    },
+    "gear": {
+        "dative": "экипу",
+        "question": (
+            "Что именно ищешь — шлем, велотуфли, очки или одежду? "
+            "Напиши под какую погоду или задачу — подскажу, где померить в наличии или выгодно заказать."
+        ),
+        "history_user": "Ищу велоэкипировку, помоги подобрать",
+    },
+    "nutrition": {
+        "dative": "питанию",
+        "question": (
+            "Под какую задачу берёшь — гели на гонку, изотоник на тренировки или набор на целый кемп? "
+            "Напиши сюда или сразу нажми кнопку расчёта ниже."
+        ),
+        "history_user": "Ищу спортивное питание и гели, помоги подобрать",
+    },
+    "bikes": {
+        "dative": "велосипедам",
+        "question": (
+            "Какой велосипед присматриваешь — шоссе, гравел или эндуранс? "
+            "Напиши свой рост и примерный бюджет — подскажу оптимальные варианты."
+        ),
+        "history_user": "Ищу велосипед, помоги подобрать",
+    },
+    "service": {
+        "dative": "велосервису",
+        "question": (
+            "Какая задача по сервису — полное ТО, настройка трансмиссии, правка колёс или сборка? "
+            "Напиши — подскажу, куда лучше обратиться."
+        ),
+        "history_user": "Ищу велосервис, подскажи куда обратиться",
+    },
+}
 
 SHOP_REGIONS: Dict[str, str] = {
     "sochi_abhazia": "🌴 Абхазия / Сочи",
@@ -297,17 +356,15 @@ def format_shops_context(shops_list: List[dict]) -> str:
 def build_shops_menu_ui(user_region: str) -> Tuple[str, Dict[str, Any]]:
     reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
     text = (
-        f"🛒 <b>Где купить — {html.escape(reg_lbl)}</b>\n\n"
-        "Помощник подбирает проверенные веломагазины и сервисы по жёсткому приоритету:\n"
-        "1. 🟢 <b>В наличии</b> в твоём регионе\n"
-        "2. 📦 <b>В наличии</b> с доставкой по РФ\n"
-        "3. ⏳ <b>Под заказ</b> в регионе или по РФ\n\n"
-        "<i>Выбери категорию, что именно ищешь:</i>"
+        f"🎯 <b>Найти своё — {html.escape(reg_lbl)}</b>\n\n"
+        "Помогу подобрать проверенные варианты под твою задачу — сначала <b>в наличии</b>, "
+        "затем <b>под заказ с доставкой по РФ</b>.\n\n"
+        "<i>Выбери направление — покажу все варианты сразу или сузим поиск в диалоге:</i>"
     )
     rows: List[List[Dict[str, Any]]] = []
     buf: List[Dict[str, Any]] = []
-    for k, em, title in SHOP_CATEGORIES:
-        buf.append({"text": f"{em} {title}", "callback_data": f"sh_cat:{k}:all"})
+    for k, em, title in SHOP_MENU_CATEGORIES:
+        buf.append({"text": f"{em} {title}", "callback_data": f"sh_ask:{k}"})
         if len(buf) == 2:
             rows.append(buf)
             buf = []
@@ -318,6 +375,63 @@ def build_shops_menu_ui(user_region: str) -> Tuple[str, Dict[str, Any]]:
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
     ])
     return text, {"inline_keyboard": rows}
+
+
+def build_shop_narrow_prompt_ui(
+    shops_list: List[dict],
+    category: str,
+    user_region: str,
+) -> Tuple[str, Dict[str, Any], Tuple[str, str]]:
+    """
+    Экран-собеседник перед выдачей списка: предлагает показать все варианты по категории сразу
+    или сузить поиск, ответив прямо в чат. Возвращает (text, markup, (hist_user, hist_bot)).
+    """
+    em, cat_title = SHOP_CAT_META.get(category, ("🎯", category))
+    reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
+    dlg = SHOP_DIALOG_PROMPTS.get(category) or {
+        "dative": cat_title.lower(),
+        "question": "Напиши своими словами, что именно ищешь и в каком бюджете — подскажу лучшие варианты.",
+        "history_user": f"Ищу {cat_title.lower()}, помоги подобрать",
+    }
+
+    tiers = filter_and_rank_shops(shops_list, category, user_region, mode="all")
+    cnt_stock = len(tiers["in_stock_local"]) + len(tiers["in_stock_rf"])
+    cnt_order = len(tiers["on_order_local"]) + len(tiers["on_order_rf"])
+
+    if cnt_stock or cnt_order:
+        parts_cnt: List[str] = []
+        if cnt_stock:
+            parts_cnt.append(f"🟢 в наличии: <b>{cnt_stock}</b>")
+        if cnt_order:
+            parts_cnt.append(f"🌍 под заказ: <b>{cnt_order}</b>")
+        summary_line = f"По {dlg['dative']} в базе есть варианты ({' • '.join(parts_cnt)}).\n\n"
+    else:
+        summary_line = f"По {dlg['dative']} в твоём регионе база ещё наполняется, но я помогу сориентироваться.\n\n"
+
+    text = (
+        f"{em} <b>{html.escape(cat_title)} — {html.escape(reg_lbl)}</b>\n\n"
+        f"{summary_line}"
+        "<b>Показать все варианты сразу или сузим поиск?</b>\n\n"
+        f"💬 <i>{html.escape(dlg['question'])}</i>"
+    )
+
+    kb_rows: List[List[Dict[str, Any]]] = [
+        [{"text": f"📋 Показать все по {dlg['dative']} сразу", "callback_data": f"sh_cat:{category}:all"}],
+    ]
+    if category == "nutrition":
+        kb_rows.append([{"text": "⚡ Рассчитать питание на заезд", "callback_data": "nt_start"}])
+    if category in ("wheels", "parts", "bikes"):
+        kb_rows.append([{"text": "🚲 Подобрать в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
+    kb_rows.append([
+        {"text": "⬅️ Другая категория", "callback_data": "sh_menu"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+
+    hist_pair = (
+        f"{dlg['history_user']} (регион: {reg_lbl})",
+        f"По {dlg['dative']} в регионе {reg_lbl}: {dlg['question']}",
+    )
+    return text, {"inline_keyboard": kb_rows}, hist_pair
 
 
 def _format_shop_line(s: dict) -> str:
@@ -354,8 +468,9 @@ def build_shops_results_ui(
     user_region: str,
     mode: str = "all",
 ) -> Tuple[str, Dict[str, Any]]:
-    em, cat_title = SHOP_CAT_META.get(category, ("🛒", category))
+    em, cat_title = SHOP_CAT_META.get(category, ("🎯", category))
     reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
+    dlg = SHOP_DIALOG_PROMPTS.get(category) or {"dative": cat_title.lower()}
     tiers = filter_and_rank_shops(shops_list, category, user_region, mode=mode)
 
     mode_lbl = {
@@ -370,10 +485,10 @@ def build_shops_results_ui(
     ]
 
     tier_headers = [
-        ("in_stock_local", "🟢 <b>В наличии в твоём регионе:</b>"),
-        ("in_stock_rf", "📦 <b>В наличии с доставкой по РФ:</b>"),
-        ("on_order_local", "⏳ <b>Под заказ в твоём регионе:</b>"),
-        ("on_order_rf", "🌍 <b>Под заказ с доставкой по РФ:</b>"),
+        ("in_stock_local", f"🟢 <b>В наличии в твоём регионе (по {dlg['dative']}):</b>"),
+        ("in_stock_rf", f"📦 <b>В наличии с доставкой по РФ (по {dlg['dative']}):</b>"),
+        ("on_order_local", f"⏳ <b>Под заказ в твоём регионе (по {dlg['dative']}):</b>"),
+        ("on_order_rf", f"🌍 <b>Под заказ с доставкой по РФ (по {dlg['dative']}):</b>"),
     ]
 
     total_found = 0
@@ -389,8 +504,13 @@ def build_shops_results_ui(
 
     if total_found == 0:
         lines.append(
-            "Пока по этому фильтру в базе нет проверенных магазинов.\n"
-            "Если знаешь хороший магазин в своём городе — просто напиши его название в чат, мы добавим его в каталог!"
+            f"Пока по {dlg['dative']} с этим фильтром в базе нет проверенных магазинов.\n"
+            "Если знаешь хороший магазин в своём городе — напиши его название прямо сюда в чат, добавим в каталог!"
+        )
+    else:
+        lines.append(
+            f"💬 <i>Хочешь сузить выбор по {dlg['dative']} под конкретную модель, стиль катания или бюджет? "
+            "Просто напиши сюда в чат — помогу разобраться!</i>"
         )
 
     kb_rows: List[List[Dict[str, Any]]] = [
@@ -402,8 +522,10 @@ def build_shops_results_ui(
             {"text": f"{'✅ ' if mode == 'on_order' else ''}⏳ Под заказ", "callback_data": f"sh_cat:{category}:on_order"},
         ],
     ]
+    if category == "nutrition":
+        kb_rows.append([{"text": "⚡ Рассчитать питание на заезд", "callback_data": "nt_start"}])
     if category in ("bikes", "parts", "wheels"):
-        kb_rows.append([{"text": "🚲 Подбор байка / запчастей в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
+        kb_rows.append([{"text": "🚲 Подобрать в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
     kb_rows.append([
         {"text": "⬅️ Все категории", "callback_data": "sh_menu"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
