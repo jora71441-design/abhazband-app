@@ -269,6 +269,13 @@ async def sb_delete_shop(session: ClientSession, shop_id: int) -> bool:
 
 
 # ==================== 4-СТУПЕНЧАТАЯ СОРТИРОВКА ====================
+def _is_physical_shop(s: dict) -> bool:
+    """Магазин с физической точкой (указан конкретный регион != 'all' или город)."""
+    s_reg = (s.get("region") or "all").strip().lower()
+    city = (s.get("city") or "").strip()
+    return s_reg != "all" or bool(city)
+
+
 def filter_and_rank_shops(
     shops_list: List[dict],
     category: str,
@@ -297,7 +304,8 @@ def filter_and_rank_shops(
         in_cats = set(_clean_cat_list(s.get("in_stock_categories")))
         ord_cats = set(_clean_cat_list(s.get("on_order_categories")))
         s_reg = (s.get("region") or "all").strip().lower()
-        ships_rf = bool(s.get("ships_rf", False))
+        # Для магазинов с физической точкой (region != 'all' / указан город) обрубаем доставку в другие регионы
+        ships_rf = False if _is_physical_shop(s) else bool(s.get("ships_rf", False))
         is_local = (s_reg == eff_reg)
 
         has_stock = category in in_cats
@@ -325,17 +333,22 @@ def filter_and_rank_shops(
 
 
 # ==================== КОНТЕКСТ ДЛЯ ИИ-КОНСЬЕРЖА ====================
-def format_shops_context(shops_list: List[dict]) -> str:
+def format_shops_context(shops_list: List[dict], user_region: Optional[str] = None) -> str:
     if not shops_list:
         return "База магазинов и сервисов пока пуста."
+    eff_reg = (user_region or "").strip().lower()
     lines: List[str] = []
     for s in shops_list[:40]:
         if not s.get("is_active", True):
             continue
-        reg = s.get("region") or "all"
+        reg = (s.get("region") or "all").strip().lower()
         city = (s.get("city") or "").strip()
+        is_phys = _is_physical_shop(s)
+        # Физические точки показываем строго в их регионе
+        if eff_reg and is_phys and reg != eff_reg:
+            continue
         loc = f"{reg}/{city}" if city else reg
-        rf_tag = "доставка по РФ" if s.get("ships_rf") else "только локально"
+        rf_tag = "только локально (физическая точка)" if is_phys else ("доставка по РФ" if s.get("ships_rf") else "только локально")
         p_tag = " [ПАРТНЁР ABHAZ BAND]" if s.get("is_partner") else ""
         in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "нет"
         ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "нет"
