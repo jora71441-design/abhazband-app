@@ -7928,6 +7928,20 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
 
+    if data.startswith("sh_view:"):
+        parts = data.split(":")
+        sid_s = parts[1].strip() if len(parts) >= 2 else ""
+        back_cat = parts[2].strip().lower() if len(parts) >= 3 else "wheels"
+        back_mode = parts[3].strip().lower() if len(parts) >= 4 else "all"
+        row = await shops.sb_get_shop(session, int(sid_s)) if sid_s.isdigit() else None
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Точка не найдена", "show_alert": True})
+            return
+        t_det, m_det = shops.build_shop_detail_ui(row, back_category=back_cat, back_mode=back_mode)
+        await edit_message(session, chat_id, msg_id, t_det, m_det)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
     if user_id == ADMIN_ID and data == "adm_sh_list":
         PENDING_INPUT.pop(user_id, None)
         sh_list = await shops.sb_list_shops(session, active_only=False, limit=50)
