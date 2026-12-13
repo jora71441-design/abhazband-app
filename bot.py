@@ -442,9 +442,9 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "drop_fri": {
         "post_url": "",
-        "title": "Пт, 11 дек — Hill Climb & KoM: VeloRun 2027",
-        "short": "Пт • Hill Climb & VeloRun",
-        "draw_date": "12.12.2026 в 21:00 МСК",
+        "title": "Hill Climb & KoM: VeloRun 2027",
+        "short": "Hill Climb & VeloRun",
+        "draw_date": "13.12.2026 в 21:00 МСК",
         "prizes": [
             "🥇 1 место: Слот на KoM: VeloRun I",
             "🥈 2 место: Слот на Hill Climb",
@@ -458,9 +458,9 @@ GIVEAWAYS_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "drop_sat": {
         "post_url": "",
-        "title": "Сб, 12 дек — Кемпы Abhaz Band 2027",
-        "short": "Сб • Кемпы 2027",
-        "draw_date": "13.12.2026 в 19:00 МСК",
+        "title": "Вс, 13 дек — Кемпы Abhaz Band 2027",
+        "short": "Вс • Кемпы 2027",
+        "draw_date": "14.12.2026 в 19:00 МСК",
         "prizes": [
             "🥇 1 место: Сертификат 10 000 ₽ на любой кемп 2027",
             "🥈 2 место: Сертификат 5 000 ₽ на любой кемп 2027",
@@ -7838,6 +7838,19 @@ async def handle_text(session: ClientSession, message: dict):
         return
 
 
+async def _safe_handle_callback_query(session: ClientSession, callback_query: dict):
+    try:
+        await handle_callback_query(session, callback_query)
+    except Exception as exc:
+        logging.exception(f"handle_callback_query error ({callback_query.get('data')}): {exc}")
+        cb_id = callback_query.get("id")
+        if cb_id:
+            try:
+                await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Временная ошибка, попробуй ещё раз."})
+            except Exception:
+                pass
+
+
 async def handle_callback_query(session: ClientSession, callback_query: dict):
     cb_id = callback_query["id"]
     data = callback_query.get("data", "")
@@ -8028,7 +8041,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             if is_bday_promo_active():
                 show_bday_ov = not (user_id in BDAY_CLAIMED_CACHE or await aggregator.sb_has_bonus_code(session, user_id, BDAY_BONUS_CODE))
         t, m = get_overview_ui(uname_ov, show_bday_btn=show_bday_ov)
-        await edit_message(session, chat_id, msg_id, t, m)
+        res_ov = await edit_message(session, chat_id, msg_id, t, m)
+        if not res_ov.get("ok") and "message is not modified" not in str(res_ov.get("description") or "").lower():
+            await send_message(session, chat_id, t, reply_markup=m, message_thread_id=thread_id)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
     elif data == "claim_bday_1888":
         await sb_ensure_subscriber(session, user)
         ok_bd, new_bal, bd_status = await grant_bday_bonus_if_eligible(session, user_id)
@@ -9991,7 +10008,9 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await sb_ensure_subscriber(session, user)
         nutrition.CALC_STATE[user_id] = {}
         t_ui, m_ui = nutrition.get_step1_format_ui()
-        await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        res_nt = await edit_message(session, chat_id, msg_id, t_ui, m_ui)
+        if not res_nt.get("ok") and "message is not modified" not in str(res_nt.get("description") or "").lower():
+            await send_message(session, chat_id, t_ui, reply_markup=m_ui, message_thread_id=thread_id)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data.startswith("nt_fmt:"):
@@ -11676,7 +11695,7 @@ async def polling_loop(app: web.Application):
                         elif "inline_query" in update:
                             asyncio.create_task(handle_inline_query(session, update["inline_query"]))
                         elif "callback_query" in update:
-                            asyncio.create_task(handle_callback_query(session, update["callback_query"]))
+                            asyncio.create_task(_safe_handle_callback_query(session, update["callback_query"]))
             except asyncio.CancelledError:
                 break
             except Exception:
