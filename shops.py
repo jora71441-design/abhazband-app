@@ -454,32 +454,42 @@ def build_shop_narrow_prompt_ui(
     return text, {"inline_keyboard": kb_rows}, hist_pair
 
 
-def _format_shop_line(s: dict) -> str:
+def build_yandex_maps_url(s: dict) -> Optional[str]:
+    """Строит умную ссылку на Яндекс Карты для физической точки (по координатам или по Город + Название)."""
+    if not _is_physical_shop(s):
+        return None
+    lat = s.get("lat")
+    lon = s.get("lon")
+    try:
+        if lat is not None and lon is not None and str(lat).strip() != "" and str(lon).strip() != "":
+            lat_f = float(lat)
+            lon_f = float(lon)
+            return f"https://yandex.ru/maps/?pt={lon_f},{lat_f}&z=16&l=map"
+    except (TypeError, ValueError):
+        pass
+    city = (s.get("city") or "").strip()
+    name = (s.get("name") or "").strip()
+    query = f"{city} {name}".strip() if city else name
+    if not query:
+        return None
+    return "https://yandex.ru/maps/?text=" + urllib.parse.quote(query)
+
+
+def _format_shop_compact_line(s: dict) -> str:
+    """Компактная строка точки для общего списка (без простыни и обрезки телефона)."""
     name = html.escape(str(s.get("name") or ""))
     city = (s.get("city") or "").strip()
     city_part = f" ({html.escape(city)})" if city else ""
     partner_badge = " ⭐️ <b>Партнёр</b>" if s.get("is_partner") else ""
     tags_list = _clean_tags_list(s.get("tags"))
     tags_part = (
-        "\n  " + " • ".join(f"<code>{html.escape(t)}</code>" for t in tags_list)
+        "\n  " + " • ".join(f"<code>{html.escape(t)}</code>" for t in tags_list[:2])
         if tags_list
         else ""
     )
     discount = str(s.get("discount") or "").strip()
-    promo = (s.get("promo_code") or "").strip()
-    if discount and promo:
-        benefit_part = f"\n  🎁 Скидка клуба Abhaz Band: <b>{html.escape(discount)}</b> (промокод: <code>{html.escape(promo)}</code>)"
-    elif discount:
-        benefit_part = f"\n  🎁 Скидка клуба Abhaz Band: <b>{html.escape(discount)}</b>"
-    elif promo:
-        benefit_part = f"\n  🎁 Промокод для клуба Abhaz Band: <code>{html.escape(promo)}</code>"
-    else:
-        benefit_part = ""
-    notes = (s.get("notes") or "").strip()
-    notes_part = f"\n  <i>{html.escape(notes[:160])}</i>" if notes else ""
-    url = (s.get("url") or "").strip()
-    url_part = f"\n  🔗 {html.escape(url)}" if url else ""
-    return f"• <b>{name}</b>{city_part}{partner_badge}{tags_part}{notes_part}{benefit_part}{url_part}"
+    disc_part = f"\n  🎁 Скидка клуба Abhaz Band: <b>{html.escape(discount)}</b>" if discount else ""
+    return f"• <b>{name}</b>{city_part}{partner_badge}{tags_part}{disc_part}"
 
 
 def build_shops_results_ui(
@@ -521,29 +531,46 @@ def build_shops_results_ui(
             ("on_order_rf", f"🌍 <b>Под заказ с доставкой по РФ (по {dlg['dative']}):</b>"),
         ]
 
-    total_found = 0
+    shown_shops: List[dict] = []
     for t_key, t_hdr in tier_headers:
         items = tiers.get(t_key) or []
         if not items:
             continue
-        total_found += len(items)
         lines.append(t_hdr)
-        for s in items[:5]:
-            lines.append(_format_shop_line(s))
-        lines.append("")
+        for s in items[:6]:
+            shown_shops.append(s)
+            lines.append(_format_shop_compact_line(s))
+            lines.append("")
 
-    if total_found == 0:
+    if not shown_shops:
         lines.append(
-            f"Пока по {dlg['dative']} с этим фильтром в базе нет проверенных магазинов.\n"
-            "Если знаешь хороший магазин в своём городе — напиши его название прямо сюда в чат, добавим в каталог!"
+            f"Пока по {dlg['dative']} с этим фильтром в базе нет проверенных точек.\n"
+            "Если знаешь хороший магазин или мастерскую в своём городе — напиши название прямо сюда в чат, добавим в каталог!"
         )
     else:
-        lines.append(
-            f"💬 <i>Хочешь сузить выбор по {dlg['dative']} под конкретную модель, стиль катания или бюджет? "
-            "Просто напиши сюда в чат — помогу разобраться!</i>"
-        )
+        if category == "service":
+            lines.append(
+                "👆 <i>Нажми на мастерскую ниже, чтобы открыть адрес, телефон и маршрут в Яндекс Картах, "
+                "или напиши в чат свой район и задачу — подскажу!</i>"
+            )
+        else:
+            lines.append(
+                f"👆 <i>Нажми на точку ниже, чтобы открыть подробности, контакты и карту, "
+                f"или напиши в чат для точного подбора по {dlg['dative']}.</i>"
+            )
 
     kb_rows: List[List[Dict[str, Any]]] = []
+    # Кнопки открытия полной карточки для каждой показанной точки
+    for s in shown_shops[:8]:
+        sid = int(s.get("id") or 0)
+        if not sid:
+            continue
+        star = "⭐️ " if s.get("is_partner") else ("🔧 " if category == "service" else "📍 ")
+        s_name = str(s.get("name") or "")[:24]
+        s_city = (s.get("city") or "").strip()
+        btn_lbl = f"{star}{s_name} ({s_city[:14]})" if s_city else f"{star}{s_name}"
+        kb_rows.append([{"text": btn_lbl, "callback_data": f"sh_view:{sid}:{category}:{mode}"}])
+
     if category != "service":
         kb_rows.extend([
             [
@@ -562,6 +589,60 @@ def build_shops_results_ui(
         {"text": "⬅️ Все категории", "callback_data": "sh_menu"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
     ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+def build_shop_detail_ui(
+    s: dict,
+    back_category: str = "wheels",
+    back_mode: str = "all",
+) -> Tuple[str, Dict[str, Any]]:
+    """Полная карточка магазина или мастерской без обрезки текста + умная кнопка Яндекс Карт."""
+    name = html.escape(str(s.get("name") or ""))
+    city = (s.get("city") or "").strip()
+    reg_lbl = SHOP_REGIONS.get((s.get("region") or "all").strip().lower(), str(s.get("region") or ""))
+    loc_line = f"{html.escape(city)} ({html.escape(reg_lbl)})" if city else html.escape(reg_lbl)
+    partner_badge = " ⭐️ <b>Партнёр Abhaz Band</b>" if s.get("is_partner") else ""
+
+    lines = [
+        f"📍 <b>{name}</b>{partner_badge}",
+        f"🗺 {loc_line}",
+    ]
+
+    tags_list = _clean_tags_list(s.get("tags"))
+    if tags_list:
+        lines.append("🏷 " + " • ".join(f"<code>{html.escape(t)}</code>" for t in tags_list))
+
+    discount = str(s.get("discount") or "").strip()
+    promo = (s.get("promo_code") or "").strip()
+    if discount and promo:
+        lines.append(f"\n🎁 <b>Скидка клуба Abhaz Band:</b> {html.escape(discount)} (промокод: <code>{html.escape(promo)}</code>)")
+    elif discount:
+        lines.append(f"\n🎁 <b>Скидка клуба Abhaz Band:</b> {html.escape(discount)}")
+    elif promo:
+        lines.append(f"\n🎁 <b>Промокод для клуба Abhaz Band:</b> <code>{html.escape(promo)}</code>")
+
+    notes = (s.get("notes") or "").strip()
+    if notes:
+        lines.append(f"\n📝 {html.escape(notes)}")
+
+    url = (s.get("url") or "").strip()
+    if url:
+        lines.append(f"\n🔗 {html.escape(url)}")
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    ymaps_url = build_yandex_maps_url(s)
+    if ymaps_url:
+        kb_rows.append([{"text": "🗺 Открыть в Яндекс Картах", "url": ymaps_url}])
+    if url and url.startswith(("https://", "http://")):
+        url_btn_lbl = "💬 Открыть в Telegram" if "t.me/" in url.lower() else "🌐 Перейти на сайт"
+        kb_rows.append([{"text": url_btn_lbl, "url": url}])
+
+    kb_rows.append([
+        {"text": "⬅️ К списку", "callback_data": f"sh_cat:{back_category}:{back_mode}"},
+        {"text": "🎯 Категории", "callback_data": "sh_menu"},
+    ])
+    kb_rows.append([{"text": "🏠 Меню", "callback_data": "nav_overview"}])
     return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
 
