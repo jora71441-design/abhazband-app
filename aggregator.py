@@ -2821,8 +2821,9 @@ async def answer_concierge_question(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 1500,
+            "maxOutputTokens": 3000,
             "responseMimeType": "application/json",
+            "thinkingConfig": {"thinkingBudget": 512},
         },
     }
     raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini Concierge")
