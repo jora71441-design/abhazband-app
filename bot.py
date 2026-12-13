@@ -4410,7 +4410,7 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
                 {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
             ],
             [
-                {"text": "🛒 Где купить", "callback_data": "sh_menu"},
+                {"text": "🎯 Найти своё", "callback_data": "sh_menu"},
                 {"text": "🏕 Кемпы Abhaz Band", "callback_data": "ai_q:camps"},
             ],
             [
@@ -4452,7 +4452,7 @@ def _build_concierge_reply_keyboard(
             ])
 
     if action == "shops":
-        rows.append([{"text": "🛒 Открыть каталог «Где купить»", "callback_data": "sh_menu"}])
+        rows.append([{"text": "🎯 Открыть «Найти своё»", "callback_data": "sh_menu"}])
     elif action == "buddies":
         bd_cb = f"bd_board:{buddy_region}" if (buddy_region and buddy_region in REGION_LABELS) else "bd_board_me"
         rows.append([{"text": "🤝 Найти компаньона", "callback_data": bd_cb}])
@@ -7893,6 +7893,18 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
 
+    if data.startswith("sh_ask:"):
+        cat_k = data.split(":", 1)[1].strip().lower()
+        sub_sh = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
+        sh_list = await shops.sb_list_shops(session, active_only=True, limit=100)
+        t_ask, m_ask, h_pair = shops.build_shop_narrow_prompt_ui(sh_list, cat_k, u_reg)
+        if user_id and h_pair:
+            append_concierge_history(int(user_id), h_pair[0], h_pair[1])
+        await edit_message(session, chat_id, msg_id, t_ask, m_ask)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
     if data.startswith("sh_cat:"):
         parts = data.split(":")
         cat_k = parts[1].strip().lower() if len(parts) >= 2 else "wheels"
@@ -7901,6 +7913,14 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
         sh_list = await shops.sb_list_shops(session, active_only=True, limit=100)
         t_sh, m_sh = shops.build_shops_results_ui(sh_list, cat_k, u_reg, mode=mode_k)
+        dlg_meta = shops.SHOP_DIALOG_PROMPTS.get(cat_k)
+        if user_id and dlg_meta:
+            reg_lbl = shops.SHOP_REGIONS.get(u_reg, u_reg)
+            append_concierge_history(
+                int(user_id),
+                f"{dlg_meta['history_user']} (регион: {reg_lbl})",
+                f"Показал список магазинов по {dlg_meta['dative']} в регионе {reg_lbl}. Жду уточнений, если нужно сузить выбор.",
+            )
         await edit_message(session, chat_id, msg_id, t_sh, m_sh)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
