@@ -6842,6 +6842,37 @@ async def handle_text(session: ClientSession, message: dict):
                 else:
                     await send_message(session, chat_id, "✅ Скидка обновлена.", message_thread_id=thread_id)
                 return
+            if mode == "adm_sh_geo":
+                sid = int(pending.get("shop_id") or 0)
+                lat_v, lon_v, c_st = shops.parse_coords_text(text)
+                if c_st not in ("OK", "CLEAR"):
+                    PENDING_INPUT[user_id] = {"mode": "adm_sh_geo", "shop_id": sid}
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ {html.escape(c_st)}\n\nПришли координаты из Яндекс Карт одной строкой (например: <code>43.5855, 39.7231</code>) или <code>-</code> чтобы очистить:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                ok_g, err_g = await shops.sb_update_shop_coords(session, sid, lat_v, lon_v)
+                if not ok_g:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Не удалось сохранить координаты в Supabase: <code>{html.escape(err_g)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ К карточке магазина", "callback_data": f"adm_sh_view:{sid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                row = await shops.sb_get_shop(session, sid)
+                if row:
+                    s_txt, s_kb = shops.build_admin_shop_card_ui(row)
+                    hdr = f"✅ <b>Координаты сохранены:</b> <code>{lat_v}, {lon_v}</code>" if c_st == "OK" else "🗑 <b>Координаты очищены.</b>"
+                    await send_message(session, chat_id, f"{hdr}\n\n{s_txt}", reply_markup=s_kb, message_thread_id=thread_id)
+                else:
+                    await send_message(session, chat_id, "✅ Координаты обновлены.", message_thread_id=thread_id)
+                return
             if mode == "gw_set_url":
                 gid = pending.get("gid") or ACTIVE_DAILY_GIVEAWAY_ID
                 clean_u = text.strip()
@@ -7520,7 +7551,7 @@ async def handle_text(session: ClientSession, message: dict):
     if text.startswith("/shops"):
         sub_sh = await sb_ensure_subscriber(session, user)
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
-        t_sh, m_sh = shops.build_shops_menu_ui(u_reg)
+        t_sh, m_sh = shops.build_shops_menu_ui(u_reg, miniapp_url=MINIAPP_URL)
         await send_message(session, chat_id, t_sh, reply_markup=m_sh, message_thread_id=thread_id)
         return
 
@@ -7904,7 +7935,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     if data == "sh_menu":
         sub_sh = await sb_ensure_subscriber(session, user)
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
-        t_sh, m_sh = shops.build_shops_menu_ui(u_reg)
+        t_sh, m_sh = shops.build_shops_menu_ui(u_reg, miniapp_url=MINIAPP_URL)
         await edit_message(session, chat_id, msg_id, t_sh, m_sh)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -7928,7 +7959,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         sub_sh = await sb_ensure_subscriber(session, user)
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
         sh_list = await shops.sb_list_shops(session, active_only=True, limit=100)
-        t_sh, m_sh = shops.build_shops_results_ui(sh_list, cat_k, u_reg, mode=mode_k)
+        t_sh, m_sh = shops.build_shops_results_ui(sh_list, cat_k, u_reg, mode=mode_k, miniapp_url=MINIAPP_URL)
         dlg_meta = shops.SHOP_DIALOG_PROMPTS.get(cat_k)
         if user_id and dlg_meta:
             reg_lbl = shops.SHOP_REGIONS.get(u_reg, u_reg)
@@ -8016,6 +8047,26 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             f"🎁 <b>Скидка клуба Abhaz Band для магазина #{sid}</b>\n\n"
             "Пришли следующим сообщением текст скидки (например: <code>5%</code> или <code>5% на компоненты и ТО</code>).\n"
             "<i>Чтобы убрать скидку — отправь <code>-</code>.</i>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_geo:"):
+        sid_s = data.split(":", 1)[1].strip()
+        if not sid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        sid = int(sid_s)
+        PENDING_INPUT[user_id] = {"mode": "adm_sh_geo", "shop_id": sid}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "📍 <b>Задать координаты точки (для карты в мини-аппе)</b>\n\n"
+            "Скопируй координаты из Яндекс Карт и отправь следующим сообщением, например:\n"
+            "<code>43.5855, 39.7231</code>\n\n"
+            "<i>Чтобы очистить координаты, отправь <code>-</code>.</i>",
             {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
