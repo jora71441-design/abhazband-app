@@ -154,6 +154,24 @@ def _clean_tags_list(raw: Any) -> List[str]:
     return []
 
 
+def parse_coords_text(raw: str) -> Tuple[Optional[float], Optional[float], str]:
+    """Парсит координаты вида '43.5855, 39.7231' или '43.5855 39.7231' (либо '-' для очистки)."""
+    cleaned = (raw or "").strip()
+    if not cleaned or cleaned.lower() in ("-", "clear", "удалить", "очистить", "нет"):
+        return None, None, "CLEAR"
+    nums = re.findall(r"-?\d+(?:[.,]\d+)?", cleaned)
+    if len(nums) < 2:
+        return None, None, "Не удалось распознать два числа (широта, долгота). Пример: 43.5855, 39.7231"
+    try:
+        lat = float(nums[0].replace(",", "."))
+        lon = float(nums[1].replace(",", "."))
+    except ValueError:
+        return None, None, "Некорректный формат чисел. Пример: 43.5855, 39.7231"
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None, None, "Координаты вне допустимого диапазона (широта -90..90, долгота -180..180)."
+    return round(lat, 6), round(lon, 6), "OK"
+
+
 # ==================== SUPABASE CRUD ====================
 async def sb_list_shops(
     session: ClientSession,
@@ -211,6 +229,9 @@ async def sb_add_shop(session: ClientSession, payload: Dict[str, Any]) -> Tuple[
         "notes": str(payload.get("notes") or "").strip()[:500],
         "is_active": True,
     }
+    if payload.get("lat") is not None and payload.get("lon") is not None:
+        clean_payload["lat"] = float(payload["lat"])
+        clean_payload["lon"] = float(payload["lon"])
     if not clean_payload["name"]:
         return None, "Не указано название магазина."
     if not clean_payload["in_stock_categories"] and not clean_payload["on_order_categories"]:
@@ -253,6 +274,28 @@ async def sb_update_shop_discount(session: ClientSession, shop_id: int, discount
             return False, f"Supabase {resp.status}: {txt[:200]}"
     except Exception as exc:
         logging.warning(f"sb_update_shop_discount error: {exc}")
+        return False, str(exc)
+
+
+async def sb_update_shop_coords(
+    session: ClientSession,
+    shop_id: int,
+    lat: Optional[float],
+    lon: Optional[float],
+) -> Tuple[bool, str]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    body = {"lat": lat, "lon": lon}
+    try:
+        async with session.patch(url, headers=_sb_headers(), json=body, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, "OK"
+            txt = await resp.text()
+            return False, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_update_shop_coords error: {exc}")
         return False, str(exc)
 
 
@@ -367,7 +410,7 @@ def format_shops_context(shops_list: List[dict], user_region: Optional[str] = No
 
 
 # ==================== ПОЛЬЗОВАТЕЛЬСКИЙ UI ====================
-def build_shops_menu_ui(user_region: str) -> Tuple[str, Dict[str, Any]]:
+def build_shops_menu_ui(user_region: str, miniapp_url: str = "") -> Tuple[str, Dict[str, Any]]:
     reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
     text = (
         f"🎯 <b>Найти своё — {html.escape(reg_lbl)}</b>\n\n"
@@ -384,6 +427,14 @@ def build_shops_menu_ui(user_region: str) -> Tuple[str, Dict[str, Any]]:
             buf = []
     if buf:
         rows.append(buf)
+    clean_app = (miniapp_url or "").strip().rstrip("/")
+    if clean_app:
+        rows.append([
+            {
+                "text": "🗺 Показать все точки на карте",
+                "web_app": {"url": f"{clean_app}/?tab=shops&region={urllib.parse.quote(user_region or 'sochi_abhazia')}"},
+            }
+        ])
     rows.append([
         {"text": f"📍 {reg_lbl}", "callback_data": "dg_reg_menu"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
@@ -497,6 +548,7 @@ def build_shops_results_ui(
     category: str,
     user_region: str,
     mode: str = "all",
+    miniapp_url: str = "",
 ) -> Tuple[str, Dict[str, Any]]:
     em, cat_title = SHOP_CAT_META.get(category, ("🎯", category))
     reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
@@ -583,6 +635,16 @@ def build_shops_results_ui(
         ])
     if category == "nutrition":
         kb_rows.append([{"text": "⚡ Рассчитать питание на заезд", "callback_data": "nt_start"}])
+    clean_app = (miniapp_url or "").strip().rstrip("/")
+    if clean_app and shown_shops:
+        kb_rows.append([
+            {
+                "text": "🗺 Показать на карте",
+                "web_app": {
+                    "url": f"{clean_app}/?tab=shops&cat={urllib.parse.quote(category)}&region={urllib.parse.quote(user_region or 'sochi_abhazia')}"
+                },
+            }
+        ])
     if category in ("bikes", "parts", "wheels"):
         kb_rows.append([{"text": "🚲 Подобрать в Life Ride Life", "url": "https://t.me/liferidelife_bot/app"}])
     kb_rows.append([
@@ -659,6 +721,7 @@ ADMIN_SHOP_TEMPLATE = (
     "Скидка: 5%\n"
     "Промокод: -\n"
     "Ссылка: https://t.me/velosalon_free_ride\n"
+    "Координаты: 55.7866, 37.7248\n"
     "Заметка: Брендовые велосипеды, топовые компоненты и сервис на ул. Ткацкой, д.5, с.2 (@Free_Ride_store)"
 )
 
@@ -715,6 +778,13 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
     if notes == "-":
         notes = ""
 
+    raw_coords = fields.get("координаты") or fields.get("coords") or fields.get("гео") or ""
+    lat_val, lon_val = None, None
+    if raw_coords and raw_coords != "-":
+        c_lat, c_lon, c_st = parse_coords_text(raw_coords)
+        if c_st == "OK":
+            lat_val, lon_val = c_lat, c_lon
+
     return {
         "name": name,
         "region": reg_raw,
@@ -728,6 +798,8 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
         "promo_code": promo,
         "url": url,
         "notes": notes,
+        "lat": lat_val,
+        "lon": lon_val,
     }, "OK"
 
 
@@ -759,6 +831,7 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
     in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "—"
     ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "—"
     is_p = bool(s.get("is_partner"))
+    coords_str = f"{s['lat']}, {s['lon']}" if (s.get("lat") is not None and s.get("lon") is not None) else "—"
     text = (
         f"🛒 <b>Магазин #{sid}: {html.escape(str(s.get('name') or ''))}</b>\n\n"
         f"• Регион: <b>{html.escape(reg_lbl)}</b> ({html.escape(str(s.get('city') or '—'))})\n"
@@ -769,12 +842,16 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
         f"• ⭐️ Партнёр клуба: <b>{'Да' if is_p else 'Нет'}</b>\n"
         f"• 🎁 Скидка клуба Abhaz Band: <b>{html.escape(str(s.get('discount') or '—'))}</b>\n"
         f"• 🏷 Промокод: <code>{html.escape(str(s.get('promo_code') or '—'))}</code>\n"
+        f"• 📍 Координаты: <code>{coords_str}</code>\n"
         f"• 🔗 Ссылка: {html.escape(str(s.get('url') or '—'))}\n"
         f"• 📝 Заметка: <i>{html.escape(str(s.get('notes') or '—'))}</i>"
     )
     markup = {
         "inline_keyboard": [
-            [{"text": "🎁 Задать скидку клуба", "callback_data": f"adm_sh_disc:{sid}"}],
+            [
+                {"text": "📍 Задать координаты", "callback_data": f"adm_sh_geo:{sid}"},
+                {"text": "🎁 Скидка клуба", "callback_data": f"adm_sh_disc:{sid}"},
+            ],
             [{"text": "⭐️ Убрать статус партнёра" if is_p else "⭐️ Сделать партнёром", "callback_data": f"adm_sh_part:{sid}:{0 if is_p else 1}"}],
             [{"text": "🗑 Удалить магазин", "callback_data": f"adm_sh_del:{sid}"}],
             [{"text": "⬅️ К списку магазинов", "callback_data": "adm_sh_list"}],
