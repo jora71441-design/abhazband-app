@@ -4,7 +4,7 @@ html
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Abhaz Band — Инвестиционная презентация 2020–2028</title>
+  <title>Проект развития клуба Abhaz Band. 2027–2028</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet">
@@ -15,7 +15,7 @@ html
     :root {
       --bg-obsidian: #0E1012;
       --bg-outer: #070809;
-      --glass-bg: rgba(255, 255, 255, 0.04);
+      --glass-bg: rgba(255, 255, 255, 0.035);
       --glass-bg-hover: rgba(255, 255, 255, 0.07);
       --glass-border: rgba(255, 255, 255, 0.08);
       --glass-border-strong: rgba(255, 255, 255, 0.16);
@@ -67,7 +67,6 @@ html
       min-height: 100vh;
       position: relative;
       background-color: var(--bg-obsidian);
-      /* Subtle woven carbon CSS texture */
       background-image:
         linear-gradient(27deg, #131619 5px, transparent 5px),
         linear-gradient(207deg, #131619 5px, transparent 5px),
@@ -77,13 +76,12 @@ html
         linear-gradient(#121518 25%, #0e1012 25%, #0e1012 50%, transparent 50%, transparent 75%, #15181c 75%, #15181c);
       background-size: 20px 20px;
       background-position: 0 5px, 10px 0, 0 10px, 10px 5px, 0 0, 0 0;
-      padding-bottom: 104px;
+      padding-bottom: 112px;
       box-shadow: 0 0 60px rgba(0, 0, 0, 0.85);
       border-left: 1px solid rgba(255, 255, 255, 0.04);
       border-right: 1px solid rgba(255, 255, 255, 0.04);
     }
 
-    /* Ambient subtle top glow */
     .app-shell::before {
       content: "";
       position: absolute;
@@ -188,17 +186,18 @@ html
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.1);
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 700;
-      letter-spacing: 0.09em;
+      letter-spacing: 0.08em;
       color: var(--text-soft);
       margin-bottom: 18px;
     }
 
     .flag-stripe {
       display: inline-flex;
-      gap: 2px;
+      gap: 3px;
       align-items: center;
+      flex-shrink: 0;
     }
 
     .flag-stripe span {
@@ -256,7 +255,7 @@ html
       width: 3px;
       height: 100%;
       background: var(--emerald);
-      opacity: 0.7;
+      opacity: 0.75;
     }
 
     .kpi-card.accent-red::after {
@@ -433,8 +432,12 @@ html
     }
 
     /* ==========================================================================
-       SECTION 3: ECOSYSTEM & MONETIZATION (2-TAB SWITCHER)
+       ECOSYSTEM & MONETIZATION (2-TAB SWITCHER)
        ========================================================================== */
+    .subsection-gap {
+      margin-top: 32px;
+    }
+
     .tab-switcher {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -526,7 +529,7 @@ html
     }
 
     /* ==========================================================================
-       SECTION 4: INTERACTIVE CALENDAR 2027
+       SECTION 3: INTERACTIVE CALENDAR 2027
        ========================================================================== */
     .filter-row {
       display: flex;
@@ -660,7 +663,7 @@ html
     }
 
     /* ==========================================================================
-       SECTION 5: STRATEGIC GOALS 2027–2028 (ACCORDION)
+       SECTION 4: STRATEGIC GOALS 2027–2030 (ACCORDION)
        ========================================================================== */
     .accordion-list {
       display: flex;
@@ -743,12 +746,11 @@ html
     }
 
     .acc-content {
-      padding: 0 16px 16px;
+      padding: 12px 16px 16px;
       font-size: 13px;
       color: var(--text-soft);
       line-height: 1.5;
       border-top: 1px solid rgba(255, 255, 255, 0.06);
-      padding-top: 12px;
     }
 
     .acc-bullets {
@@ -773,13 +775,20 @@ html
     }
 
     /* ==========================================================================
-       SECTION 6: PARTNERSHIP & OPPORTUNITIES
+       SECTION 5: PARTNERSHIP & OPPORTUNITIES
        ========================================================================== */
+    .partner-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
     .partner-chips {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 18px;
+      margin-bottom: 14px;
     }
 
     .p-chip {
@@ -807,7 +816,7 @@ html
       color: var(--text-white);
       display: block;
       margin-bottom: 4px;
-      font-size: 12px;
+      font-size: 11.5px;
       text-transform: uppercase;
       letter-spacing: 0.06em;
     }
@@ -854,9 +863,9 @@ html
       background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(239, 68, 68, 0.1));
       border: 1px solid rgba(255, 255, 255, 0.16);
       border-radius: var(--radius-md);
-      padding: 14px 16px;
-      font-size: 13px;
-      font-weight: 600;
+      padding: 16px;
+      font-size: 13.5px;
+      font-weight: 700;
       color: var(--text-white);
       text-align: center;
       margin-bottom: 18px;
@@ -909,7 +918,7 @@ html
       transform: translateX(-50%);
       width: calc(100% - 24px);
       max-width: 456px;
-      background: rgba(18, 21, 25, 0.88);
+      background: rgba(18, 21, 25, 0.9);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
       border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1090,21 +1099,21 @@ html
   <main class="app-shell">
 
     <!-- ====================================================================
-         SECTION 1: HERO & WHY US
+         SECTION 1: СТАРТ & ПОЧЕМУ МЫ
          ==================================================================== -->
-    <section class="section hero-section" id="sec-start">
+    <section class="section hero-section" id="start">
       <div class="top-badge">
         <span class="flag-stripe" aria-hidden="true">
           <span style="background:var(--emerald)"></span>
           <span style="background:#ffffff"></span>
           <span style="background:var(--crimson)"></span>
         </span>
-        ИНВЕСТИЦИОННАЯ ПРЕЗЕНТАЦИЯ • 2020–2028
+        ПРОЕКТ РАЗВИТИЯ КЛУБА ABHAZ BAND · 2027–2028
       </div>
 
       <h1 class="hero-title">ABHAZ BAND</h1>
       <p class="hero-subtitle">
-        Первая и главная велоэкосистема Абхазии. От локальных заездов — к замкнутой инфраструктуре полного цикла.
+        Первая велосистема Абхазии. От локальных заездов — к замкнутой инфраструктуре полного цикла.
       </p>
 
       <!-- 6-Card KPI Grid -->
@@ -1148,7 +1157,7 @@ html
           </li>
           <li class="why-item">
             <span class="why-num">2</span>
-            <span>Провели самый крупный велокемп в истории России (43 участника).</span>
+            <span>Провели самый крупный велокемп в истории России (43 человека).</span>
           </li>
           <li class="why-item">
             <span class="why-num">3</span>
@@ -1160,17 +1169,17 @@ html
           </li>
           <li class="why-item">
             <span class="why-num">5</span>
-            <span>Первые, кто реализовал уникальный формат шоссе &amp; гравел (две группы на одном маршруте).</span>
+            <span>Первые реализовали уникальный формат «шоссе &amp; гравел» (две группы на одном маршруте).</span>
           </li>
         </ul>
       </div>
     </section>
 
     <!-- ====================================================================
-         SECTION 2: 6-YEAR TIMELINE (2020–2026)
+         SECTION 2: 6 ЛЕТ (ТРЕКШН И БИЗНЕС-МОДЕЛЬ)
          ==================================================================== -->
-    <section class="section" id="sec-history">
-      <div class="section-eyebrow">Трекшн команды</div>
+    <section class="section" id="history">
+      <div class="section-eyebrow">Трекшн Abhaz Band</div>
       <h2 class="section-title">Путь за 6 лет: 2020–2026</h2>
       <p class="section-desc">Нажмите на любой год, чтобы выделить ключевой этап развития клуба.</p>
 
@@ -1204,7 +1213,7 @@ html
             <span class="tl-year">2023</span>
             <span class="tl-tag">Гонки</span>
           </div>
-          <div class="tl-text">Первый старт гонки King of Mamdzyshkha, выход на стабильные 4 кемпа в год.</div>
+          <div class="tl-text">Первый старт гонки King of Mamdzyshkha, открытие веломастерской с социальным уклоном и выход на стабильные 4 кемпа в год.</div>
         </div>
 
         <div class="tl-item" data-year="2024">
@@ -1228,74 +1237,72 @@ html
             <span class="tl-year">2026</span>
             <span class="tl-tag">IT-экосистема</span>
           </div>
-          <div class="tl-text">Запуск собственной IT-экосистемы: Telegram Mini App (Abhaz Band Hub), умный помощник @AbhazBand_bot, база GPX-треков с интерактивной картой и личный кабинет «Мой кемп».</div>
+          <div class="tl-text">Запуск единой цифровой экосистемы клуба: официальный сайт abhazband.ru, приложение Abhaz Telegram Mini App (Abhaz Band Hub), умный AI-помощник @AbhazBand_ai, база GPX-треков с интерактивной картой и личный кабинет «Мой кемп».</div>
+        </div>
+      </div>
+
+      <!-- Business Model Subsection -->
+      <div class="subsection-gap">
+        <div class="section-eyebrow">Бизнес-модель</div>
+        <h2 class="section-title">Экосистема и монетизация</h2>
+        <p class="section-desc">Два взаимосвязанных крыла, усиливающих друг друга.</p>
+
+        <div class="tab-switcher" role="tablist">
+          <button class="tab-btn active" data-tab="tab-ab" role="tab" aria-selected="true">Abhaz Band<br><span style="font-weight:400;font-size:10.5px;opacity:0.8">События и хаб</span></button>
+          <button class="tab-btn" data-tab="tab-lrl" role="tab" aria-selected="false">Life Ride Life<br><span style="font-weight:400;font-size:10.5px;opacity:0.8">Велобизнес</span></button>
+        </div>
+
+        <div class="glass-card tab-panel active" id="tab-ab">
+          <ul class="eco-list">
+            <li class="eco-item">
+              <span class="eco-dot"></span>
+              <div class="eco-text"><strong>Многодневные кемпы:</strong> 7 регулярных кемпов в год + клубные кемпы «под ключ» (ноябрь–декабрь).</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot"></span>
+              <div class="eco-text"><strong>Круглогодичный ритм:</strong> Abhaz Band Weekend (2 дня), Social Ride (1 день) и летний гравел Dour Tour.</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot"></span>
+              <div class="eco-text"><strong>Гонки и фестивали:</strong> флагманские старты KoM: VeloRun и спринты Hill Climb.</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot"></span>
+              <div class="eco-text"><strong>Мерч и питание:</strong> клубная велоформа (11 моделей) и собственное спортпитание <strong>Fruit Band</strong>.</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot"></span>
+              <div class="eco-text"><strong>Физический хаб:</strong> «Аҩны Abhaz Band» — центр притяжения, мастерская, кофейня и магазин.</div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="glass-card tab-panel" id="tab-lrl">
+          <ul class="eco-list">
+            <li class="eco-item">
+              <span class="eco-dot red"></span>
+              <div class="eco-text"><strong>Подбор и привоз техники:</strong> шоссейные и гравийные велосипеды, а также комплектующие на рынок РФ и внутренний рынок Абхазии.</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot red"></span>
+              <div class="eco-text"><strong>Бренд Winspace:</strong> развитие продаж карбоновых рам, колёс и велосипедов.</div>
+            </li>
+            <li class="eco-item">
+              <span class="eco-dot red"></span>
+              <div class="eco-text"><strong>Офлайн-интеграция:</strong> размещение в зоне «Аҩны Abhaz Band» как полноценный физический веломагазин.</div>
+            </li>
+          </ul>
         </div>
       </div>
     </section>
 
     <!-- ====================================================================
-         SECTION 3: ECOSYSTEM & MONETIZATION
+         SECTION 3: КАЛЕНДАРЬ 2027
          ==================================================================== -->
-    <section class="section" id="sec-eco">
-      <div class="section-eyebrow">Бизнес-модель</div>
-      <h2 class="section-title">Экосистема и монетизация</h2>
-      <p class="section-desc">Два взаимосвязанных крыла, усиливающих друг друга.</p>
-
-      <div class="tab-switcher" role="tablist">
-        <button class="tab-btn active" data-tab="tab-ab" role="tab" aria-selected="true">Abhaz Band<br><span style="font-weight:400;font-size:10.5px;opacity:0.8">События и хаб</span></button>
-        <button class="tab-btn" data-tab="tab-lrl" role="tab" aria-selected="false">Life Ride Life<br><span style="font-weight:400;font-size:10.5px;opacity:0.8">Велобизнес</span></button>
-      </div>
-
-      <div class="glass-card tab-panel active" id="tab-ab">
-        <ul class="eco-list">
-          <li class="eco-item">
-            <span class="eco-dot"></span>
-            <div class="eco-text"><strong>Кемпы:</strong> 7 регулярных многодневных кемпов + клубные кемпы «под ключ» (ноябрь–декабрь).</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot"></span>
-            <div class="eco-text"><strong>Круглогодичный цикл выходного дня:</strong> Abhaz Band Weekend (2 дня), Social Ride (1 день), летний гравел Dour Tour (2 дня).</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot"></span>
-            <div class="eco-text"><strong>Спортивные фестивали и гонки:</strong> KoM: VeloRun и Hill Climb с участием спортсменов из РФ и Абхазии.</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot"></span>
-            <div class="eco-text"><strong>Мерч и питание:</strong> клубная коллекция (11 моделей) и собственное спортпитание <strong>Fruit Band</strong>.</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot"></span>
-            <div class="eco-text"><strong>Физический хаб:</strong> «Дом Abhaz Band» (Аҩны) — центр притяжения, мастерская, кофейня и магазин.</div>
-          </li>
-        </ul>
-      </div>
-
-      <div class="glass-card tab-panel" id="tab-lrl">
-        <ul class="eco-list">
-          <li class="eco-item">
-            <span class="eco-dot red"></span>
-            <div class="eco-text"><strong>Подбор и привоз техники:</strong> шоссейные и гравийные велосипеды, а также комплектующие на рынок РФ и внутренний рынок Абхазии.</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot red"></span>
-            <div class="eco-text"><strong>Бренд Winspace:</strong> развитие продаж карбоновых рам, колёс и велосипедов.</div>
-          </li>
-          <li class="eco-item">
-            <span class="eco-dot red"></span>
-            <div class="eco-text"><strong>Офлайн-интеграция:</strong> размещение в зоне «Дом Abhaz Band» как полноценный физический веломагазин.</div>
-          </li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 4: INTERACTIVE CALENDAR 2027
-         ==================================================================== -->
-    <section class="section" id="sec-calendar">
+    <section class="section" id="calendar">
       <div class="section-eyebrow">План сезона</div>
       <h2 class="section-title">Интерактивный календарь 2027</h2>
-      <p class="section-desc">Кликните на любое событие, чтобы увидеть детали — демонстрация нашего IT-подхода.</p>
+      <p class="section-desc">Кликните на любое событие, чтобы увидеть детали.</p>
 
       <div class="filter-row" id="calFilters">
         <button class="filter-pill active" data-filter="all">Все (13)</button>
@@ -1310,11 +1317,11 @@ html
     </section>
 
     <!-- ====================================================================
-         SECTION 5: STRATEGIC GOALS 2027–2028 (ACCORDION)
+         SECTION 4: ПРОЕКТЫ (СТРАТЕГИЧЕСКИЕ ЦЕЛИ 2027–2030)
          ==================================================================== -->
-    <section class="section" id="sec-projects">
-      <div class="section-eyebrow">Горизонт 2 года</div>
-      <h2 class="section-title">Стратегические цели 2027–2028</h2>
+    <section class="section" id="projects">
+      <div class="section-eyebrow">Горизонт 3 года</div>
+      <h2 class="section-title">Стратегические цели 2027–2030</h2>
       <p class="section-desc">Комплексное лидерство в событиях, инфраструктуре и социальных проектах.</p>
 
       <div class="accordion-list" id="accordionList">
@@ -1348,17 +1355,17 @@ html
               <div class="acc-icon red">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
               </div>
-              <div class="acc-title">Дом Abhaz Band (Аҩны) — физический хаб</div>
+              <div class="acc-title">Аҩны Abhaz Band — физический хаб</div>
             </div>
             <svg class="acc-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="acc-body">
             <div class="acc-content">
-              Центр полного цикла в Абхазии, закрывающий все потребности велосипедиста и гостя клуба:
+              Центр полного цикла в Абхазии, закрывающий все потребности велосипедиста и гостя республики:
               <ul class="acc-bullets">
                 <li>Профессиональная веломастерская и зона байкфита.</li>
                 <li>Магазин (Life Ride Life, клубный мерч, спортпитание Fruit Band).</li>
-                <li>Кофейня, релакс-зона с плазмой и массажная комната.</li>
+                <li>Кофейня, релакс-зона с проектором, массажная комната и смарт-студия.</li>
               </ul>
             </div>
           </div>
@@ -1377,7 +1384,12 @@ html
           </button>
           <div class="acc-body">
             <div class="acc-content">
-              Создание единого связанного веломаршрута по всему побережью — от Гала до конца Крыма — с точками инфраструктуры, сервисной поддержкой и саппортом от Abhaz Band.
+              Единый спортивно-туристический коридор вдоль всего побережья с инфраструктурой и саппортом Abhaz Band.
+              <ul class="acc-bullets">
+                <li>Связанная сеть маршрутов от Гала (Абхазия) до конца Крыма.</li>
+                <li>Проверенные GPX-треки, точки сервиса, питания и технической поддержки.</li>
+                <li>Укрепление физического присутствия клуба в Гагре, Сухуме и ключевых точках побережья.</li>
+              </ul>
             </div>
           </div>
         </div>
@@ -1397,7 +1409,7 @@ html
             <div class="acc-content">
               Старт в Гагре с последующим масштабированием на всю республику:
               <ul class="acc-bullets">
-                <li><strong>Бесплатная детская велошкола (6–16 лет):</strong> несколько возрастных групп с долгосрочным ростом в велоакадемию и профкоманду («От велошколы до Чемпиона»).</li>
+                <li><strong>Условно-бесплатная детская велошкола (6–16 лет):</strong> несколько возрастных групп с долгосрочным ростом в велоакадемию и профкоманду («От велошколы до Чемпиона»).</li>
                 <li><strong>Пилот школьных велопарковок:</strong> установка парковок у 2 общеобразовательных школ в Гагре.</li>
                 <li><strong>Работа с жителями:</strong> совместные заезды, семейные форматы и мастер-классы о велоспорте.</li>
               </ul>
@@ -1408,22 +1420,23 @@ html
     </section>
 
     <!-- ====================================================================
-         SECTION 6: PARTNERSHIP & OPPORTUNITIES
+         SECTION 5: ПАРТНЁРСТВО
          ==================================================================== -->
-    <section class="section" id="sec-partner">
+    <section class="section" id="partnership">
       <div class="section-eyebrow">Сотрудничество</div>
       <h2 class="section-title">Партнёрство и карта возможностей</h2>
-      <p class="section-desc">Действующие партнёры клуба и векторы совместного роста.</p>
+      <p class="section-desc">Точки входа и векторы совместного роста.</p>
 
+      <div class="partner-label">Действующие партнёры:</div>
       <div class="partner-chips">
-        <span class="p-chip">«30 секунд»</span>
+        <span class="p-chip">30 секунд</span>
         <span class="p-chip">Auto Hub</span>
-        <span class="p-chip">«УГЛИ»</span>
+        <span class="p-chip">УГЛИ</span>
       </div>
 
       <div class="cross-box">
         <strong>Кросс-маркетинг и синергия отраслей</strong>
-        Отели и гостевые дома • Рестораны и кофейни • Трансфер и авто • Спортивные бренды • Образовательные учреждения
+        Кросс-маркетинг с отелями, ресторанами, трансферными сервисами, спортивными брендами и школами.
       </div>
 
       <div class="opp-grid">
@@ -1431,14 +1444,14 @@ html
           <div class="opp-num">01</div>
           <div>
             <div class="opp-title">Финансирование социальных проектов</div>
-            <div class="opp-desc">Запуск бесплатной детской велошколы (6–16 лет) и пилота школьных велопарковок в Гагре.</div>
+            <div class="opp-desc">Запуск детской велошколы (6–16 лет) и пилотная установка велопарковок у 2 школ в Гагре.</div>
           </div>
         </div>
         <div class="opp-card">
           <div class="opp-num">02</div>
           <div>
             <div class="opp-title">Инфраструктурная поддержка</div>
-            <div class="opp-desc">Формирование матбазы клуба, запуск Дома Abhaz Band, спортбазы на 10 номеров и сети маршрутов.</div>
+            <div class="opp-desc">Формирование матбазы клуба, запуск Аҩны Abhaz Band, спортбазы на 10 номеров и сети маршрутов.</div>
           </div>
         </div>
         <div class="opp-card">
@@ -1451,7 +1464,7 @@ html
       </div>
 
       <div class="highlight-note">
-        Открыты к любым форматам взаимовыгодного сотрудничества. Бюджеты и условия обсуждаются на встрече.
+        Открыты к любым форматам взаимовыгодного сотрудничества.
       </div>
 
       <div class="cta-stack">
@@ -1466,7 +1479,7 @@ html
       </div>
 
       <div class="footer-sign">
-        Abhaz Band • Страна Души • 2020–2028
+        Abhaz Band · Страна Души · 2020–2030
       </div>
     </section>
 
@@ -1476,23 +1489,23 @@ html
        FIXED BOTTOM FLOATING NAVIGATION BAR
        ==================================================================== -->
   <nav class="bottom-nav" aria-label="Навигация по презентации">
-    <a href="#sec-start" class="nav-item active" data-target="sec-start">
+    <a href="#start" class="nav-item active" data-target="start">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
       <span>Старт</span>
     </a>
-    <a href="#sec-history" class="nav-item" data-target="sec-history">
+    <a href="#history" class="nav-item" data-target="history">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
       <span>6 лет</span>
     </a>
-    <a href="#sec-calendar" class="nav-item" data-target="sec-calendar">
+    <a href="#calendar" class="nav-item" data-target="calendar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
       <span>Календарь</span>
     </a>
-    <a href="#sec-projects" class="nav-item" data-target="sec-projects">
+    <a href="#projects" class="nav-item" data-target="projects">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
       <span>Проекты</span>
     </a>
-    <a href="#sec-partner" class="nav-item" data-target="sec-partner">
+    <a href="#partnership" class="nav-item" data-target="partnership">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
       <span>Партнёрство</span>
     </a>
@@ -1548,22 +1561,22 @@ html
           badge: 'Кемп',
           date: '1–10 января',
           title: 'Новогодний кемп шоссе / гравел',
-          sub: '10 дней • Гагра – Сухум – Гал',
-          format: '10 дней • Шоссе & Гравел',
+          sub: '10 дней · Гагра – Сухум – Гал',
+          format: '10 дней · Шоссе & Гравел',
           location: 'Гагра – Сухум – Гал',
-          desc: 'Традиционное открытие спортивного года в мягком субтропическом климате Абхазии. Две параллельные группы (шоссе и гравел) на общих маршрутах с полным автосопровождением.',
+          desc: 'Праздничный старт сезона в мягком климате Абхазии. Две группы (шоссе и гравел), машина сопровождения, фотограф, маршруты через Гагру, Сухум и Гал.',
           highlight: 'Идеальная зимняя вкатка для участников из холодных регионов РФ.'
         },
         {
           id: 2,
           type: 'ride',
-          badge: 'Выезды',
-          date: 'С 16 января (круглый год)',
+          badge: 'Выезд',
+          date: 'С 16 января (каждые выходные)',
           title: 'Цикл Weekend / Social Ride / Dour Tour',
-          sub: 'Каждые выходные • Летом гравел Dour Tour',
-          format: '1–2 дня • Регулярный цикл',
-          location: 'Гагра, Сухум и горы',
-          desc: 'Круглогодичный ритм клуба: двухдневные Abhaz Band Weekend, однодневные Social Ride для локального комьюнити и летний гравийный формат Dour Tour по живописным горным дорогам.',
+          sub: 'Круглый год · Гагра – Пицунда – Мюссера',
+          format: '1–2 дня · Регулярный цикл',
+          location: 'Гагра – Пицунда – Мюссера',
+          desc: 'Регулярные 1- и 2-дневные выезды выходного дня: Abhaz Band Weekend, Social Ride (весна/осень) и летние гравийные выезды Dour Tour вдали от трассы.',
           highlight: 'Обеспечивает постоянную загрузку инфраструктуры и вовлечённость сообщества.'
         },
         {
@@ -1572,10 +1585,10 @@ html
           badge: 'Гонка',
           date: '17 апреля',
           title: 'Hill Climb 1',
-          sub: 'Гагра, ул. Альпийская • 600 м, градиент 14,7%',
-          format: 'Короткий апхилл-спринт',
-          location: 'Гагра, 600 м (14,7%)',
-          desc: 'Зрелищная взрывная гонка в крутой подъём по улице Альпийской в Гагре. Высокая концентрация эмоций, болельщиков и медиа-контента.',
+          sub: 'Гагра, ул. Альпийская · 600 м · градиент 14,7%',
+          format: 'Городской апхилл-спринт',
+          location: 'Гагра · 600 м (14,7%)',
+          desc: 'Взрывной городской спринт в гору по ул. Альпийской в Гагре. Зрелищный формат для участников и болельщиков.',
           highlight: 'Открытие весеннего гоночного сезона в Абхазии.'
         },
         {
@@ -1583,47 +1596,47 @@ html
           type: 'camp',
           badge: 'Кемп',
           date: '1–10 мая',
-          title: 'Майский кемп шоссе / гравел (Поток I)',
-          sub: '10 дней • Гагра – Рица – Новый Афон – Сухум',
-          format: '10 дней • Шоссе & Гравел',
-          location: 'Гагра – Рица – Сухум',
-          desc: 'Классический майский сбор по знаковым локациям Страны Души с постепенным набором высоты и комфортным темпом.',
-          highlight: 'Синергия с РФ: включает 7-дневный пакет подготовки с организованным трансфером на гонку «Три горы» в Красной Поляне.'
+          title: 'Майский кемп шоссе / гравел',
+          sub: '10 дней · Стыковка с гонкой «Три горы»',
+          format: '10 дней · Шоссе & Гравел',
+          location: 'Абхазия + Сочи',
+          desc: 'Весенний вкатывающий кемп в Абхазии с удобным 7-дневным подготовительным блоком и трансфером к региональной гонке «Три горы» в Сочи.',
+          highlight: 'Синергия с крупным региональным стартом в Красной Поляне.'
         },
         {
           id: 5,
           type: 'camp',
           badge: 'Кемп',
           date: '22 мая – 1 июня',
-          title: 'Майский кемп шоссе / гравел (Поток II)',
-          sub: '11 дней • Гагра – Мамдзышха – предгорья',
-          format: '11 дней • Шоссе & Гравел',
+          title: 'Майский кемп шоссе / гравел',
+          sub: '11 дней · Включает KoM: VeloRun I',
+          format: '11 дней · Шоссе & Гравел',
           location: 'Гагра – Мамдзышха',
-          desc: 'Второй майский поток с акцентом на горную подготовку, длинные перевалы и подводку к главной весенней гонке клуба.',
+          desc: 'Горный весенний кемп по цветущей Абхазии. В программу интегрировано участие в флагманской гонке KoM: VeloRun I на гору Мамдзышха.',
           highlight: 'Кульминация кемпа — участие в фестивале KoM: VeloRun I 29 мая.'
         },
         {
           id: 6,
           type: 'race',
-          badge: 'Фестиваль',
+          badge: 'Гонка',
           date: '29 мая',
           title: 'KoM: VeloRun I',
-          sub: 'Гора Мамдзышха • 28 км, набор 1 560 м • 100–200 чел.',
+          sub: 'Гора Мамдзышха · 28 км · набор ~1 600 м',
           format: 'Шоссе + Бегуны + Дети',
-          location: '28 км / +1 560 м',
-          desc: 'Флагманская гонка в гору Мамдзышха в уникальном объединённом формате для велосипедистов и бегунов. Планируемый масштаб — 100–200 участников.',
-          highlight: 'Включает детский старт Kids of Mamdzyshkha до 1-й смотровой площадки с финишным створом и подъёмом детей на общий фестиваль награждения.'
+          location: '28 км · набор ~1 600 м',
+          desc: 'Уникальный формат: шоссейная гонка + забег бегунов в гору. Масштаб 100–200 участников. В рамках старта проходит детская гонка Kids of Mamdzyshkha до 1-й смотровой с подъёмом детей на общее награждение.',
+          highlight: 'Флагманский весенний старт с детской гонкой Kids of Mamdzyshkha.'
         },
         {
           id: 7,
           type: 'ride',
-          badge: 'Слёт',
+          badge: 'Выезд',
           date: 'Июнь',
           title: 'Abhaz Band в Москве',
-          sub: 'Выездной клубный слёт и заезд в столице',
-          format: 'Клубный выезд и нетворкинг',
+          sub: 'Клубный выездной слёт',
+          format: 'Клубный слёт и заезд',
           location: 'Москва',
-          desc: 'Офлайн-встреча и совместный заезд с московской частью сообщества, презентация осенних кемпов, клубной формы и партнёрских проектов.',
+          desc: 'Традиционная летняя встреча сообщества Abhaz Band в Москве: совместный заезд, нетворкинг и презентация осенних стартов.',
           highlight: 'Точка прямого привлечения новых участников и партнёров из столицы.'
         },
         {
@@ -1631,36 +1644,36 @@ html
           type: 'camp',
           badge: 'Кемп',
           date: '10–20 июля',
-          title: 'Летний Гравел / МТБ кемп (Поток I)',
-          sub: '11 дней • Грунтовые и горные маршруты без трафика',
-          format: '11 дней • Гравел / МТБ',
+          title: 'Гравел / МТБ кемп',
+          sub: '11 дней · Горные грунтовки и трейлы',
+          format: '11 дней · Гравел / МТБ',
           location: 'Горная Абхазия',
-          desc: 'Летняя экспедиция в прохладу альпийских лугов и лесных дорог вдали от курортного трафика. Дикие локации и аутентичная кухня.',
-          highlight: 'Уникальный продукт, снимающий сезонный спад шоссейного туризма летом.'
+          desc: 'Летний прохладный формат строго по горным грунтовым дорогам, каньонам и альпийским маршрутам — без жары и трафика трассы М-27.',
+          highlight: 'Снимает сезонный спад шоссейного туризма летом.'
         },
         {
           id: 9,
           type: 'camp',
           badge: 'Кемп',
           date: '7–17 августа',
-          title: 'Летний Гравел / МТБ кемп (Поток II)',
-          sub: '11 дней • Горные тропы и гравийные дороги',
-          format: '11 дней • Гравел / МТБ',
+          title: 'Гравел / МТБ кемп',
+          sub: '11 дней · Горные грунтовки и трейлы',
+          format: '11 дней · Гравел / МТБ',
           location: 'Горная Абхазия',
-          desc: 'Второй летний поток для любителей бездорожья, живописных водопадов и высокогорных перевалов с полным техническим сопровождением.',
+          desc: 'Второй летний приключенческий гравел/МТБ кемп по нетуристическим горным маршрутам Абхазии.',
           highlight: 'Собственные проработанные GPX-треки в приложении Abhaz Band Hub.'
         },
         {
           id: 10,
           type: 'race',
-          badge: 'Фестиваль',
+          badge: 'Гонка',
           date: '18–19 сентября',
           title: 'KoM: VeloRun II',
-          sub: '2-дневный фестиваль: Мамдзышха + Этнопарк',
-          format: '2 дня • 3 категории + Дети',
-          location: 'Мамдзышха & Этнопарк',
-          desc: 'Масштабный осенний двухдневный спортивный фестиваль. День 1 — легендарный подъём на Мамдзышху в 3 категориях. День 2 — зрелищный старт и активности в Этнопарке.',
-          highlight: 'Обязательная часть программы — детская гонка Kids of Mamdzyshkha.'
+          sub: '2-дневный фестиваль · Мамдзышха + Этнопарк',
+          format: '2 дня · Фестиваль + Дети',
+          location: 'Мамдзышха + Этнопарк',
+          desc: 'Главный осенний спортивный фестиваль: 1-й день — подъём на гору Мамдзышха + детский старт Kids of Mamdzyshkha; 2-й день — динамичный кросс-кантри / гравел и беговой фестиваль в Этнопарке.',
+          highlight: 'Двухдневный спортивный праздник с охватом разных дисциплин.'
         },
         {
           id: 11,
@@ -1668,10 +1681,10 @@ html
           badge: 'Гонка',
           date: '25 сентября',
           title: 'Hill Climb 2',
-          sub: 'Гагра, ул. Альпийская • 600 м, градиент 14,7%',
-          format: 'Апхилл-спринт • Финал',
-          location: 'Гагра, 600 м (14,7%)',
-          desc: 'Осенний реванш на улице Альпийской в Гагре. Закрепляет гоночный календарь и собирает сильнейших спринтеров и горняков.',
+          sub: 'Гагра, ул. Альпийская · 600 м · градиент 14,7%',
+          format: 'Апхилл-спринт · Реванш',
+          location: 'Гагра · 600 м (14,7%)',
+          desc: 'Осенний реванш на легендарном подъёме по ул. Альпийской в Гагре.',
           highlight: 'Высокая плотность событий в бархатный сезон.'
         },
         {
@@ -1679,23 +1692,23 @@ html
           type: 'camp',
           badge: 'Кемп',
           date: '4–14 октября',
-          title: 'Осенний кемп шоссе / гравел (Поток I)',
-          sub: '11 дней • Старт сразу после IRONSTAR Sirius',
-          format: '11 дней • Шоссе & Гравел',
-          location: 'Гагра – Сухум – Гал',
-          desc: 'Бархатный сезон, тёплое море и комфортная температура для длинных горных тренировок и восстановления.',
-          highlight: 'Синергия с РФ: старт сразу после IRONSTAR Sirius (2–3 октября) — удобный переезд для триатлетов.'
+          title: 'Осенний кемп шоссе / гравел',
+          sub: '11 дней · Сразу после IRONSTAR Sirius',
+          format: '11 дней · Шоссе & Гравел',
+          location: 'Абхазия + Сириус',
+          desc: 'Бархатный сезон в Абхазии. Старт идеально состыкован для спортсменов сразу после триатлонного старта IRONSTAR Sirius в Адлере.',
+          highlight: 'Удобный переезд для триатлетов сразу после соревнований.'
         },
         {
           id: 13,
           type: 'camp',
           badge: 'Кемп',
           date: '23 октября – 2 ноября',
-          title: 'Осенний кемп шоссе / гравел (Поток II)',
-          sub: '11 дней • Бархатный сезон и закрытие осени',
-          format: '11 дней • Шоссе & Гравел',
-          location: 'Вся Абхазия',
-          desc: 'Финальный регулярный кемп осени перед ноябрьско-декабрьским блоком клубных кемпов «под ключ».',
+          title: 'Осенний кемп шоссе / гравел',
+          sub: '11 дней · Закрытие сезона',
+          format: '11 дней · Шоссе & Гравел',
+          location: 'Гагра – Сухум – Гал',
+          desc: 'Финальный большой кемп года по золотой осени в Абхазии с полным сопровождением и маршрутами от Гагры до Гала.',
           highlight: 'Стабильный поток участников до самого конца осени.'
         }
       ];
@@ -1843,7 +1856,7 @@ html
       /* 7. READING PROGRESS BAR & ACTIVE BOTTOM NAV */
       const progressFill = document.getElementById('progressFill');
       const navItems = document.querySelectorAll('.nav-item');
-      const trackedSections = ['sec-start', 'sec-history', 'sec-calendar', 'sec-projects', 'sec-partner']
+      const trackedSections = ['start', 'history', 'calendar', 'projects', 'partnership']
         .map(id => document.getElementById(id));
 
       function onScroll() {
@@ -1852,7 +1865,7 @@ html
         const progress = docHeight > 0 ? Math.min(100, (scrollTop / docHeight) * 100) : 0;
         progressFill.style.width = progress + '%';
 
-        let currentId = 'sec-start';
+        let currentId = 'start';
         const offset = 160;
         trackedSections.forEach(sec => {
           if (sec && scrollTop >= sec.offsetTop - offset) {
