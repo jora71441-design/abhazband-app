@@ -12,21 +12,21 @@
        DESIGN TOKENS & RESET
        ========================================================================== */
     :root {
-      --bg-obsidian: #0E1012;
-      --bg-outer: #070809;
-      --glass-bg: rgba(255, 255, 255, 0.035);
-      --glass-bg-hover: rgba(255, 255, 255, 0.07);
-      --glass-border: rgba(255, 255, 255, 0.08);
-      --glass-border-strong: rgba(255, 255, 255, 0.16);
-      --emerald: #10b981;
+      --bg-carbon: #0B0D0F;
+      --bg-outer: #050607;
+      --card-bg: rgba(255, 255, 255, 0.04);
+      --card-bg-solid: #14171A;
+      --card-bg-hover: rgba(255, 255, 255, 0.07);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --card-border-strong: rgba(255, 255, 255, 0.16);
+      --emerald: #10B981;
       --emerald-dim: rgba(16, 185, 129, 0.15);
-      --crimson: #ef4444;
+      --crimson: #EF4444;
       --crimson-dim: rgba(239, 68, 68, 0.15);
-      --amber: #f59e0b;
-      --amber-dim: rgba(245, 158, 11, 0.15);
-      --text-white: #ffffff;
-      --text-muted: #9ca3af;
-      --text-soft: #d1d5db;
+      --slate-dim: rgba(156, 163, 175, 0.16);
+      --text-white: #FFFFFF;
+      --text-muted: #9CA3AF;
+      --text-soft: #D1D5DB;
       --radius-lg: 20px;
       --radius-md: 14px;
       --radius-sm: 10px;
@@ -58,24 +58,24 @@
     }
 
     /* ==========================================================================
-       MOBILE-FIRST APP SHELL WITH CARBON TEXTURE
+       MOBILE-FIRST CONTAINER WITH CARBON WEAVE TEXTURE
        ========================================================================== */
     .app-shell {
       width: 100%;
       max-width: 480px;
       min-height: 100vh;
       position: relative;
-      background-color: var(--bg-obsidian);
+      background-color: var(--bg-carbon);
       background-image:
-        linear-gradient(27deg, #131619 5px, transparent 5px),
-        linear-gradient(207deg, #131619 5px, transparent 5px),
-        linear-gradient(27deg, #171b1f 5px, transparent 5px),
-        linear-gradient(207deg, #171b1f 5px, transparent 5px),
-        linear-gradient(90deg, #101316 10px, transparent 10px),
-        linear-gradient(#121518 25%, #0e1012 25%, #0e1012 50%, transparent 50%, transparent 75%, #15181c 75%, #15181c);
+        linear-gradient(27deg, #101316 5px, transparent 5px),
+        linear-gradient(207deg, #101316 5px, transparent 5px),
+        linear-gradient(27deg, #14181C 5px, transparent 5px),
+        linear-gradient(207deg, #14181C 5px, transparent 5px),
+        linear-gradient(90deg, #0D1013 10px, transparent 10px),
+        linear-gradient(#0F1215 25%, #0B0D0F 25%, #0B0D0F 50%, transparent 50%, transparent 75%, #121519 75%, #121519);
       background-size: 20px 20px;
       background-position: 0 5px, 10px 0, 0 10px, 10px 5px, 0 0, 0 0;
-      padding-bottom: 112px;
+      padding-bottom: 118px;
       box-shadow: 0 0 60px rgba(0, 0, 0, 0.85);
       border-left: 1px solid rgba(255, 255, 255, 0.04);
       border-right: 1px solid rgba(255, 255, 255, 0.04);
@@ -96,7 +96,7 @@
     }
 
     /* ==========================================================================
-       STICKY READING PROGRESS BAR
+       TOP STICKY READING PROGRESS BAR
        ========================================================================== */
     .progress-track {
       position: fixed;
@@ -113,12 +113,12 @@
     .progress-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, var(--emerald), #ffffff, var(--crimson));
+      background: linear-gradient(90deg, var(--emerald), #FFFFFF, var(--crimson));
       transition: width 0.1s linear;
     }
 
     /* ==========================================================================
-       SHARED LAYOUT & GLASSMORPHISM
+       SECTIONS & GLASSMORPHISM
        ========================================================================== */
     .section {
       position: relative;
@@ -141,7 +141,7 @@
 
     .section-eyebrow::before {
       content: "";
-      width: 16px;
+      width: 14px;
       height: 2px;
       background: var(--emerald);
       border-radius: 2px;
@@ -153,6 +153,7 @@
       line-height: 1.2;
       letter-spacing: -0.02em;
       margin-bottom: 8px;
+      color: var(--text-white);
     }
 
     .section-desc {
@@ -162,8 +163,8 @@
     }
 
     .glass-card {
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-lg);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
@@ -171,7 +172,7 @@
     }
 
     /* ==========================================================================
-       SECTION 1: HERO & WHY US
+       SECTION 1: HERO, KPI GRID & WHY US
        ========================================================================== */
     .hero-section {
       padding-top: 32px;
@@ -187,19 +188,19 @@
       border: 1px solid rgba(255, 255, 255, 0.1);
       font-size: 10px;
       font-weight: 700;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.07em;
       color: var(--text-soft);
       margin-bottom: 18px;
     }
 
-    .flag-stripe {
+    .flag-dots {
       display: inline-flex;
       gap: 3px;
       align-items: center;
       flex-shrink: 0;
     }
 
-    .flag-stripe span {
+    .flag-dots span {
       display: block;
       width: 6px;
       height: 6px;
@@ -212,7 +213,7 @@
       line-height: 1.02;
       letter-spacing: -0.03em;
       margin-bottom: 12px;
-      background: linear-gradient(135deg, #ffffff 30%, #d1d5db 100%);
+      background: linear-gradient(135deg, #FFFFFF 35%, #D1D5DB 100%);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
@@ -224,7 +225,6 @@
       margin-bottom: 22px;
     }
 
-    /* 6-card KPI grid */
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -233,13 +233,13 @@
     }
 
     .kpi-card {
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-md);
       padding: 14px 14px 12px;
       position: relative;
       overflow: hidden;
-      transition: transform var(--transition), border-color var(--transition);
+      transition: transform var(--transition);
     }
 
     .kpi-card:active {
@@ -254,15 +254,14 @@
       width: 3px;
       height: 100%;
       background: var(--emerald);
-      opacity: 0.75;
+    }
+
+    .kpi-card.accent-white::after {
+      background: var(--text-white);
     }
 
     .kpi-card.accent-red::after {
       background: var(--crimson);
-    }
-
-    .kpi-card.accent-white::after {
-      background: #ffffff;
     }
 
     .kpi-val {
@@ -279,10 +278,9 @@
       line-height: 1.3;
     }
 
-    /* Why Us block */
     .why-card {
       background: linear-gradient(160deg, rgba(16, 185, 129, 0.08), rgba(255, 255, 255, 0.02));
-      border: 1px solid rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(16, 185, 129, 0.24);
       border-radius: var(--radius-lg);
       padding: 18px;
     }
@@ -323,7 +321,7 @@
       width: 22px;
       height: 22px;
       border-radius: 7px;
-      background: rgba(16, 185, 129, 0.16);
+      background: var(--emerald-dim);
       border: 1px solid rgba(16, 185, 129, 0.35);
       color: var(--emerald);
       font-size: 11px;
@@ -335,7 +333,7 @@
     }
 
     /* ==========================================================================
-       SECTION 2: INTERACTIVE 6-YEAR TIMELINE
+       SECTION 2: INTERACTIVE TIMELINE & BUSINESS MODEL
        ========================================================================== */
     .timeline {
       position: relative;
@@ -352,14 +350,14 @@
       top: 12px;
       bottom: 12px;
       width: 2px;
-      background: linear-gradient(180deg, var(--emerald), rgba(255,255,255,0.12), var(--crimson));
+      background: linear-gradient(180deg, var(--emerald), rgba(255, 255, 255, 0.14), var(--crimson));
       border-radius: 2px;
     }
 
     .tl-item {
       position: relative;
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-md);
       padding: 13px 15px;
       cursor: pointer;
@@ -374,27 +372,29 @@
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      background: var(--bg-obsidian);
+      background: var(--bg-carbon);
       border: 2px solid var(--text-muted);
       transition: all var(--transition);
     }
 
     .tl-item.active {
       background: rgba(16, 185, 129, 0.1);
-      border-color: rgba(16, 185, 129, 0.45);
+      border-color: rgba(16, 185, 129, 0.5);
+      box-shadow: 0 0 20px rgba(16, 185, 129, 0.12);
       transform: translateX(3px);
     }
 
     .tl-item.active::before {
       background: var(--emerald);
-      border-color: #ffffff;
-      box-shadow: 0 0 12px rgba(16, 185, 129, 0.8);
+      border-color: #FFFFFF;
+      box-shadow: 0 0 12px rgba(16, 185, 129, 0.85);
     }
 
     .tl-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       margin-bottom: 4px;
     }
 
@@ -420,7 +420,7 @@
     }
 
     .tl-item.active .tl-tag {
-      background: rgba(16, 185, 129, 0.2);
+      background: rgba(16, 185, 129, 0.22);
       color: var(--emerald);
     }
 
@@ -430,9 +430,6 @@
       line-height: 1.45;
     }
 
-    /* ==========================================================================
-       ECOSYSTEM & MONETIZATION (2-TAB SWITCHER)
-       ========================================================================== */
     .subsection-gap {
       margin-top: 32px;
     }
@@ -442,7 +439,7 @@
       grid-template-columns: 1fr 1fr;
       gap: 6px;
       background: rgba(255, 255, 255, 0.03);
-      border: 1px solid var(--glass-border);
+      border: 1px solid var(--card-border);
       border-radius: 14px;
       padding: 5px;
       margin-bottom: 14px;
@@ -545,8 +542,8 @@
 
     .filter-pill {
       flex-shrink: 0;
-      border: 1px solid var(--glass-border);
-      background: var(--glass-bg);
+      border: 1px solid var(--card-border);
+      background: var(--card-bg);
       color: var(--text-soft);
       font-family: inherit;
       font-size: 12px;
@@ -559,7 +556,7 @@
 
     .filter-pill.active {
       background: var(--text-white);
-      color: var(--bg-obsidian);
+      color: var(--bg-carbon);
       border-color: var(--text-white);
     }
 
@@ -573,8 +570,8 @@
       display: flex;
       align-items: center;
       gap: 13px;
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-md);
       padding: 13px 14px;
       cursor: pointer;
@@ -585,7 +582,7 @@
 
     .cal-card:active {
       transform: scale(0.985);
-      background: var(--glass-bg-hover);
+      background: var(--card-bg-hover);
     }
 
     .cal-stripe {
@@ -596,9 +593,10 @@
       width: 4px;
     }
 
+    /* Red for camps, emerald for races, white/slate for rides */
     .cal-card[data-type="camp"] .cal-stripe { background: var(--crimson); }
-    .cal-card[data-type="race"] .cal-stripe { background: var(--amber); }
-    .cal-card[data-type="ride"] .cal-stripe { background: var(--emerald); }
+    .cal-card[data-type="race"] .cal-stripe { background: var(--emerald); }
+    .cal-card[data-type="ride"] .cal-stripe { background: #E5E7EB; }
 
     .cal-main {
       flex: 1;
@@ -629,9 +627,9 @@
       border-radius: 6px;
     }
 
-    .badge-camp { background: var(--crimson-dim); color: #fca5a5; }
-    .badge-race { background: var(--amber-dim); color: #fcd34d; }
-    .badge-ride { background: var(--emerald-dim); color: #6ee7b7; }
+    .badge-camp { background: var(--crimson-dim); color: #FCA5A5; }
+    .badge-race { background: var(--emerald-dim); color: #6EE7B7; }
+    .badge-ride { background: var(--slate-dim); color: #E5E7EB; }
 
     .cal-title {
       font-size: 14px;
@@ -671,15 +669,15 @@
     }
 
     .acc-item {
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-md);
       overflow: hidden;
       transition: border-color var(--transition);
     }
 
     .acc-item.open {
-      border-color: rgba(16, 185, 129, 0.4);
+      border-color: rgba(16, 185, 129, 0.42);
       background: rgba(255, 255, 255, 0.055);
     }
 
@@ -708,7 +706,7 @@
       width: 36px;
       height: 36px;
       border-radius: 10px;
-      background: rgba(16, 185, 129, 0.14);
+      background: var(--emerald-dim);
       color: var(--emerald);
       display: flex;
       align-items: center;
@@ -717,7 +715,7 @@
     }
 
     .acc-icon.red {
-      background: rgba(239, 68, 68, 0.14);
+      background: var(--crimson-dim);
       color: var(--crimson);
     }
 
@@ -776,48 +774,40 @@
     /* ==========================================================================
        SECTION 5: PARTNERSHIP & OPPORTUNITIES
        ========================================================================== */
-    .partner-label {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--text-muted);
-      margin-bottom: 8px;
+    .partner-card {
+      margin-bottom: 16px;
+    }
+
+    .partner-card-title {
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-white);
+      margin-bottom: 12px;
     }
 
     .partner-chips {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
 
     .p-chip {
       padding: 7px 12px;
       border-radius: 10px;
       background: rgba(255, 255, 255, 0.06);
-      border: 1px solid var(--glass-border-strong);
+      border: 1px solid var(--card-border-strong);
       font-size: 12.5px;
       font-weight: 700;
       color: var(--text-white);
     }
 
-    .cross-box {
-      font-size: 12.5px;
+    .partner-text {
+      font-size: 13px;
       color: var(--text-muted);
-      line-height: 1.55;
-      padding: 12px 14px;
-      border-radius: var(--radius-sm);
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px dashed rgba(255, 255, 255, 0.14);
-      margin-bottom: 18px;
-    }
-
-    .cross-box strong {
-      color: var(--text-white);
-      display: block;
-      margin-bottom: 4px;
-      font-size: 11.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
+      line-height: 1.5;
     }
 
     .opp-grid {
@@ -828,8 +818,8 @@
     }
 
     .opp-card {
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
       border-radius: var(--radius-md);
       padding: 14px 15px;
       display: flex;
@@ -855,12 +845,12 @@
     .opp-desc {
       font-size: 12.5px;
       color: var(--text-muted);
-      line-height: 1.4;
+      line-height: 1.42;
     }
 
     .highlight-note {
-      background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(239, 68, 68, 0.1));
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.05));
+      border: 1px solid rgba(16, 185, 129, 0.35);
       border-radius: var(--radius-md);
       padding: 16px;
       font-size: 13.5px;
@@ -888,7 +878,7 @@
       font-size: 14px;
       font-weight: 700;
       text-decoration: none;
-      transition: transform var(--transition), opacity var(--transition);
+      transition: transform var(--transition);
     }
 
     .cta-btn:active {
@@ -897,18 +887,28 @@
 
     .cta-primary {
       background: var(--emerald);
-      color: #06281c;
+      color: #05261A;
       box-shadow: 0 8px 24px rgba(16, 185, 129, 0.3);
     }
 
     .cta-secondary {
-      background: rgba(255, 255, 255, 0.07);
+      background: var(--card-bg);
       color: var(--text-white);
-      border: 1px solid var(--glass-border-strong);
+      border: 1px solid var(--card-border-strong);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .footer-sign {
+      text-align: center;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 22px 18px 8px;
+      opacity: 0.75;
     }
 
     /* ==========================================================================
-       BOTTOM FLOATING NAVIGATION BAR
+       FIXED BOTTOM NAVIGATION BAR
        ========================================================================== */
     .bottom-nav {
       position: fixed;
@@ -917,7 +917,7 @@
       transform: translateX(-50%);
       width: calc(100% - 24px);
       max-width: 456px;
-      background: rgba(18, 21, 25, 0.9);
+      background: rgba(16, 19, 23, 0.92);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
       border: 1px solid rgba(255, 255, 255, 0.12);
@@ -927,7 +927,7 @@
       grid-template-columns: repeat(5, 1fr);
       gap: 2px;
       z-index: 80;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
     }
 
     .nav-item {
@@ -951,12 +951,12 @@
     }
 
     .nav-item.active {
-      background: rgba(16, 185, 129, 0.16);
+      background: var(--emerald-dim);
       color: var(--emerald);
     }
 
     /* ==========================================================================
-       BOTTOM SHEET MODAL (FOR CALENDAR EVENTS)
+       BOTTOM SHEET MODAL (CALENDAR DETAILS)
        ========================================================================== */
     .modal-backdrop {
       position: fixed;
@@ -981,7 +981,7 @@
     .bottom-sheet {
       width: 100%;
       max-width: 480px;
-      background: #14171b;
+      background: var(--card-bg-solid);
       border-top: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 24px 24px 0 0;
       padding: 12px 20px 28px;
@@ -1042,7 +1042,7 @@
 
     .sheet-stat-box {
       background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--glass-border);
+      border: 1px solid var(--card-border);
       border-radius: 12px;
       padding: 10px 12px;
     }
@@ -1065,32 +1065,13 @@
       font-size: 13.5px;
       color: var(--text-soft);
       line-height: 1.55;
-      margin-bottom: 16px;
-    }
-
-    .sheet-highlight {
-      background: rgba(16, 185, 129, 0.1);
-      border: 1px solid rgba(16, 185, 129, 0.28);
-      border-radius: 12px;
-      padding: 12px;
-      font-size: 12.5px;
-      color: #a7f3d0;
-      line-height: 1.45;
-      margin-bottom: 16px;
-    }
-
-    .footer-sign {
-      text-align: center;
-      font-size: 11px;
-      color: var(--text-muted);
-      padding: 20px 18px 8px;
-      opacity: 0.7;
+      margin-bottom: 18px;
     }
   </style>
 </head>
 <body>
 
-  <!-- Sticky Reading Progress Bar -->
+  <!-- Top Sticky Reading Progress Bar -->
   <div class="progress-track" aria-hidden="true">
     <div class="progress-fill" id="progressFill"></div>
   </div>
@@ -1098,13 +1079,13 @@
   <main class="app-shell">
 
     <!-- ====================================================================
-         SECTION 1: СТАРТ & ПОЧЕМУ МЫ
+         SECTION 1: СТАРТ
          ==================================================================== -->
     <section class="section hero-section" id="start">
       <div class="top-badge">
-        <span class="flag-stripe" aria-hidden="true">
+        <span class="flag-dots" aria-hidden="true">
           <span style="background:var(--emerald)"></span>
-          <span style="background:#ffffff"></span>
+          <span style="background:#FFFFFF"></span>
           <span style="background:var(--crimson)"></span>
         </span>
         ПРОЕКТ РАЗВИТИЯ КЛУБА ABHAZ BAND · 2027–2028
@@ -1115,7 +1096,7 @@
         Первая велосистема Абхазии. От локальных заездов — к замкнутой инфраструктуре полного цикла.
       </p>
 
-      <!-- 6-Card KPI Grid -->
+      <!-- 2x3 KPI Grid -->
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-val">6 лет</div>
@@ -1133,21 +1114,21 @@
           <div class="kpi-val">25</div>
           <div class="kpi-label">проведённых кемпов</div>
         </div>
-        <div class="kpi-card accent-red">
+        <div class="kpi-card accent-white">
           <div class="kpi-val">5</div>
           <div class="kpi-label">гонок и фестивалей</div>
         </div>
-        <div class="kpi-card accent-white">
+        <div class="kpi-card accent-red">
           <div class="kpi-val">~400</div>
           <div class="kpi-label">участников привезли в Абхазию</div>
         </div>
       </div>
 
-      <!-- WHY US Block -->
+      <!-- WHY US Card -->
       <div class="why-card">
         <div class="why-header">
-          <div class="why-title">Почему мы?</div>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <div class="why-title">ПОЧЕМУ МЫ?</div>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         </div>
         <ul class="why-list">
           <li class="why-item">
@@ -1168,17 +1149,17 @@
           </li>
           <li class="why-item">
             <span class="why-num">5</span>
-            <span>Первые реализовали уникальный формат «шоссе &amp; гравел» (две группы на одном маршруте).</span>
+            <span>Первые реализовали уникальный формат шоссе &amp; гравел (две группы на одном маршруте).</span>
           </li>
         </ul>
       </div>
     </section>
 
     <!-- ====================================================================
-         SECTION 2: 6 ЛЕТ (ТРЕКШН И БИЗНЕС-МОДЕЛЬ)
+         SECTION 2: 6 ЛЕТ (ТАЙМЛАЙН + БИЗНЕС-МОДЕЛЬ)
          ==================================================================== -->
     <section class="section" id="history">
-      <div class="section-eyebrow">Трекшн Abhaz Band</div>
+      <div class="section-eyebrow">ТРЕКШН ABHAZ BAND</div>
       <h2 class="section-title">Путь за 6 лет: 2020–2026</h2>
       <p class="section-desc">Нажмите на любой год, чтобы выделить ключевой этап развития клуба.</p>
 
@@ -1186,7 +1167,7 @@
         <div class="tl-item" data-year="2020">
           <div class="tl-top">
             <span class="tl-year">2020</span>
-            <span class="tl-tag">Старт</span>
+            <span class="tl-tag">СТАРТ</span>
           </div>
           <div class="tl-text">Первые выезды и пробный кемп в Абхазии.</div>
         </div>
@@ -1194,7 +1175,7 @@
         <div class="tl-item" data-year="2021">
           <div class="tl-top">
             <span class="tl-year">2021</span>
-            <span class="tl-tag">Бренд</span>
+            <span class="tl-tag">БРЕНД</span>
           </div>
           <div class="tl-text">3 кемпа и запуск первой клубной формы Abhaz Band.</div>
         </div>
@@ -1202,7 +1183,7 @@
         <div class="tl-item" data-year="2022">
           <div class="tl-top">
             <span class="tl-year">2022</span>
-            <span class="tl-tag">Рекорд РФ</span>
+            <span class="tl-tag">РЕКОРД РФ</span>
           </div>
           <div class="tl-text">Рекорд: самый крупный велокемп в истории России (43 человека).</div>
         </div>
@@ -1210,7 +1191,7 @@
         <div class="tl-item" data-year="2023">
           <div class="tl-top">
             <span class="tl-year">2023</span>
-            <span class="tl-tag">Гонки</span>
+            <span class="tl-tag">ГОНКИ</span>
           </div>
           <div class="tl-text">Первый старт гонки King of Mamdzyshkha, открытие веломастерской с социальным уклоном и выход на стабильные 4 кемпа в год.</div>
         </div>
@@ -1218,31 +1199,31 @@
         <div class="tl-item" data-year="2024">
           <div class="tl-top">
             <span class="tl-year">2024</span>
-            <span class="tl-tag">Рост</span>
+            <span class="tl-tag">РОСТ</span>
           </div>
-          <div class="tl-text">Рост до 6 кемпов и 2 гонок KoM за сезон.</div>
+          <div class="tl-text">Рост до 6 кемпов и 2 гонок КоМ за сезон.</div>
         </div>
 
         <div class="tl-item" data-year="2025">
           <div class="tl-top">
             <span class="tl-year">2025</span>
-            <span class="tl-tag">Коллекция</span>
+            <span class="tl-tag">КОЛЛЕКЦИЯ</span>
           </div>
-          <div class="tl-text">Полная коллекция формы из 11 моделей (для каждого города Абхазии), 8 кемпов и 2 гонки KoM.</div>
+          <div class="tl-text">Полная коллекция формы из 11 моделей (для каждого города Абхазии), 8 кемпов и 2 гонки КоМ.</div>
         </div>
 
         <div class="tl-item active" data-year="2026">
           <div class="tl-top">
             <span class="tl-year">2026</span>
-            <span class="tl-tag">IT-экосистема</span>
+            <span class="tl-tag">IT И ФОРМАТЫ</span>
           </div>
-          <div class="tl-text">Запуск единой цифровой экосистемы клуба: официальный сайт abhazband.ru, приложение Abhaz Telegram Mini App (Abhaz Band Hub), умный AI-помощник @AbhazBand_ai, база GPX-треков с интерактивной картой и личный кабинет «Мой кемп».</div>
+          <div class="tl-text">Запуск единой цифровой экосистемы клуба с ИИ-помощником. Уникальный формат фестиваля KoM: VeloRun и серия гонок Hill Climb.</div>
         </div>
       </div>
 
-      <!-- Business Model Subsection -->
+      <!-- Business Model Sub-block -->
       <div class="subsection-gap">
-        <div class="section-eyebrow">Бизнес-модель</div>
+        <div class="section-eyebrow">БИЗНЕС-МОДЕЛЬ</div>
         <h2 class="section-title">Экосистема и монетизация</h2>
         <p class="section-desc">Два взаимосвязанных крыла, усиливающих друг друга.</p>
 
@@ -1255,19 +1236,15 @@
           <ul class="eco-list">
             <li class="eco-item">
               <span class="eco-dot"></span>
-              <div class="eco-text"><strong>Многодневные кемпы:</strong> 7 регулярных кемпов в год + клубные кемпы «под ключ» (ноябрь–декабрь).</div>
+              <div class="eco-text"><strong>Кемпы:</strong> 7 регулярных многодневных кемпов в год + клубные кемпы «под ключ» в ноябре–декабре.</div>
             </li>
             <li class="eco-item">
               <span class="eco-dot"></span>
-              <div class="eco-text"><strong>Круглогодичный ритм:</strong> Abhaz Band Weekend (2 дня), Social Ride (1 день) и летний гравел Dour Tour.</div>
+              <div class="eco-text"><strong>Выходные выезды:</strong> круглогодичный цикл Abhaz Band Weekend (2 дня), Social Ride (1 день) и летний гравел Dour Tour (2 дня).</div>
             </li>
             <li class="eco-item">
               <span class="eco-dot"></span>
-              <div class="eco-text"><strong>Гонки и фестивали:</strong> флагманские старты KoM: VeloRun и спринты Hill Climb.</div>
-            </li>
-            <li class="eco-item">
-              <span class="eco-dot"></span>
-              <div class="eco-text"><strong>Мерч и питание:</strong> клубная велоформа (11 моделей) и собственное спортпитание <strong>Fruit Band</strong>.</div>
+              <div class="eco-text"><strong>Гонки и мерч:</strong> флагманские фестивали, клубная велоформа и собственное спортпитание Fruit Band.</div>
             </li>
             <li class="eco-item">
               <span class="eco-dot"></span>
@@ -1299,7 +1276,7 @@
          SECTION 3: КАЛЕНДАРЬ 2027
          ==================================================================== -->
     <section class="section" id="calendar">
-      <div class="section-eyebrow">План сезона</div>
+      <div class="section-eyebrow">ПЛАН СЕЗОНА</div>
       <h2 class="section-title">Интерактивный календарь 2027</h2>
       <p class="section-desc">Кликните на любое событие, чтобы увидеть детали.</p>
 
@@ -1319,12 +1296,12 @@
          SECTION 4: ПРОЕКТЫ (СТРАТЕГИЧЕСКИЕ ЦЕЛИ 2027–2030)
          ==================================================================== -->
     <section class="section" id="projects">
-      <div class="section-eyebrow">Горизонт 3 года</div>
+      <div class="section-eyebrow">ГОРИЗОНТ 3 ГОДА</div>
       <h2 class="section-title">Стратегические цели 2027–2030</h2>
       <p class="section-desc">Комплексное лидерство в событиях, инфраструктуре и социальных проектах.</p>
 
       <div class="accordion-list" id="accordionList">
-        <!-- Pillar 1 -->
+        <!-- Pillar 1 (open by default) -->
         <div class="acc-item open">
           <button class="acc-trigger" type="button">
             <div class="acc-left">
@@ -1337,7 +1314,7 @@
           </button>
           <div class="acc-body">
             <div class="acc-content">
-              Специализированная база для людей, занимающихся циклическими видами спорта (велоспорт, бег, триатлон).
+              Специализированная база для людей, занимающихся циклическими видами спорта (велоспорт, бег, триатлон):
               <ul class="acc-bullets">
                 <li>Стартовый номерной фонд: 10 комфортных номеров.</li>
                 <li>Общая зона с костровой, кино/фото зона и зона кофе/перекуса.</li>
@@ -1352,7 +1329,7 @@
           <button class="acc-trigger" type="button">
             <div class="acc-left">
               <div class="acc-icon red">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>
               </div>
               <div class="acc-title">Аҩны Abhaz Band — физический хаб</div>
             </div>
@@ -1364,7 +1341,7 @@
               <ul class="acc-bullets">
                 <li>Профессиональная веломастерская и зона байкфита.</li>
                 <li>Магазин (Life Ride Life, клубный мерч, спортпитание Fruit Band).</li>
-                <li>Кофейня, релакс-зона с проектором, массажная комната и смарт-студия.</li>
+                <li>Кофейня, релакс-зона с проектором, массажная комната и смарт студия.</li>
               </ul>
             </div>
           </div>
@@ -1383,12 +1360,7 @@
           </button>
           <div class="acc-body">
             <div class="acc-content">
-              Единый спортивно-туристический коридор вдоль всего побережья с инфраструктурой и саппортом Abhaz Band.
-              <ul class="acc-bullets">
-                <li>Связанная сеть маршрутов от Гала (Абхазия) до конца Крыма.</li>
-                <li>Проверенные GPX-треки, точки сервиса, питания и технической поддержки.</li>
-                <li>Укрепление физического присутствия клуба в Гагре, Сухуме и ключевых точках побережья.</li>
-              </ul>
+              Создание единого связанного веломаршрута по всему побережью от Гала до конца Крыма с инфраструктурой, навигацией и саппортом от Abhaz Band по всем направлениям.
             </div>
           </div>
         </div>
@@ -1422,20 +1394,19 @@
          SECTION 5: ПАРТНЁРСТВО
          ==================================================================== -->
     <section class="section" id="partnership">
-      <div class="section-eyebrow">Сотрудничество</div>
+      <div class="section-eyebrow">СОТРУДНИЧЕСТВО</div>
       <h2 class="section-title">Партнёрство и карта возможностей</h2>
-      <p class="section-desc">Точки входа и векторы совместного роста.</p>
 
-      <div class="partner-label">Действующие партнёры:</div>
-      <div class="partner-chips">
-        <span class="p-chip">30 секунд</span>
-        <span class="p-chip">Auto Hub</span>
-        <span class="p-chip">УГЛИ</span>
-      </div>
-
-      <div class="cross-box">
-        <strong>Кросс-маркетинг и синергия отраслей</strong>
-        Кросс-маркетинг с отелями, ресторанами, трансферными сервисами, спортивными брендами и школами.
+      <div class="glass-card partner-card">
+        <div class="partner-card-title">Действующие партнёры и кросс-маркетинг</div>
+        <div class="partner-chips">
+          <span class="p-chip">30 секунд</span>
+          <span class="p-chip">Auto Hub</span>
+          <span class="p-chip">УГЛИ</span>
+        </div>
+        <p class="partner-text">
+          Развиваем кросс-маркетинг с отелями, ресторанами, трансферами, спортивными брендами и образовательными учреждениями.
+        </p>
       </div>
 
       <div class="opp-grid">
@@ -1443,7 +1414,7 @@
           <div class="opp-num">01</div>
           <div>
             <div class="opp-title">Финансирование социальных проектов</div>
-            <div class="opp-desc">Запуск детской велошколы (6–16 лет) и пилотная установка велопарковок у 2 школ в Гагре.</div>
+            <div class="opp-desc">Запуск условно-бесплатной детской велошколы и пилот школьных велопарковок в Гагре.</div>
           </div>
         </div>
         <div class="opp-card">
@@ -1485,7 +1456,7 @@
   </main>
 
   <!-- ====================================================================
-       FIXED BOTTOM FLOATING NAVIGATION BAR
+       FIXED BOTTOM NAVIGATION BAR
        ==================================================================== -->
   <nav class="bottom-nav" aria-label="Навигация по презентации">
     <a href="#start" class="nav-item active" data-target="start">
@@ -1539,7 +1510,6 @@
       </div>
 
       <p class="sheet-desc" id="modalDesc"></p>
-      <div class="sheet-highlight" id="modalHighlight" style="display:none"></div>
 
       <a href="https://t.me/Piti4" target="_blank" rel="noopener" class="cta-btn cta-primary" style="padding:13px">
         Обсудить участие / партнёрство
@@ -1563,20 +1533,18 @@
           sub: '10 дней · Гагра – Сухум – Гал',
           format: '10 дней · Шоссе & Гравел',
           location: 'Гагра – Сухум – Гал',
-          desc: 'Праздничный старт сезона в мягком климате Абхазии. Две группы (шоссе и гравел), машина сопровождения, фотограф, маршруты через Гагру, Сухум и Гал.',
-          highlight: 'Идеальная зимняя вкатка для участников из холодных регионов РФ.'
+          desc: 'Открытие сезона, 2 группы шоссе и гравел, маршруты от побережья до Гала.'
         },
         {
           id: 2,
           type: 'ride',
           badge: 'Выезд',
-          date: 'С 16 января (каждые выходные)',
+          date: 'С 16 января (круглый год)',
           title: 'Цикл Weekend / Social Ride / Dour Tour',
-          sub: 'Круглый год · Гагра – Пицунда – Мюссера',
-          format: '1–2 дня · Регулярный цикл',
-          location: 'Гагра – Пицунда – Мюссера',
-          desc: 'Регулярные 1- и 2-дневные выезды выходного дня: Abhaz Band Weekend, Social Ride (весна/осень) и летние гравийные выезды Dour Tour вдали от трассы.',
-          highlight: 'Обеспечивает постоянную загрузку инфраструктуры и вовлечённость сообщества.'
+          sub: '1–2 дня · Каждые выходные',
+          format: '1–2 дня · Каждые выходные',
+          location: 'Абхазия',
+          desc: 'Чередование 2-дневных Weekend и 1-дневных Social Ride с машиной сопровождения; летом — гравийные выезды Dour Tour.'
         },
         {
           id: 3,
@@ -1584,11 +1552,10 @@
           badge: 'Гонка',
           date: '17 апреля',
           title: 'Hill Climb 1',
-          sub: 'Гагра, ул. Альпийская · 600 м · градиент 14,7%',
-          format: 'Городской апхилл-спринт',
-          location: 'Гагра · 600 м (14,7%)',
-          desc: 'Взрывной городской спринт в гору по ул. Альпийской в Гагре. Зрелищный формат для участников и болельщиков.',
-          highlight: 'Открытие весеннего гоночного сезона в Абхазии.'
+          sub: 'Гагра, ул. Альпийская · 600 м, 14,7%',
+          format: 'Весенний спринт в гору',
+          location: 'Гагра, ул. Альпийская · 600 м, 14,7%',
+          desc: 'Весенний спринт в гору, взрывной 2–3 минутный формат, открытие гоночного сезона.'
         },
         {
           id: 4,
@@ -1596,11 +1563,10 @@
           badge: 'Кемп',
           date: '1–10 мая',
           title: 'Майский кемп шоссе / гравел',
-          sub: '10 дней · Стыковка с гонкой «Три горы»',
+          sub: '10 дней · Гагра – Рица – Новый Афон – Сухум',
           format: '10 дней · Шоссе & Гравел',
-          location: 'Абхазия + Сочи',
-          desc: 'Весенний вкатывающий кемп в Абхазии с удобным 7-дневным подготовительным блоком и трансфером к региональной гонке «Три горы» в Сочи.',
-          highlight: 'Синергия с крупным региональным стартом в Красной Поляне.'
+          location: 'Гагра – Рица – Новый Афон – Сухум',
+          desc: 'Классические горные и прибрежные маршруты; есть 7-дневный пакет 1–7 мая с трансфером на гонку «Три горы».'
         },
         {
           id: 5,
@@ -1608,11 +1574,10 @@
           badge: 'Кемп',
           date: '22 мая – 1 июня',
           title: 'Майский кемп шоссе / гравел',
-          sub: '11 дней · Включает KoM: VeloRun I',
+          sub: '11 дней · Гагра – Мамдзышха – предгорья',
           format: '11 дней · Шоссе & Гравел',
-          location: 'Гагра – Мамдзышха',
-          desc: 'Горный весенний кемп по цветущей Абхазии. В программу интегрировано участие в флагманской гонке KoM: VeloRun I на гору Мамдзышха.',
-          highlight: 'Кульминация кемпа — участие в фестивале KoM: VeloRun I 29 мая.'
+          location: 'Гагра – Мамдзышха – предгорья',
+          desc: 'Горный блок подготовки, встроенное участие в фестивале KoM: VeloRun I 29 мая.'
         },
         {
           id: 6,
@@ -1620,11 +1585,10 @@
           badge: 'Гонка',
           date: '29 мая',
           title: 'KoM: VeloRun I',
-          sub: 'Гора Мамдзышха · 28 км · набор ~1 600 м',
+          sub: 'Гора Мамдзышха · 28 км, набор ~1 560 м',
           format: 'Шоссе + Бегуны + Дети',
-          location: '28 км · набор ~1 600 м',
-          desc: 'Уникальный формат: шоссейная гонка + забег бегунов в гору. Масштаб 100–200 участников. В рамках старта проходит детская гонка Kids of Mamdzyshkha до 1-й смотровой с подъёмом детей на общее награждение.',
-          highlight: 'Флагманский весенний старт с детской гонкой Kids of Mamdzyshkha.'
+          location: 'Гора Мамдзышха · 28 км, ~1 560 м',
+          desc: 'Уникальный формат — шоссейники + бегуны + детская гонка Kids of Mamdzyshkha до 1-й смотровой с общим награждением; масштаб 100–200 участников.'
         },
         {
           id: 7,
@@ -1632,11 +1596,10 @@
           badge: 'Выезд',
           date: 'Июнь',
           title: 'Abhaz Band в Москве',
-          sub: 'Клубный выездной слёт',
-          format: 'Клубный слёт и заезд',
+          sub: 'Выездная клубная встреча',
+          format: 'Выездная клубная встреча',
           location: 'Москва',
-          desc: 'Традиционная летняя встреча сообщества Abhaz Band в Москве: совместный заезд, нетворкинг и презентация осенних стартов.',
-          highlight: 'Точка прямого привлечения новых участников и партнёров из столицы.'
+          desc: 'Совместный заезд и встреча участников сообщества в Москве, пауза в регулярном графике Абхазии.'
         },
         {
           id: 8,
@@ -1644,11 +1607,10 @@
           badge: 'Кемп',
           date: '10–20 июля',
           title: 'Гравел / МТБ кемп',
-          sub: '11 дней · Горные грунтовки и трейлы',
+          sub: '11 дней · Горы и просёлки',
           format: '11 дней · Гравел / МТБ',
-          location: 'Горная Абхазия',
-          desc: 'Летний прохладный формат строго по горным грунтовым дорогам, каньонам и альпийским маршрутам — без жары и трафика трассы М-27.',
-          highlight: 'Снимает сезонный спад шоссейного туризма летом.'
+          location: 'Горы и просёлки',
+          desc: 'Летний формат исключительно по грунтовым и горным дорогам без трафика трассы М-27.'
         },
         {
           id: 9,
@@ -1656,11 +1618,10 @@
           badge: 'Кемп',
           date: '7–17 августа',
           title: 'Гравел / МТБ кемп',
-          sub: '11 дней · Горные грунтовки и трейлы',
+          sub: '11 дней · Горы и просёлки',
           format: '11 дней · Гравел / МТБ',
-          location: 'Горная Абхазия',
-          desc: 'Второй летний приключенческий гравел/МТБ кемп по нетуристическим горным маршрутам Абхазии.',
-          highlight: 'Собственные проработанные GPX-треки в приложении Abhaz Band Hub.'
+          location: 'Горы и просёлки',
+          desc: 'Второй летний заезд по прохладным горным и гравийным маршрутам Абхазии.'
         },
         {
           id: 10,
@@ -1669,10 +1630,9 @@
           date: '18–19 сентября',
           title: 'KoM: VeloRun II',
           sub: '2-дневный фестиваль · Мамдзышха + Этнопарк',
-          format: '2 дня · Фестиваль + Дети',
+          format: '2-дневный фестиваль',
           location: 'Мамдзышха + Этнопарк',
-          desc: 'Главный осенний спортивный фестиваль: 1-й день — подъём на гору Мамдзышха + детский старт Kids of Mamdzyshkha; 2-й день — динамичный кросс-кантри / гравел и беговой фестиваль в Этнопарке.',
-          highlight: 'Двухдневный спортивный праздник с охватом разных дисциплин.'
+          desc: 'День 1 — подъём на Мамдзышху в 3 категориях + Kids of Mamdzyshkha; День 2 — зрелищный кольцевой этап в Этнопарке для гравела, CX и бега.'
         },
         {
           id: 11,
@@ -1680,11 +1640,10 @@
           badge: 'Гонка',
           date: '25 сентября',
           title: 'Hill Climb 2',
-          sub: 'Гагра, ул. Альпийская · 600 м · градиент 14,7%',
-          format: 'Апхилл-спринт · Реванш',
-          location: 'Гагра · 600 м (14,7%)',
-          desc: 'Осенний реванш на легендарном подъёме по ул. Альпийской в Гагре.',
-          highlight: 'Высокая плотность событий в бархатный сезон.'
+          sub: 'Гагра, ул. Альпийская · 600 м, 14,7%',
+          format: 'Осенний спринт в гору',
+          location: 'Гагра, ул. Альпийская · 600 м, 14,7%',
+          desc: 'Осенний спринт в гору, закрытие гоночного сезона за неделю до IRONSTAR Sirius.'
         },
         {
           id: 12,
@@ -1692,11 +1651,10 @@
           badge: 'Кемп',
           date: '4–14 октября',
           title: 'Осенний кемп шоссе / гравел',
-          sub: '11 дней · Сразу после IRONSTAR Sirius',
+          sub: '11 дней · Бархатный сезон',
           format: '11 дней · Шоссе & Гравел',
-          location: 'Абхазия + Сириус',
-          desc: 'Бархатный сезон в Абхазии. Старт идеально состыкован для спортсменов сразу после триатлонного старта IRONSTAR Sirius в Адлере.',
-          highlight: 'Удобный переезд для триатлетов сразу после соревнований.'
+          location: 'Бархатный сезон · Абхазия',
+          desc: 'Стартует сразу после IRONSTAR Sirius 2–3 октября — идеальный восстановительно-горный блок.'
         },
         {
           id: 13,
@@ -1704,11 +1662,10 @@
           badge: 'Кемп',
           date: '23 октября – 2 ноября',
           title: 'Осенний кемп шоссе / гравел',
-          sub: '11 дней · Закрытие сезона',
+          sub: '11 дней · Бархатный сезон',
           format: '11 дней · Шоссе & Гравел',
-          location: 'Гагра – Сухум – Гал',
-          desc: 'Финальный большой кемп года по золотой осени в Абхазии с полным сопровождением и маршрутами от Гагры до Гала.',
-          highlight: 'Стабильный поток участников до самого конца осени.'
+          location: 'Бархатный сезон · Абхазия',
+          desc: 'Финальный многодневный кемп осени по тёплому побережью и предгорьям.'
         }
       ];
 
@@ -1766,7 +1723,6 @@
       const modalFormat = document.getElementById('modalFormat');
       const modalLocation = document.getElementById('modalLocation');
       const modalDesc = document.getElementById('modalDesc');
-      const modalHighlight = document.getElementById('modalHighlight');
 
       function openModal(ev) {
         const badgeClass = ev.type === 'camp' ? 'badge-camp' : (ev.type === 'race' ? 'badge-race' : 'badge-ride');
@@ -1777,13 +1733,6 @@
         modalFormat.textContent = ev.format;
         modalLocation.textContent = ev.location;
         modalDesc.textContent = ev.desc;
-
-        if (ev.highlight) {
-          modalHighlight.textContent = ev.highlight;
-          modalHighlight.style.display = 'block';
-        } else {
-          modalHighlight.style.display = 'none';
-        }
 
         modal.classList.add('open');
         modal.setAttribute('aria-hidden', 'false');
@@ -1852,7 +1801,7 @@
       updateAccordionHeights();
       window.addEventListener('resize', updateAccordionHeights);
 
-      /* 7. READING PROGRESS BAR & ACTIVE BOTTOM NAV */
+      /* 7. READING PROGRESS BAR & SCROLLSPY */
       const progressFill = document.getElementById('progressFill');
       const navItems = document.querySelectorAll('.nav-item');
       const trackedSections = ['start', 'history', 'calendar', 'projects', 'partnership']
