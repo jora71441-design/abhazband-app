@@ -1,0 +1,1552 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>KoM: VeloRun II — 18–19 сентября 2027 | Abhaz Band &amp; Waterfront Run</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    /* ==========================================================================
+       DESIGN TOKENS & RESET (ABHAZ BAND CARBON AESTHETIC)
+       ========================================================================== */
+    :root {
+      --bg-carbon: #090b0d;
+      --bg-outer: #050607;
+      --card-bg: rgba(255, 255, 255, 0.03);
+      --card-bg-solid: #121518;
+      --card-bg-hover: rgba(255, 255, 255, 0.06);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --card-border-strong: rgba(255, 255, 255, 0.16);
+      --emerald: #10b981;
+      --emerald-dark: #059669;
+      --emerald-dim: rgba(16, 185, 129, 0.15);
+      --crimson: #ef4444;
+      --crimson-dark: #dc2626;
+      --crimson-dim: rgba(239, 68, 68, 0.15);
+      --text-white: #ffffff;
+      --text-muted: #9ca3af;
+      --text-soft: #d1d5db;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --transition: 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg-outer);
+      color: var(--text-white);
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      background-color: var(--bg-outer);
+      overflow-x: hidden;
+    }
+
+    /* ==========================================================================
+       MOBILE-FIRST SHELL WITH DELICATE CARBON TEXTURE
+       ========================================================================== */
+    .app-shell {
+      width: 100%;
+      max-width: 480px;
+      min-height: 100vh;
+      position: relative;
+      background-color: var(--bg-carbon);
+      background-image:
+        radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0),
+        repeating-linear-gradient(
+          45deg,
+          rgba(255, 255, 255, 0.014) 0px,
+          rgba(255, 255, 255, 0.014) 2px,
+          transparent 2px,
+          transparent 8px
+        ),
+        repeating-linear-gradient(
+          -45deg,
+          rgba(255, 255, 255, 0.014) 0px,
+          rgba(255, 255, 255, 0.014) 2px,
+          transparent 2px,
+          transparent 8px
+        );
+      background-size: 16px 16px, 16px 16px, 16px 16px;
+      padding-bottom: 118px;
+      box-shadow: 0 0 60px rgba(0, 0, 0, 0.85);
+      border-left: 1px solid rgba(255, 255, 255, 0.04);
+      border-right: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .app-shell::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 360px;
+      background:
+        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.15), transparent 55%),
+        radial-gradient(circle at 85% 6%, rgba(239, 68, 68, 0.13), transparent 50%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ==========================================================================
+       TOP READING PROGRESS BAR (GREEN -> WHITE -> RED)
+       ========================================================================== */
+    .progress-track {
+      position: fixed;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 100%;
+      max-width: 480px;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.06);
+      z-index: 90;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--emerald), #ffffff, var(--crimson));
+      transition: width 0.1s linear;
+    }
+
+    /* ==========================================================================
+       SECTIONS & GLASSMORPHISM CARDS
+       ========================================================================== */
+    .section {
+      position: relative;
+      z-index: 1;
+      padding: 28px 18px 14px;
+      scroll-margin-top: 12px;
+    }
+
+    .section-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--emerald);
+      margin-bottom: 8px;
+    }
+
+    .section-eyebrow::before {
+      content: "";
+      width: 14px;
+      height: 2px;
+      background: var(--emerald);
+      border-radius: 2px;
+    }
+
+    .section-title {
+      font-size: 24px;
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+      color: var(--text-white);
+    }
+
+    .section-desc {
+      font-size: 13.5px;
+      color: var(--text-muted);
+      margin-bottom: 18px;
+    }
+
+    .glass-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-lg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding: 18px;
+    }
+
+    .subblock-gap {
+      margin-top: 18px;
+    }
+
+    .subblock-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--text-white);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ==========================================================================
+       1. HERO SECTION
+       ========================================================================== */
+    .hero-section {
+      padding-top: 32px;
+    }
+
+    .top-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--text-soft);
+      margin-bottom: 18px;
+    }
+
+    .flag-dots {
+      display: inline-flex;
+      gap: 3px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .flag-dots span {
+      display: block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+
+    .hero-title {
+      font-size: 36px;
+      font-weight: 800;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      margin-bottom: 12px;
+      background: linear-gradient(135deg, #ffffff 40%, #d1d5db 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero-subtitle {
+      font-size: 14px;
+      color: var(--text-soft);
+      line-height: 1.55;
+      margin-bottom: 22px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .kpi-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 14px 14px 12px;
+      position: relative;
+      overflow: hidden;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .kpi-card::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 3px;
+      height: 100%;
+      background: var(--emerald);
+    }
+
+    .kpi-card.accent-red::after { background: var(--crimson); }
+    .kpi-card.accent-white::after { background: var(--text-white); }
+
+    .kpi-val {
+      font-size: 21px;
+      font-weight: 800;
+      line-height: 1.15;
+      margin-bottom: 4px;
+      color: var(--text-white);
+    }
+
+    .kpi-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.3;
+    }
+
+    .accent-card {
+      background: linear-gradient(155deg, rgba(16, 185, 129, 0.14), rgba(239, 68, 68, 0.06));
+      border: 1px solid rgba(16, 185, 129, 0.32);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    .accent-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .accent-title {
+      font-size: 14px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--emerald);
+    }
+
+    .accent-text {
+      font-size: 13.5px;
+      color: var(--text-soft);
+      line-height: 1.55;
+    }
+
+    /* ==========================================================================
+       2. DAY 1: MAMDZYSHKHA
+       ========================================================================== */
+    .param-strip {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .param-box {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .param-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+    }
+
+    .param-val {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text-white);
+    }
+
+    .surface-note {
+      font-size: 12.5px;
+      color: var(--text-soft);
+      background: rgba(255, 255, 255, 0.03);
+      border-left: 3px solid var(--emerald);
+      padding: 9px 12px;
+      border-radius: 0 10px 10px 0;
+      margin-bottom: 16px;
+    }
+
+    .step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+    }
+
+    .step-num {
+      flex-shrink: 0;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--emerald-dim);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: var(--emerald);
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .step-num.red {
+      background: var(--crimson-dim);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+    }
+
+    .step-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-white);
+      margin-bottom: 2px;
+    }
+
+    .step-desc {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.42;
+    }
+
+    .bullet-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-soft);
+      margin-top: 8px;
+    }
+
+    .bullet-list li {
+      position: relative;
+      padding-left: 14px;
+      line-height: 1.45;
+    }
+
+    .bullet-list li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--emerald);
+      font-weight: 800;
+    }
+
+    /* ==========================================================================
+       3. DAY 2: ETHNOPARK (BIKE RACE, SECTORS, RUN SWITCHER, KIDS)
+       ========================================================================== */
+    .badge-pill {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--crimson-dim);
+      color: #fca5a5;
+      margin-bottom: 8px;
+    }
+
+    .badge-pill.emerald {
+      background: var(--emerald-dim);
+      color: #6ee7b7;
+    }
+
+    .sector-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 14px 0;
+    }
+
+    .sector-card {
+      width: 100%;
+      text-align: left;
+      font-family: inherit;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      transition: all var(--transition);
+    }
+
+    .sector-card:active {
+      transform: scale(0.985);
+      background: var(--card-bg-hover);
+    }
+
+    .sector-stripe {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: var(--emerald);
+    }
+
+    .sector-card.hard .sector-stripe {
+      background: var(--crimson);
+    }
+
+    .sector-main {
+      flex: 1;
+      min-width: 0;
+      padding-left: 4px;
+    }
+
+    .sector-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .sector-name {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--text-white);
+    }
+
+    .sector-stars {
+      font-size: 11px;
+      letter-spacing: 1px;
+      color: var(--emerald);
+      white-space: nowrap;
+    }
+
+    .sector-card.hard .sector-stars {
+      color: var(--crimson);
+    }
+
+    .sector-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .sector-arrow {
+      flex-shrink: 0;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.06);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+    }
+
+    /* Interactive Run Format Switcher */
+    .run-switcher-card {
+      background: linear-gradient(160deg, rgba(16, 185, 129, 0.1), rgba(255, 255, 255, 0.02));
+      border: 1px solid rgba(16, 185, 129, 0.32);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    .toggle-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.4);
+      border: 1px solid var(--card-border-strong);
+      border-radius: 13px;
+      padding: 5px;
+      margin: 12px 0 14px;
+    }
+
+    .toggle-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 800;
+      padding: 10px 8px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .toggle-btn.active {
+      background: var(--emerald);
+      color: #05261a;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+    }
+
+    .run-detail-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text-white);
+      margin-bottom: 6px;
+    }
+
+    .run-detail-text {
+      font-size: 13px;
+      color: var(--text-soft);
+      line-height: 1.5;
+      margin-bottom: 10px;
+    }
+
+    .run-plus-box {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.25);
+      border-radius: 11px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      color: var(--text-white);
+      line-height: 1.45;
+    }
+
+    .run-plus-box strong {
+      color: var(--emerald);
+    }
+
+    .sync-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* ==========================================================================
+       4. TIMING SECTION
+       ========================================================================== */
+    .tab-switcher-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 5px;
+      margin-bottom: 16px;
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 10px 6px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all var(--transition);
+      text-align: center;
+      line-height: 1.25;
+    }
+
+    .tab-btn.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text-white);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    .schedule-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sched-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      transition: border-color var(--transition);
+    }
+
+    .sched-item.dynamic-run {
+      border-color: rgba(16, 185, 129, 0.42);
+      background: rgba(16, 185, 129, 0.08);
+    }
+
+    .sched-time {
+      flex-shrink: 0;
+      min-width: 84px;
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 5px 7px;
+      border-radius: 8px;
+      background: var(--emerald-dim);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.25);
+    }
+
+    .sched-item.highlight .sched-time {
+      background: var(--crimson-dim);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.3);
+    }
+
+    .sched-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-white);
+      line-height: 1.3;
+      margin-bottom: 3px;
+    }
+
+    .sched-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    /* ==========================================================================
+       5. POTENTIAL SECTION & CTA
+       ========================================================================== */
+    .potential-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .potential-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .potential-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 3px;
+      height: 100%;
+      background: var(--emerald);
+    }
+
+    .potential-card:nth-child(2)::before {
+      background: var(--text-white);
+    }
+
+    .potential-card:nth-child(3)::before {
+      background: var(--crimson);
+    }
+
+    .potential-num {
+      flex-shrink: 0;
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--emerald);
+      line-height: 1.1;
+      margin-top: 1px;
+    }
+
+    .potential-card:nth-child(2) .potential-num {
+      color: var(--text-white);
+    }
+
+    .potential-card:nth-child(3) .potential-num {
+      color: var(--crimson);
+    }
+
+    .potential-title {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text-white);
+      margin-bottom: 5px;
+      line-height: 1.3;
+    }
+
+    .potential-desc {
+      font-size: 12.5px;
+      color: var(--text-soft);
+      line-height: 1.5;
+    }
+
+    .cta-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      padding: 15px 18px;
+      border-radius: 14px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform var(--transition);
+    }
+
+    .cta-btn:active {
+      transform: scale(0.98);
+    }
+
+    .cta-primary {
+      background: linear-gradient(135deg, var(--emerald), var(--emerald-dark));
+      color: #042016;
+      box-shadow: 0 8px 24px rgba(16, 185, 129, 0.32);
+    }
+
+    .footer-sign {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 20px 8px 6px;
+      opacity: 0.85;
+    }
+
+    /* ==========================================================================
+       FIXED BOTTOM NAVIGATION (5 TABS)
+       ========================================================================== */
+    .bottom-nav {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 24px);
+      max-width: 456px;
+      background: rgba(15, 18, 22, 0.9);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 18px;
+      padding: 6px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      z-index: 80;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+    }
+
+    .nav-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 7px 2px;
+      border-radius: 12px;
+      text-decoration: none;
+      color: var(--text-muted);
+      font-size: 9.5px;
+      font-weight: 700;
+      transition: all var(--transition);
+    }
+
+    .nav-item svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    .nav-item.active {
+      background: var(--emerald-dim);
+      color: var(--emerald);
+    }
+
+    /* ==========================================================================
+       BOTTOM SHEET MODAL (SECTOR DETAILS)
+       ========================================================================== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      z-index: 100;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+      display: flex;
+      justify-content: center;
+      align-items: flex-end;
+    }
+
+    .modal-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .bottom-sheet {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card-bg-solid);
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 24px 24px 0 0;
+      padding: 12px 20px 28px;
+      transform: translateY(100%);
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      max-height: 85vh;
+      overflow-y: auto;
+    }
+
+    .modal-backdrop.open .bottom-sheet {
+      transform: translateY(0);
+    }
+
+    .sheet-handle {
+      width: 42px;
+      height: 4px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.2);
+      margin: 0 auto 16px;
+    }
+
+    .sheet-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .sheet-close {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-white);
+      font-size: 18px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sheet-title {
+      font-size: 19px;
+      font-weight: 800;
+      line-height: 1.25;
+      margin-bottom: 4px;
+    }
+
+    .sheet-stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 14px 0;
+    }
+
+    .sheet-stat-box {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .sheet-stat-label {
+      font-size: 10px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 3px;
+    }
+
+    .sheet-stat-val {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-white);
+    }
+
+    .sheet-desc {
+      font-size: 13.5px;
+      color: var(--text-soft);
+      line-height: 1.55;
+      margin-bottom: 16px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Fixed Reading Progress Bar -->
+  <div class="progress-track" aria-hidden="true">
+    <div class="progress-fill" id="progressFill"></div>
+  </div>
+
+  <main class="app-shell">
+
+    <!-- ====================================================================
+         1. СЕКЦИЯ #hero (Старт)
+         ==================================================================== -->
+    <section class="section hero-section" id="hero">
+      <div class="top-badge">
+        <span class="flag-dots" aria-hidden="true">
+          <span style="background:var(--emerald)"></span>
+          <span style="background:#ffffff"></span>
+          <span style="background:var(--crimson)"></span>
+        </span>
+        18–19 СЕНТЯБРЯ 2027
+      </div>
+
+      <h1 class="hero-title">KoM: VeloRun II</h1>
+      <p class="hero-subtitle">
+        Двухдневный спортивно-туристический фестиваль в Абхазии. Суббота — легендарная гора Мамдзыщха. Воскресенье — главный день, старт, финиш и фан-зона в Этнопарке.
+      </p>
+
+      <!-- 2x2 KPI Grid -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-val">~1 000+</div>
+          <div class="kpi-label">участников, гостей и семей со всей РФ и Абхазии</div>
+        </div>
+        <div class="kpi-card accent-red">
+          <div class="kpi-val">2 дня</div>
+          <div class="kpi-label">контрастных старта: горы + Этнопарк</div>
+        </div>
+        <div class="kpi-card accent-white">
+          <div class="kpi-val">68,9 км</div>
+          <div class="kpi-label">Гонка «Диснейленд для взрослых»</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">6 лет</div>
+          <div class="kpi-label">опыт команд Abhaz Band &amp; Waterfront Run</div>
+        </div>
+      </div>
+
+      <!-- Highlighted Card: Ethnopark Main Role -->
+      <div class="accent-card">
+        <div class="accent-head">
+          <div class="accent-title">ГЛАВНАЯ РОЛЬ ЭТНОПАРКА</div>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <p class="accent-text">
+          Этнопарк становится сердцем второго дня фестиваля — здесь стартовая и финишная арки, фан-зона, беговой старт, детская гонка, награждение, концерт и вечерняя тусовка.
+        </p>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         2. СЕКЦИЯ #day1 (День 1 · Гора Мамдзыщха)
+         ==================================================================== -->
+    <section class="section" id="day1">
+      <div class="section-eyebrow">СУББОТА · 18 СЕНТЯБРЯ</div>
+      <h2 class="section-title">День 1 · Гора Мамдзыщха</h2>
+      <p class="section-desc">Горный вызов в первый день создаёт масштабный приток гостей в регион.</p>
+
+      <div class="param-strip">
+        <div class="param-box">
+          <div class="param-label">ДИСТАНЦИЯ</div>
+          <div class="param-val">28 км</div>
+        </div>
+        <div class="param-box">
+          <div class="param-label">НАБОР ВЫСОТЫ</div>
+          <div class="param-val">~1 560–1 600 м</div>
+        </div>
+      </div>
+
+      <div class="surface-note">
+        <strong>Покрытие:</strong> большая часть — асфальт, с непродолжительными сегментами грунтов.
+      </div>
+
+      <div class="subblock-title">Порядок старта</div>
+      <div class="step-list">
+        <div class="step-item">
+          <div class="step-num">1</div>
+          <div>
+            <div class="step-title">Масс-старт шоссе</div>
+            <div class="step-desc">Индивидуальный зачёт + велосипедный этап команд.</div>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num red">2</div>
+          <div>
+            <div class="step-title">Масс-старт бег</div>
+            <div class="step-desc">Индивидуальный зачёт + беговой этап команд.</div>
+          </div>
+        </div>
+        <div class="step-item">
+          <div class="step-num">3</div>
+          <div>
+            <div class="step-title">Kids of Mamdzyshkha</div>
+            <div class="step-desc">Детский старт до 1-й смотровой с отдельным финишным створом и организованным подъёмом детей на общее награждение.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="subblock-title" style="margin-bottom:4px">Зачёты Дня 1 (награждение отдельно)</div>
+        <ul class="bullet-list">
+          <li>Мужской и женский зачёты (вело / бег).</li>
+          <li>Командный зачёт (сумма времени велосипедиста и бегуна).</li>
+          <li>Детский зачёт Kids of Mamdzyshkha.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         3. СЕКЦИЯ #day2 (День 2 · Этнопарк)
+         ==================================================================== -->
+    <section class="section" id="day2">
+      <div class="section-eyebrow">ВОСКРЕСЕНЬЕ · 19 СЕНТЯБРЯ</div>
+      <h2 class="section-title">День 2 · Этнопарк</h2>
+      <p class="section-desc">Три спортивных формата и работающая весь день фан-зона на территории парка.</p>
+
+      <!-- Main Bike Race Card -->
+      <div class="glass-card">
+        <span class="badge-pill">ТАКТИЧЕСКАЯ ВЕЛОГОНКА</span>
+        <h3 class="subblock-title" style="font-size:17px">Диснейленд для взрослых</h3>
+
+        <div class="param-strip" style="margin-top:10px">
+          <div class="param-box">
+            <div class="param-label">КОЛЬЦО</div>
+            <div class="param-val">68,9 км</div>
+          </div>
+          <div class="param-box">
+            <div class="param-label">НАБОР ВЫСОТЫ</div>
+            <div class="param-val">+1 210 м</div>
+          </div>
+        </div>
+
+        <p style="font-size:12.5px;color:var(--text-soft);line-height:1.5;margin-bottom:12px">
+          <strong>Старт и финиш в Этнопарке.</strong> Концепция <strong>Open Setup</strong>: никаких ограничений по типу велосипеда и покрышкам — каждый сам решает, рисковать на брусчатке на шоссере или проигрывать в скорости на гравеле.
+        </p>
+
+        <div class="subblock-title" style="font-size:13px;color:var(--emerald);margin-bottom:6px">
+          4 ключевых тактических сектора (нажмите для деталей):
+        </div>
+        <div class="sector-list" id="sectorList"></div>
+
+        <ul class="bullet-list" style="margin-top:12px">
+          <li><strong>Сервис на трассе:</strong> мини-техточки (насосы, камеры) после каждого гравийного сегмента; основная точка питания — в Гарпе, прямо перед 3-м сектором.</li>
+          <li><strong>Зачёты:</strong> общий зачёт гонки М/Ж + спецноминация (самый быстрый на категорийном секторе).</li>
+        </ul>
+      </div>
+
+      <!-- Interactive Running Format Switcher Card -->
+      <div class="run-switcher-card subblock-gap">
+        <span class="badge-pill emerald">ВЫБОР ФОРМАТА ПРЯМО ЗДЕСЬ</span>
+        <h3 class="subblock-title" style="margin-bottom:2px">Беговой старт в Этнопарке</h3>
+        <p style="font-size:12px;color:var(--text-muted)">Выберите один из двух сценариев — расписание ниже обновится автоматически:</p>
+
+        <div class="toggle-group" role="tablist" aria-label="Выбор бегового формата">
+          <button class="toggle-btn active" id="btnLms" data-run="lms" role="tab" aria-selected="true">Last Man Standing</button>
+          <button class="toggle-btn" id="btnParkrun" data-run="parkrun" role="tab" aria-selected="false">ParkRun</button>
+        </div>
+
+        <div class="run-detail-title" id="runTitle">Last Man Standing (Гонка на выбывание)</div>
+        <p class="run-detail-text" id="runDesc">
+          Участники бегут короткий зрелищный круг прямо по территории Этнопарка; слабейшие отсеиваются каждый круг, пока не останется победитель.
+        </p>
+        <div class="run-plus-box" id="runPlus">
+          <strong>Плюс формата:</strong> максимальный драйв и зрелищность — зрители постоянно в парке, болеют на каждом круге, высокая вовлечённость и активность в фан-зоне.
+        </div>
+        <div class="sync-hint">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>Синхронизировано с таймингом воскресенья (10:30)</span>
+        </div>
+      </div>
+
+      <!-- Kids Mini-Race Card -->
+      <div class="glass-card subblock-gap">
+        <span class="badge-pill emerald">СЕМЕЙНАЯ АУДИТОРИЯ</span>
+        <h3 class="subblock-title" style="margin-bottom:6px">Детская мини-гонка в Этнопарке</h3>
+        <p style="font-size:13px;color:var(--text-soft);line-height:1.5">
+          Безопасный формат с <strong>раздельным стартом</strong>: дети стартуют по одному с интервалом, без опасной толкучки в общей группе. Привлекает местные семьи и зрителей в парк.
+        </p>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         4. СЕКЦИЯ #timing (Тайминг по дням)
+         ==================================================================== -->
+    <section class="section" id="timing">
+      <div class="section-eyebrow">РАСПИСАНИЕ ФЕСТИВАЛЯ</div>
+      <h2 class="section-title">Тайминг по дням</h2>
+      <p class="section-desc">Переключайте дни — в воскресенье беговая строка адаптируется под выбранный формат.</p>
+
+      <div class="tab-switcher-3" role="tablist" id="timingTabs">
+        <button class="tab-btn" data-day="fri" role="tab" aria-selected="false">Пт · 17 сент<br><span style="font-weight:400;font-size:10px;opacity:0.8">Экспо</span></button>
+        <button class="tab-btn" data-day="sat" role="tab" aria-selected="false">Сб · 18 сент<br><span style="font-weight:400;font-size:10px;opacity:0.8">Мамдзыщха</span></button>
+        <button class="tab-btn active" data-day="sun" role="tab" aria-selected="true">Вс · 19 сент<br><span style="font-weight:400;font-size:10px;opacity:0.8">Этнопарк</span></button>
+      </div>
+
+      <div class="schedule-list" id="scheduleList"></div>
+    </section>
+
+    <!-- ====================================================================
+         5. СЕКЦИЯ #potential (Потенциал и ценность Этнопарка на будущее)
+         ==================================================================== -->
+    <section class="section" id="potential">
+      <div class="section-eyebrow">ВЗГЛЯД В БУДУЩЕЕ</div>
+      <h2 class="section-title">Потенциал Этнопарка</h2>
+      <p class="section-desc">
+        Долгосрочная стратегия развития территории как главного спортивно-фестивального центра Абхазии совместно с Abhaz Band &amp; Waterfront Run.
+      </p>
+
+      <div class="potential-list">
+        <div class="potential-card">
+          <div class="potential-num">01</div>
+          <div>
+            <div class="potential-title">Проведение фестиваля 2 раза в год</div>
+            <div class="potential-desc">
+              Формирование устойчивой традиции весеннего и осеннего фестивалей KoM: VeloRun — регулярный приток гостей в межсезонье и бархатный сезон, узнаваемость площадки по всей РФ.
+            </div>
+          </div>
+        </div>
+
+        <div class="potential-card">
+          <div class="potential-num">02</div>
+          <div>
+            <div class="potential-title">Постоянная спортивная площадка</div>
+            <div class="potential-desc">
+              Развитие Этнопарка как универсальной базы для проведения спортивных мероприятий любого формата: велогонок, трейловых забегов, семейных стартов, детских соревнований и клубных сборов.
+            </div>
+          </div>
+        </div>
+
+        <div class="potential-card">
+          <div class="potential-num">03</div>
+          <div>
+            <div class="potential-title">Гостиничный сектор под сборы и фестивали</div>
+            <div class="potential-desc">
+              Создание собственного номерного фонда и гостевой инфраструктуры на территории парка для размещения участников тренировочных кемпов, спортивных команд и гостей фестивалей.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <a href="https://t.me/Piti4" target="_blank" rel="noopener" class="cta-btn cta-primary">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69.01-.03.01-.14-.07-.2-.08-.06-.19-.04-.27-.02-.12.02-1.96 1.25-5.54 3.69-.52.36-1 .53-1.42.52-.47-.01-1.37-.26-2.03-.48-.82-.27-1.47-.42-1.42-.88.03-.24.35-.49.96-.75 3.78-1.65 6.31-2.74 7.58-3.27 3.61-1.51 4.35-1.77 4.84-1.78.11 0 .35.03.5.16.13.1.17.24.18.33.02.07.02.21 0 .35z"/></svg>
+        Обсудить детали в Telegram (@Piti4)
+      </a>
+
+      <div class="footer-sign">
+        Abhaz Band &amp; Waterfront Run · Абхазия · 2027
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ====================================================================
+       FIXED BOTTOM NAVIGATION (5 TABS)
+       ==================================================================== -->
+  <nav class="bottom-nav" aria-label="Навигация по презентации">
+    <a href="#hero" class="nav-item active" data-target="hero">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span>Старт</span>
+    </a>
+    <a href="#day1" class="nav-item" data-target="day1">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3l4 8 5-5 5 15H2L8 3z"/></svg>
+      <span>День 1</span>
+    </a>
+    <a href="#day2" class="nav-item" data-target="day2">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+      <span>Этнопарк</span>
+    </a>
+    <a href="#timing" class="nav-item" data-target="timing">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      <span>Тайминг</span>
+    </a>
+    <a href="#potential" class="nav-item" data-target="potential">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+      <span>Потенциал</span>
+    </a>
+  </nav>
+
+  <!-- ====================================================================
+       BOTTOM SHEET MODAL (SECTOR DETAILS)
+       ==================================================================== -->
+  <div class="modal-backdrop" id="sectorModal" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="bottom-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <span class="badge-pill" id="modalBadge" style="margin-bottom:6px">Сектор</span>
+          <h3 class="sheet-title" id="modalTitle">Название сектора</h3>
+        </div>
+        <button class="sheet-close" id="modalClose" aria-label="Закрыть">&times;</button>
+      </div>
+
+      <div class="sheet-stats">
+        <div class="sheet-stat-box">
+          <div class="sheet-stat-label">Дистанция и набор</div>
+          <div class="sheet-stat-val" id="modalDist">—</div>
+        </div>
+        <div class="sheet-stat-box">
+          <div class="sheet-stat-label">Сложность</div>
+          <div class="sheet-stat-val" id="modalStars">—</div>
+        </div>
+      </div>
+
+      <p class="sheet-desc" id="modalDesc"></p>
+
+      <div class="surface-note" id="modalService" style="margin-bottom:16px"></div>
+
+      <button class="cta-btn cta-primary" id="modalOkBtn" type="button" style="border:none;cursor:pointer;padding:13px">
+        Понятно
+      </button>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       INTERACTIVE LOGIC (VANILLA JS)
+       ==================================================================== -->
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      /* 1. TACTICAL SECTORS DATA (DAY 2 — ONLY DISTANCE & ELEVATION GAIN) */
+      const sectors = [
+        {
+          num: 1,
+          name: '«Почувствуй разницу»',
+          dist: '2,16 км (+60 м)',
+          stars: '★★',
+          hard: false,
+          desc: 'Первый сектор с гравийным подъёмом и спуском после ровного асфальта.',
+          service: 'После сектора дежурит мини-техточка (насосы, запасные камеры).'
+        },
+        {
+          num: 2,
+          name: '«Тест рук»',
+          dist: '4,63 км (+110 м)',
+          stars: '★★★',
+          hard: false,
+          desc: 'Предгорный сегмент с рваным темпом и сложным гравийным спуском.',
+          service: 'После сектора дежурит мини-техточка (насосы, запасные камеры).'
+        },
+        {
+          num: 3,
+          name: '«Стена Гарпа»',
+          dist: '3,45 км (+90 м)',
+          stars: '★★★★★',
+          hard: true,
+          desc: 'Главный решающий сектор: мощный шоссейный подъём под 20%, переходящий в гравийный скальный торчок с таким же градиентом. Ключевой отрезок для спецноминации.',
+          service: 'Прямо перед сектором в Гарпе — основная точка питания; на выходе — мини-техточка.'
+        },
+        {
+          num: 4,
+          name: '«Хыпста»',
+          dist: '4,32 км (+10 м)',
+          stars: '★★★★',
+          hard: true,
+          desc: 'Скоростной спуск по разбитому асфальту с периодическим гравием. Финальная проверка техники перед возвращением в Этнопарк.',
+          service: 'После сектора дежурит мини-техточка (насосы, запасные камеры).'
+        }
+      ];
+
+      const sectorList = document.getElementById('sectorList');
+      const modal = document.getElementById('sectorModal');
+      const modalClose = document.getElementById('modalClose');
+      const modalOkBtn = document.getElementById('modalOkBtn');
+      const modalBadge = document.getElementById('modalBadge');
+      const modalTitle = document.getElementById('modalTitle');
+      const modalDist = document.getElementById('modalDist');
+      const modalStars = document.getElementById('modalStars');
+      const modalDesc = document.getElementById('modalDesc');
+      const modalService = document.getElementById('modalService');
+
+      function openSectorModal(sec) {
+        modalBadge.textContent = `СЕКТОР ${sec.num} · ДЕНЬ 2`;
+        modalBadge.className = `badge-pill${sec.hard ? '' : ' emerald'}`;
+        modalTitle.textContent = sec.name;
+        modalDist.textContent = sec.dist;
+        modalStars.textContent = sec.stars;
+        modalDesc.textContent = sec.desc;
+        modalService.innerHTML = `<strong>Поддержка:</strong> ${sec.service}`;
+        modal.classList.add('open');
+        modal.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+      }
+
+      function closeSectorModal() {
+        modal.classList.remove('open');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+      }
+
+      modalClose.addEventListener('click', closeSectorModal);
+      modalOkBtn.addEventListener('click', closeSectorModal);
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeSectorModal();
+      });
+
+      sectors.forEach(sec => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sector-card${sec.hard ? ' hard' : ''}`;
+        btn.innerHTML = `
+          <div class="sector-stripe"></div>
+          <div class="sector-main">
+            <div class="sector-top">
+              <div class="sector-name">${sec.num}. ${sec.name}</div>
+              <div class="sector-stars">${sec.stars}</div>
+            </div>
+            <div class="sector-meta">${sec.dist}</div>
+          </div>
+          <div class="sector-arrow">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>
+        `;
+        btn.addEventListener('click', () => openSectorModal(sec));
+        sectorList.appendChild(btn);
+      });
+
+      /* 2. RUN FORMAT SWITCHER (SYNCED WITH SUNDAY 10:30 SCHEDULE) */
+      let activeRunFormat = 'lms';
+      let activeTimingDay = 'sun';
+
+      const runFormats = {
+        lms: {
+          title: 'Last Man Standing (Гонка на выбывание)',
+          desc: 'Участники бегут короткий зрелищный круг прямо по территории Этнопарка; слабейшие отсеиваются каждый круг, пока не останется победитель.',
+          plus: '<strong>Плюс формата:</strong> максимальный драйв и зрелищность — зрители постоянно в парке, болеют на каждом круге, высокая вовлечённость и активность в фан-зоне.',
+          schedTitle: 'Last Man Standing — гонка на выбывание',
+          schedDesc: 'Зрелищный беговой старт по кругу Этнопарка с отсевом на каждом круге.'
+        },
+        parkrun: {
+          title: 'ParkRun (Парковый забег 5 км)',
+          desc: 'Классический дружелюбный забег на 5 км по живописному кругу Этнопарка с фиксацией времени для бегунов и местных любителей.',
+          plus: '<strong>Плюс формата:</strong> массовый семейный формат с низким порогом входа — привлекает местных жителей, семьи и новичков, создаёт спокойную праздничную атмосферу.',
+          schedTitle: 'ParkRun — парковый забег 5 км',
+          schedDesc: 'Дружелюбный массовый забег по живописному кругу Этнопарка.'
+        }
+      };
+
+      const runTitleEl = document.getElementById('runTitle');
+      const runDescEl = document.getElementById('runDesc');
+      const runPlusEl = document.getElementById('runPlus');
+      const runToggleBtns = document.querySelectorAll('.toggle-btn');
+
+      /* 3. TIMING SCHEDULE DATA & RENDER */
+      const scheduleList = document.getElementById('scheduleList');
+      const timingTabBtns = document.querySelectorAll('#timingTabs .tab-btn');
+
+      function getSchedules() {
+        const rf = runFormats[activeRunFormat];
+        return {
+          fri: [
+            { time: '16:00–20:00', title: 'Выдача стартовых пакетов', desc: 'Регистрация участников, получение номеров, чипов и стартовых наборов.', highlight: false },
+            { time: '20:00', title: 'Предстартовый брифинг', desc: 'Разбор трассы, деталей и правил безопасности от Abhaz Band & Waterfront Run.', highlight: true }
+          ],
+          sat: [
+            { time: '08:00', title: 'Сбор и сдача вещей', desc: 'Открытие стартового городка, заброска тёплых вещей на вершину.', highlight: false },
+            { time: '10:00', title: 'Старт Шоссе', desc: 'Масс-старт на гору Мамдзыщха (индивидуал + команда).', highlight: true },
+            { time: '10:10', title: 'Старт Бег', desc: 'Масс-старт бегунов (индивидуал + команда).', highlight: true },
+            { time: '10:20', title: 'Старт Kids of Mamdzyshkha', desc: 'Детский старт до 1-й смотровой с отдельным створом и подъёмом на награждение.', highlight: false },
+            { time: '14:30–15:30', title: 'Награждение KoM: VeloRun', desc: 'Церемония награждения победителей Мамдзыщхи и детского зачёта.', highlight: true }
+          ],
+          sun: [
+            { time: '08:00', title: 'Открытие городка', desc: 'Сбор участников в Этнопарке, музыка, кофе и работа кухни парка.', highlight: false },
+            { time: '10:00', title: 'Старт гонки', desc: 'Велогонка «Диснейленд для взрослых» (68,9 км, Open Setup) со стартом и финишем в Этнопарке.', highlight: true },
+            { time: '10:30', title: rf.schedTitle, desc: rf.schedDesc, highlight: false, dynamicRun: true },
+            { time: '12:30', title: 'Старт детского заезда', desc: 'Безопасная детская мини-гонка с раздельным стартом на территории парка.', highlight: false },
+            { time: '13:30–15:00', title: 'Встреча финишёров', desc: 'Финиш велогонки, работа фан-зоны, музыка и локальная кухня.', highlight: false },
+            { time: '17:00', title: 'Награждение и закрытие фестиваля', desc: 'Награждение победителей гонки и спецноминации, забега и детской гонки, концерт и вечерняя тусовка.', highlight: true }
+          ]
+        };
+      }
+
+      function renderSchedule(dayKey) {
+        activeTimingDay = dayKey;
+        const rows = getSchedules()[dayKey] || [];
+        scheduleList.innerHTML = '';
+        rows.forEach(row => {
+          const el = document.createElement('div');
+          el.className = `sched-item${row.highlight ? ' highlight' : ''}${row.dynamicRun ? ' dynamic-run' : ''}`;
+          el.innerHTML = `
+            <div class="sched-time">${row.time}</div>
+            <div>
+              <div class="sched-title">${row.title}</div>
+              <div class="sched-desc">${row.desc}</div>
+            </div>
+          `;
+          scheduleList.appendChild(el);
+        });
+      }
+
+      runToggleBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeRunFormat = btn.dataset.run;
+          runToggleBtns.forEach(b => {
+            const isActive = b.dataset.run === activeRunFormat;
+            b.classList.toggle('active', isActive);
+            b.setAttribute('aria-selected', String(isActive));
+          });
+
+          const rf = runFormats[activeRunFormat];
+          runTitleEl.textContent = rf.title;
+          runDescEl.textContent = rf.desc;
+          runPlusEl.innerHTML = rf.plus;
+
+          if (activeTimingDay === 'sun') {
+            renderSchedule('sun');
+          }
+        });
+      });
+
+      timingTabBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          timingTabBtns.forEach(b => {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
+          });
+          btn.classList.add('active');
+          btn.setAttribute('aria-selected', 'true');
+          renderSchedule(btn.dataset.day);
+        });
+      });
+
+      renderSchedule('sun');
+
+      /* 4. READING PROGRESS BAR */
+      const progressFill = document.getElementById('progressFill');
+      function updateProgress() {
+        const scrollTop = window.scrollY;
+        const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+        const pct = docHeight > 0 ? Math.min(100, (scrollTop / docHeight) * 100) : 0;
+        progressFill.style.width = `${pct}%`;
+      }
+      window.addEventListener('scroll', updateProgress, { passive: true });
+      updateProgress();
+
+      /* 5. INTERSECTION OBSERVER FOR ACTIVE BOTTOM NAV TAB */
+      const navItems = document.querySelectorAll('.nav-item');
+      const sections = document.querySelectorAll('section[id]');
+
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            const id = entry.target.getAttribute('id');
+            navItems.forEach(link => {
+              link.classList.toggle('active', link.dataset.target === id);
+            });
+          }
+        });
+      }, {
+        rootMargin: '-25% 0px -60% 0px',
+        threshold: 0
+      });
+
+      sections.forEach(sec => observer.observe(sec));
+    });
+  </script>
+</body>
+</html>
