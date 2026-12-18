@@ -334,6 +334,44 @@ async def sb_delete_shop(session: ClientSession, shop_id: int) -> bool:
     return False
 
 
+async def sb_update_shop(session: ClientSession, shop_id: int, payload: Dict[str, Any]) -> Tuple[Optional[dict], str]:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    clean_payload: Dict[str, Any] = {
+        "name": str(payload.get("name") or "").strip()[:120],
+        "region": str(payload.get("region") or "all").strip().lower()[:40],
+        "city": str(payload.get("city") or "").strip()[:80],
+        "ships_rf": bool(payload.get("ships_rf", True)),
+        "in_stock_categories": _clean_cat_list(payload.get("in_stock_categories")),
+        "on_order_categories": _clean_cat_list(payload.get("on_order_categories")),
+        "is_partner": bool(payload.get("is_partner", False)),
+        "tags": _clean_tags_list(payload.get("tags")),
+        "discount": str(payload.get("discount") or "").strip()[:120],
+        "promo_code": str(payload.get("promo_code") or "").strip()[:80],
+        "url": str(payload.get("url") or "").strip()[:260],
+        "notes": str(payload.get("notes") or "").strip()[:500],
+    }
+    if "lat" in payload and "lon" in payload:
+        clean_payload["lat"] = payload["lat"]
+        clean_payload["lon"] = payload["lon"]
+    if not clean_payload["name"]:
+        return None, "Не указано название."
+    if not clean_payload["in_stock_categories"] and not clean_payload["on_order_categories"]:
+        return None, "Укажи хотя бы одну категорию в «В наличии» или «Под заказ»."
+    try:
+        async with session.patch(url, headers=_sb_headers(), json=clean_payload, timeout=15) as resp:
+            if resp.status in (200, 204):
+                data = await resp.json() if resp.status == 200 else None
+                row = data[0] if isinstance(data, list) and data else await sb_get_shop(session, shop_id)
+                return row, "OK"
+            txt = await resp.text()
+            return None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        return None, str(exc)
+
+
 # ==================== 4-СТУПЕНЧАТАЯ СОРТИРОВКА ====================
 def _is_physical_shop(s: dict) -> bool:
     """Магазин с физической точкой (указан конкретный регион != 'all' или город)."""
@@ -872,6 +910,9 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
     markup = {
         "inline_keyboard": [
             [
+                {"text": "✏️ Редактировать карточку", "callback_data": f"adm_sh_edit:{sid}"},
+            ],
+            [
                 {"text": "📍 Задать координаты", "callback_data": f"adm_sh_geo:{sid}"},
                 {"text": "🎁 Скидка клуба", "callback_data": f"adm_sh_disc:{sid}"},
             ],
@@ -1001,3 +1042,166 @@ def parse_user_suggestion(raw_text: str, sug_type: str, default_region: str = "s
         "lon": lon,
         "is_active": False,
     }
+
+
+def format_shop_as_edit_template(s: dict) -> str:
+    """Формирует готовый шаблон текущей карточки для быстрого редактирования админом."""
+    in_c = ", ".join(_clean_cat_list(s.get("in_stock_categories"))) or "-"
+    ord_c = ", ".join(_clean_cat_list(s.get("on_order_categories"))) or "-"
+    tags_s = ", ".join(_clean_tags_list(s.get("tags"))) or "-"
+    coords_s = f"{s['lat']}, {s['lon']}" if (s.get("lat") is not None and s.get("lon") is not None) else "-"
+    return (
+        f"Название: {s.get('name') or ''}\n"
+        f"Регион: {s.get('region') or 'all'}\n"
+        f"Город: {s.get('city') or '-'}\n"
+        f"Доставка по РФ: {'да' if s.get('ships_rf') else 'нет'}\n"
+        f"В наличии: {in_c}\n"
+        f"Под заказ: {ord_c}\n"
+        f"Фишки: {tags_s}\n"
+        f"Партнёр: {'да' if s.get('is_partner') else 'нет'}\n"
+        f"Скидка: {s.get('discount') or '-'}\n"
+        f"Промокод: {s.get('promo_code') or '-'}\n"
+        f"Ссылка: {s.get('url') or '-'}\n"
+        f"Координаты: {coords_s}\n"
+        f"Заметка: {s.get('notes') or '-'}"
+    )
+
+
+async def _fetch_coords_from_yandex_url(session: ClientSession, url: str) -> Tuple[Optional[float], Optional[float]]:
+    """Пробует вытащить координаты из ссылки Яндекс Карт (/org/..., /-/...) через редирект и HTML."""
+    if not url or "yandex" not in url.lower():
+        return None, None
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept-Language": "ru-RU,ru;q=0.9",
+    }
+    try:
+        async with session.get(url, headers=headers, allow_redirects=True, timeout=8) as resp:
+            final_url = urllib.parse.unquote(str(resp.url))
+            m_u = re.search(r"(?:ll|pt)=(-?\d{1,3}\.\d{3,8}),(-?\d{1,2}\.\d{3,8})", final_url)
+            if m_u:
+                lo, la = float(m_u.group(1)), float(m_u.group(2))
+                if -90 <= la <= 90 and -180 <= lo <= 180:
+                    return round(la, 6), round(lo, 6)
+            if resp.status == 200:
+                body = (await resp.text(errors="ignore"))[:250000]
+                # В JSON внутри страницы Яндекс Карт координаты часто идут как "coordinates":[lon,lat]
+                m_json = re.search(r'"coordinates"\s*:\s*\[\s*(-?\d{1,3}\.\d{3,8})\s*,\s*(-?\d{1,2}\.\d{3,8})\s*\]', body)
+                if m_json:
+                    lo, la = float(m_json.group(1)), float(m_json.group(2))
+                    if 35 <= la <= 75 and 19 <= lo <= 180:
+                        return round(la, 6), round(lo, 6)
+                m_ll = re.search(r'(?:ll|pt)=(-?\d{1,3}\.\d{3,8})(?:,|%2C)(-?\d{1,2}\.\d{3,8})', body)
+                if m_ll:
+                    lo, la = float(m_ll.group(1)), float(m_ll.group(2))
+                    if 35 <= la <= 75 and 19 <= lo <= 180:
+                        return round(la, 6), round(lo, 6)
+    except Exception as exc:
+        logging.debug(f"_fetch_coords_from_yandex_url error: {exc}")
+    return None, None
+
+
+async def _geocode_nominatim(session: ClientSession, query: str) -> Tuple[Optional[float], Optional[float], str]:
+    """Бесплатный геокодер OpenStreetMap Nominatim: возвращает (lat, lon, display_address)."""
+    q = (query or "").strip()
+    if len(q) < 4:
+        return None, None, ""
+    url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
+        {"q": q, "format": "json", "limit": 1, "accept-language": "ru", "addressdetails": 1}
+    )
+    headers = {"User-Agent": "AbhazBandHubBot/1.0 (https://t.me/AbhazBand_bot)"}
+    try:
+        async with session.get(url, headers=headers, timeout=8) as resp:
+            if resp.status != 200:
+                return None, None, ""
+            arr = await resp.json()
+            if isinstance(arr, list) and arr:
+                item = arr[0]
+                la = round(float(item["lat"]), 6)
+                lo = round(float(item["lon"]), 6)
+                addr = item.get("address") or {}
+                road = addr.get("road") or addr.get("pedestrian") or ""
+                house = addr.get("house_number") or ""
+                city = addr.get("city") or addr.get("town") or addr.get("village") or ""
+                nice_addr = ", ".join(p for p in (city, f"{road} {house}".strip()) if p)
+                return la, lo, nice_addr
+    except Exception as exc:
+        logging.debug(f"_geocode_nominatim error: {exc}")
+    return None, None, ""
+
+
+async def enrich_user_suggestion(
+    session: ClientSession,
+    raw_text: str,
+    sug_type: str,
+    default_region: str = "sochi_abhazia",
+) -> Dict[str, Any]:
+    """
+    Умный разбор заявки пользователя:
+    1) Вытаскивает координаты из текста или ссылки Яндекс Карт (включая /org/...).
+    2) Если координат нет — геокодирует адрес/название через OpenStreetMap Nominatim.
+    3) Убирает дублирующуюся ссылку на Яндекс Карты из текста заметки и определяет город.
+    """
+    payload = parse_user_suggestion(raw_text, sug_type, default_region=default_region)
+    url = payload.get("url") or ""
+
+    # 1. Пробуем достать город из строк текста (например "Москва, Чистопрудный бул., 21")
+    lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()]
+    addr_candidate = ""
+    city_keywords = (
+        ("Москва", "москв"), ("Санкт-Петербург", "петербург"), ("Санкт-Петербург", "питер"),
+        ("Сочи", "сочи"), ("Адлер", "адлер"), ("Сириус", "сириус"), ("Красная Поляна", "полян"),
+        ("Гагра", "гагр"), ("Пицунда", "пицунд"), ("Сухум", "сухум"), ("Краснодар", "краснодар"),
+        ("Геленджик", "геленджик"), ("Новороссийск", "новоросс"), ("Тула", "тула"), ("Казань", "казан"),
+    )
+    if not payload.get("city"):
+        low_all = (raw_text or "").lower()
+        for c_title, c_stem in city_keywords:
+            if c_stem in low_all:
+                payload["city"] = c_title
+                break
+
+    for ln in lines:
+        if any(k in ln.lower() for k in ("ул.", "улица", "пр.", "просп", "бул.", "бульвар", "пер.", "наб.", "шоссе", "д.")):
+            addr_candidate = ln
+            break
+
+    # 2. Если координат ещё нет — пробуем распарсить страницу Яндекс Карт
+    if payload.get("lat") is None and url and "yandex" in url.lower():
+        la, lo = await _fetch_coords_from_yandex_url(session, url)
+        if la is not None and lo is not None:
+            payload["lat"], payload["lon"] = la, lo
+
+    # 3. Если всё ещё нет координат — геокодируем через Nominatim (сначала адрес, потом название + город)
+    if payload.get("lat") is None:
+        queries_to_try = []
+        if addr_candidate:
+            queries_to_try.append(addr_candidate)
+        if payload.get("name") and payload.get("city"):
+            queries_to_try.append(f"{payload['city']} {payload['name']}")
+        elif payload.get("name"):
+            queries_to_try.append(payload["name"])
+        for q in queries_to_try:
+            la, lo, nice_addr = await _geocode_nominatim(session, q)
+            if la is not None and lo is not None:
+                payload["lat"], payload["lon"] = la, lo
+                if nice_addr and nice_addr.lower() not in (payload.get("notes") or "").lower():
+                    payload["notes"] = f"{nice_addr}\n{payload.get('notes') or ''}".strip()[:480]
+                break
+
+    # 4. Чистим дублирующуюся ссылку Яндекс Карт из notes (она уже в поле url и кнопке маршрута)
+    clean_notes = re.sub(r"https?://yandex\.ru/maps[^\s]*", "", payload.get("notes") or "", flags=re.IGNORECASE)
+    # Убираем дублирующиеся пустые строки и повторы строк
+    dedup_lines: List[str] = []
+    seen_ln = set()
+    for ln in clean_notes.splitlines():
+        s_ln = ln.strip()
+        if not s_ln:
+            continue
+        k_ln = s_ln.lower()
+        if k_ln in seen_ln:
+            continue
+        seen_ln.add(k_ln)
+        dedup_lines.append(s_ln)
+    payload["notes"] = "\n".join(dedup_lines)[:480]
+    return payload
