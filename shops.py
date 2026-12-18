@@ -10,20 +10,20 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 
 SHOP_CATEGORIES: List[Tuple[str, str, str]] = [
-    ("wheels", "🛞", "Колёса"),
-    ("parts", "⚙️", "Комплектующие"),
-    ("gear", "👕", "Экип"),
-    ("bikes", "🚲", "Велосипеды и рамы"),
-    ("nutrition", "⚡", "Питание"),
     ("service", "🔧", "Велосервис и ТО"),
     ("friendly", "☕", "Френдли-точки"),
     ("clubs", "🚴", "Велоклубы"),
+    ("bikes", "🚲", "Прокат"),
+    ("parts", "⚙️", "Комплектующие"),
+    ("gear", "👕", "Экип"),
+    ("nutrition", "⚡", "Питание"),
+    ("wheels", "🛞", "Колёса"),  # скрыто в меню, объединено с «Комплектующие» (легко вернуть при масштабировании)
 ]
 SHOP_MENU_CATEGORIES: List[Tuple[str, str, str]] = [
     ("service", "🔧", "Велосервис и ТО"),
     ("friendly", "☕", "Френдли-точки"),
     ("clubs", "🚴", "Велоклубы"),
-    ("wheels", "🛞", "Колёса"),
+    ("bikes", "🚲", "Прокат"),
     ("parts", "⚙️", "Комплектующие"),
     ("gear", "👕", "Экип"),
     ("nutrition", "⚡", "Питание"),
@@ -67,12 +67,12 @@ SHOP_DIALOG_PROMPTS: Dict[str, Dict[str, str]] = {
         "history_user": "Ищу спортивное питание и гели, помоги подобрать",
     },
     "bikes": {
-        "dative": "велосипедам",
+        "dative": "прокату",
         "question": (
-            "Какой велосипед присматриваешь — шоссе, гравел или эндуранс? "
-            "Напиши свой рост и примерный бюджет — подскажу оптимальные варианты."
+            "Какой велосипед нужен в прокат — шоссе, гравел или МТБ? "
+            "Напиши свой рост и даты — подскажу проверенные точки проката."
         ),
-        "history_user": "Ищу велосипед, помоги подобрать",
+        "history_user": "Ищу прокат велосипеда",
     },
     "service": {
         "dative": "велосервису",
@@ -113,7 +113,7 @@ CAT_ALIASES: Dict[str, str] = {
     "wheels": "wheels", "колеса": "wheels", "колёса": "wheels", "покрышки": "wheels",
     "parts": "parts", "запчасти": "parts", "трансмиссия": "parts", "комплектующие": "parts",
     "gear": "gear", "экип": "gear", "экипировка": "gear", "одежда": "gear", "шлемы": "gear",
-    "bikes": "bikes", "велосипеды": "bikes", "велы": "bikes", "рамы": "bikes",
+    "bikes": "bikes", "прокат": "bikes", "аренда": "bikes", "велосипеды": "bikes", "велы": "bikes", "рамы": "bikes",
     "nutrition": "nutrition", "питание": "nutrition", "гели": "nutrition",
     "service": "service", "сервис": "service", "то": "service", "мастерская": "service",
     "friendly": "friendly", "кафе": "friendly", "кофе": "friendly", "френдли": "friendly", "дружеские": "friendly", "точки": "friendly",
@@ -412,8 +412,9 @@ def filter_and_rank_shops(
         ships_rf = False if _is_physical_shop(s) else bool(s.get("ships_rf", False))
         is_local = (s_reg == eff_reg)
 
-        has_stock = category in in_cats
-        has_order = category in ord_cats
+        match_cats = {"parts", "wheels"} if category == "parts" else {category}
+        has_stock = bool(match_cats & in_cats)
+        has_order = bool(match_cats & ord_cats)
 
         placed_in_stock = False
         if mode in ("all", "in_stock") and has_stock:
@@ -474,9 +475,9 @@ def build_shops_menu_ui(user_region: str, miniapp_url: str = "") -> Tuple[str, D
     reg_lbl = SHOP_REGIONS.get(user_region, SHOP_REGIONS["sochi_abhazia"])
     text = (
         f"🎯 <b>Найти своё — {html.escape(reg_lbl)}</b>\n\n"
-        "Помогу подобрать проверенные варианты под твою задачу — сначала <b>в наличии</b>, "
-        "затем <b>под заказ с доставкой по РФ</b>.\n\n"
-        "<i>Выбери направление — покажу все варианты сразу или сузим поиск в диалоге:</i>"
+        "Здесь собраны проверенные <b>велосервисы, дружеские френдли-места, велоклубы, прокат, питание и магазины</b> в твоём регионе "
+        "(плюс проверенные варианты с доставкой по РФ).\n\n"
+        "<i>Выбери направление — покажу все точки сразу, на карте или помогу с выбором в диалоге:</i>"
     )
     rows: List[List[Dict[str, Any]]] = []
     buf: List[Dict[str, Any]] = []
@@ -715,10 +716,28 @@ def build_shops_results_ui(
     return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
 
+def build_shop_share_url(s: dict, bot_username: str = "AbhazBand_bot") -> str:
+    """Формирует удобную кнопку-ссылку «Поделиться местом» с диплинком в бота."""
+    sid = int(s.get("id") or 0)
+    name = str(s.get("name") or "Точка Abhaz Band").strip()
+    city = str(s.get("city") or "").strip()
+    title_str = f"{name} ({city})" if city else name
+    disc = str(s.get("discount") or "").strip()
+    disc_part = f" • Скидка клуба Abhaz Band: {disc}" if disc else ""
+    deep_link = f"https://t.me/{bot_username.lstrip('@')}?start=shop_{sid}" if sid else f"https://t.me/{bot_username.lstrip('@')}"
+    share_text = f"📍 {title_str}{disc_part}\nСмотри контакты и маршрут на вело-карте Abhaz Band Hub:"
+    return "https://t.me/share/url?" + urllib.parse.urlencode(
+        {"url": deep_link, "text": share_text},
+        quote_via=urllib.parse.quote,
+    )
+
+
 def build_shop_detail_ui(
     s: dict,
-    back_category: str = "wheels",
+    back_category: str = "service",
     back_mode: str = "all",
+    bot_username: str = "AbhazBand_bot",
+    miniapp_url: str = "",
 ) -> Tuple[str, Dict[str, Any]]:
     """Полная карточка магазина или мастерской без обрезки текста + умная кнопка Яндекс Карт."""
     name = html.escape(str(s.get("name") or ""))
@@ -760,6 +779,16 @@ def build_shop_detail_ui(
     if url and url.startswith(("https://", "http://")):
         url_btn_lbl = "💬 Открыть в Telegram" if "t.me/" in url.lower() else "🌐 Перейти на сайт"
         kb_rows.append([{"text": url_btn_lbl, "url": url}])
+    kb_rows.append([{"text": "📤 Поделиться местом", "url": build_shop_share_url(s, bot_username=bot_username)}])
+    clean_app = (miniapp_url or "").strip().rstrip("/")
+    if clean_app:
+        s_reg = (s.get("region") or "sochi_abhazia").strip().lower()
+        kb_rows.append([
+            {
+                "text": "🗺 Показать на карте",
+                "web_app": {"url": f"{clean_app}/?tab=shops&region={urllib.parse.quote(s_reg)}"},
+            }
+        ])
 
     kb_rows.append([
         {"text": "⬅️ К списку", "callback_data": f"sh_cat:{back_category}:{back_mode}"},
