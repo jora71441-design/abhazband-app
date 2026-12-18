@@ -2900,6 +2900,8 @@ function renderCabinetBuddiesTab() {
 const SHOPS_MAP_CATS = [
   { key: 'all', label: '🎯 Все' },
   { key: 'service', label: '🔧 Сервис' },
+  { key: 'friendly', label: '☕ Френдли-точки' },
+  { key: 'clubs', label: '🚴 Велоклубы' },
   { key: 'wheels', label: '🛞 Колёса' },
   { key: 'parts', label: '⚙️ Запчасти' },
   { key: 'gear', label: '👕 Экип' },
@@ -3163,6 +3165,8 @@ function _initOrUpdateShopsLeafletMap(localPhys) {
 
   const catIconMap = {
     service: '🔧',
+    friendly: '☕',
+    clubs: '🚴',
     wheels: '🛞',
     parts: '⚙️',
     gear: '👕',
@@ -3313,6 +3317,12 @@ function renderCabinetShopsTab() {
     </div>
 
     ${onlineBlockHtml}
+
+    <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px dashed #38bdf8;border-radius:14px;padding:12px;text-align:center;margin-bottom:14px;">
+      <div style="font-size:12px;font-weight:700;color:#fff;margin-bottom:4px;">Знаешь крутую мастерскую, вело-кафе или клуб?</div>
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">Предложи точку на карту — за каждую одобренную начислим <b style="color:#4cd964;">+100 ₽</b> на бонусный счёт!</div>
+      <button onclick="openSuggestShopViaBot()" class="btn" style="padding:9px 0;font-size:12px;">➕ Предложить точку / клуб (+100 ₽)</button>
+    </div>
   `;
 
   setTimeout(() => _initOrUpdateShopsLeafletMap(localPhys), 40);
@@ -3411,4 +3421,19 @@ function closeShopModal(event) {
     window.Telegram.WebApp.BackButton.hide();
     window.Telegram.WebApp.BackButton.offClick(closeShopModal);
   }
+}
+
+
+function openSuggestShopViaBot() {
+  const botUrl = 'https://t.me/AbhazBand_bot?start=suggest';
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg && tg.HapticFeedback) {
+    try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+  }
+  if (tg && typeof tg.openTelegramLink === 'function') {
+    tg.openTelegramLink(botUrl);
+    if (typeof tg.close === 'function') setTimeout(() => tg.close(), 150);
+    return;
+  }
+  window.open(botUrl, '_blank');
 }
