@@ -4433,6 +4433,9 @@ def _build_concierge_reply_keyboard(
     created_reminder_id: Optional[int] = None,
     quick_switch_region: Optional[str] = None,
     buddy_region: Optional[str] = None,
+    matched_shops: Optional[List[dict]] = None,
+    shops_cat: str = "all",
+    shops_region: str = "sochi_abhazia",
 ) -> Dict[str, Any]:
     cur_y, cur_m = get_allowed_months()[0]
     rows: List[List[Dict[str, Any]]] = []
@@ -4454,7 +4457,28 @@ def _build_concierge_reply_keyboard(
                 {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
             ])
 
-    if action == "shops":
+    if matched_shops:
+        cat_for_btn = shops_cat if shops_cat in shops.VALID_SHOP_CATS else "service"
+        for s_item in matched_shops[:4]:
+            sid = int(s_item.get("id") or 0)
+            if not sid:
+                continue
+            s_in = set(shops._clean_cat_list(s_item.get("in_stock_categories")))
+            s_ico = "⭐️ " if s_item.get("is_partner") else ("🔧 " if (shops_cat == "service" or "service" in s_in) else "📍 ")
+            s_nm = str(s_item.get("name") or "")[:24]
+            s_ct = (s_item.get("city") or "").strip()
+            lbl = f"{s_ico}{s_nm} ({s_ct[:14]})" if s_ct else f"{s_ico}{s_nm}"
+            rows.append([{"text": lbl, "callback_data": f"sh_view:{sid}:{cat_for_btn}:all"}])
+
+    if action == "shops" or matched_shops:
+        map_cat_q = urllib.parse.quote(shops_cat or "all")
+        map_reg_q = urllib.parse.quote(shops_region or "sochi_abhazia")
+        rows.append([
+            {
+                "text": "📍 Найти ближайшие на карте",
+                "web_app": {"url": f"{MINIAPP_URL}/?tab=shops&cat={map_cat_q}&region={map_reg_q}&geo=1"},
+            }
+        ])
         rows.append([{"text": "🎯 Открыть «Найти своё»", "callback_data": "sh_menu"}])
     elif action == "buddies":
         bd_cb = f"bd_board:{buddy_region}" if (buddy_region and buddy_region in REGION_LABELS) else "bd_board_me"
@@ -4780,6 +4804,36 @@ async def handle_concierge_query(
         w in low
         for w in ("выезд", "заезд", "суббот", "воскрес", "выходн", "клуб", "город", "регион", "акци", "скидк", "коферайд", "где кат")
     )
+    # Автоматически находим упомянутые в ответе точки из базы shops для кнопок быстрого просмотра
+    detected_shops_cat = "all"
+    if any(w in low for w in ("мастерск", "сервис", "ремонт", "то ", "почин", "настро")):
+        detected_shops_cat = "service"
+    elif any(w in low for w in ("колес", "колёс", "покрыш", "обод", "резин")):
+        detected_shops_cat = "wheels"
+    elif any(w in low for w in ("запчаст", "комплектующ", "трансмисс", "переключ", "di2", "axs", "цеп")):
+        detected_shops_cat = "parts"
+    elif any(w in low for w in ("экип", "шлем", "туфл", "одежд", "очк", "джерси")):
+        detected_shops_cat = "gear"
+    elif any(w in low for w in ("питани", "гел", "изотон", "батонч")):
+        detected_shops_cat = "nutrition"
+    elif any(w in low for w in ("велосип", "вел ", "байк", "рам")):
+        detected_shops_cat = "bikes"
+
+    ans_low = (answer_text or "").lower()
+    matched_shops: List[dict] = []
+    seen_sids = set()
+    for s_row in shops_list or []:
+        if not s_row.get("is_active", True):
+            continue
+        s_name = str(s_row.get("name") or "").strip()
+        if len(s_name) < 3:
+            continue
+        if s_name.lower() in ans_low:
+            sid = int(s_row.get("id") or 0)
+            if sid and sid not in seen_sids:
+                seen_sids.add(sid)
+                matched_shops.append(s_row)
+
     quick_switch_reg = explicit_region if (explicit_region and explicit_region != user_region) else None
     micro_tip = _next_concierge_tip(user_id)
     footer = f"\n\n<i>{html.escape(micro_tip)}</i>"
@@ -4796,6 +4850,9 @@ async def handle_concierge_query(
             created_reminder_id=created_rem_id,
             quick_switch_region=quick_switch_reg,
             buddy_region=effective_region,
+            matched_shops=matched_shops,
+            shops_cat=detected_shops_cat,
+            shops_region=effective_region,
         ),
         message_thread_id=thread_id,
     )
