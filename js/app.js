@@ -99,6 +99,20 @@ function openInitialTabFromUrl() {
       return;
     }
 
+    // 2.5. Прямое открытие конкретной точки на карте по ссылке ?startapp=shop_6
+    if (rawParam.toLowerCase().startsWith('shop_')) {
+      const sidNum = Number(rawParam.slice(5).trim());
+      _activateTabByKey('my-camp');
+      const shopsBtn = document.getElementById('cab-btn-shops');
+      if (typeof switchCabinetSubTab === 'function') {
+        switchCabinetSubTab('cab-shops', shopsBtn || null);
+      }
+      if (typeof loadAndRenderCabinetShops === 'function') {
+        setTimeout(() => loadAndRenderCabinetShops({ openShopId: sidNum || null }), 80);
+      }
+      return;
+    }
+
     // 3. Прямое открытие карты точек из помощника: ?tab=shops&cat=service&region=sochi_abhazia
     if (rawParam.toLowerCase() === 'shops') {
       const catParam = (params.get('cat') || 'all').trim().toLowerCase();
