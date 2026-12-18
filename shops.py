@@ -724,7 +724,7 @@ def build_shop_share_url(s: dict, bot_username: str = "AbhazBand_bot") -> str:
     title_str = f"{name} ({city})" if city else name
     disc = str(s.get("discount") or "").strip()
     disc_part = f" • Скидка клуба Abhaz Band: {disc}" if disc else ""
-    deep_link = f"https://t.me/{bot_username.lstrip('@')}?start=shop_{sid}" if sid else f"https://t.me/{bot_username.lstrip('@')}"
+    deep_link = f"https://t.me/{bot_username.lstrip('@')}?startapp=shop_{sid}" if sid else f"https://t.me/{bot_username.lstrip('@')}"
     share_text = f"📍 {title_str}{disc_part}\nСмотри контакты и маршрут на вело-карте Abhaz Band Hub:"
     return "https://t.me/share/url?" + urllib.parse.urlencode(
         {"url": deep_link, "text": share_text},
