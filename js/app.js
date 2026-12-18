@@ -99,7 +99,22 @@ function openInitialTabFromUrl() {
       return;
     }
 
-    // 3. Обычное открытие вкладки (?tab=calendar / camps / my-camp / features / shop)
+    // 3. Прямое открытие карты точек из помощника: ?tab=shops&cat=service&region=sochi_abhazia
+    if (rawParam.toLowerCase() === 'shops') {
+      const catParam = (params.get('cat') || 'all').trim().toLowerCase();
+      const regParam = (params.get('region') || '').trim().toLowerCase();
+      _activateTabByKey('my-camp');
+      const shopsBtn = document.getElementById('cab-btn-shops');
+      if (typeof switchCabinetSubTab === 'function') {
+        switchCabinetSubTab('cab-shops', shopsBtn || null);
+      }
+      if (typeof loadAndRenderCabinetShops === 'function') {
+        setTimeout(() => loadAndRenderCabinetShops({ category: catParam, region: regParam }), 60);
+      }
+      return;
+    }
+
+    // 4. Обычное открытие вкладки (?tab=calendar / camps / my-camp / features / shop)
     _activateTabByKey(rawParam);
   } catch (e) {
     console.error('openInitialTabFromUrl:', e);
