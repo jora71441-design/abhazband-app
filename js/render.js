@@ -2157,6 +2157,7 @@ function switchCabinetSubTab(subId, btnEl) {
     try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
   }
   if (subId === 'cab-kit') renderCabinetKitTab();
+  if (subId === 'cab-shops') loadAndRenderCabinetShops();
   if (subId === 'cab-buddies') loadAndRenderCabinetBuddies();
   if (subId === 'cab-settings') renderCabinetSettingsTab();
 }
@@ -2892,4 +2893,502 @@ function renderCabinetBuddiesTab() {
       ${listHtml}
     </div>
   `;
+}
+
+
+// ==================== ИНТЕРАКТИВНАЯ КАРТА ТОЧЕК (МАГАЗИНЫ И ВЕЛОСЕРВИСЫ) ====================
+const SHOPS_MAP_CATS = [
+  { key: 'all', label: '🎯 Все' },
+  { key: 'service', label: '🔧 Сервис' },
+  { key: 'wheels', label: '🛞 Колёса' },
+  { key: 'parts', label: '⚙️ Запчасти' },
+  { key: 'gear', label: '👕 Экип' },
+  { key: 'nutrition', label: '⚡ Питание' },
+  { key: 'bikes', label: '🚲 Велосипеды' }
+];
+
+const SHOPS_MAP_REGIONS = [
+  { key: 'sochi_abhazia', label: '🌴 Абхазия / Сочи', center: [43.45, 39.95], zoom: 10 },
+  { key: 'msk', label: '🏙 Москва', center: [55.7558, 37.6173], zoom: 11 },
+  { key: 'spb', label: '⚓ СПб', center: [59.9343, 30.3351], zoom: 11 },
+  { key: 'krasnodar', label: '☀️ Краснодар', center: [45.0355, 38.9753], zoom: 11 },
+  { key: 'other', label: '🌍 Другой', center: [44.5, 39.5], zoom: 6 },
+  { key: 'all', label: '🇷🇺 Все регионы', center: [50.0, 40.0], zoom: 5 }
+];
+
+const shopsMapState = {
+  loaded: false,
+  loading: false,
+  allShops: [],
+  region: '',
+  category: 'all',
+  expanded: false,
+  userPos: null,
+  geoLoading: false,
+  geoError: '',
+  mapInstance: null,
+  markersLayer: null,
+  userMarker: null
+};
+
+function _isPhysicalShopJs(s) {
+  const reg = String(s?.region || 'all').trim().toLowerCase();
+  const city = String(s?.city || '').trim();
+  return reg !== 'all' || !!city;
+}
+
+function _hasValidCoords(s) {
+  if (!s) return false;
+  const lat = Number(s.lat);
+  const lon = Number(s.lon);
+  return s.lat !== null && s.lat !== '' && s.lon !== null && s.lon !== '' &&
+    !Number.isNaN(lat) && !Number.isNaN(lon) &&
+    lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+}
+
+function _calcDistanceKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function _fmtDistanceKm(km) {
+  if (km == null || Number.isNaN(km)) return '';
+  if (km < 1) return `${Math.round(km * 1000)} м`;
+  if (km < 10) return `${km.toFixed(1)} км`;
+  return `${Math.round(km)} км`;
+}
+
+function _buildYandexMapsUrlJs(s) {
+  if (!_isPhysicalShopJs(s)) return null;
+  if (_hasValidCoords(s)) {
+    return `https://yandex.ru/maps/?pt=${Number(s.lon)},${Number(s.lat)}&z=16&l=map`;
+  }
+  const city = String(s.city || '').trim();
+  const name = String(s.name || '').trim();
+  const q = city ? `${city} ${name}` : name;
+  return q ? `https://yandex.ru/maps/?text=${encodeURIComponent(q)}` : null;
+}
+
+function _shopMatchesCategory(s, cat) {
+  if (!cat || cat === 'all') return true;
+  const inC = _parseJsonArraySafe(s.in_stock_categories, []);
+  const ordC = _parseJsonArraySafe(s.on_order_categories, []);
+  return inC.includes(cat) || ordC.includes(cat);
+}
+
+function _getFilteredShopsForMap() {
+  const reg = shopsMapState.region || 'sochi_abhazia';
+  const cat = shopsMapState.category || 'all';
+  const localPhys = [];
+  const onlineRf = [];
+
+  for (const s of shopsMapState.allShops || []) {
+    if (s.is_active === false) continue;
+    if (!_shopMatchesCategory(s, cat)) continue;
+
+    if (_isPhysicalShopJs(s)) {
+      const sReg = String(s.region || 'all').trim().toLowerCase();
+      if (reg === 'all' || sReg === reg) {
+        const copy = Object.assign({}, s);
+        if (shopsMapState.userPos && _hasValidCoords(s)) {
+          copy._distKm = _calcDistanceKm(
+            shopsMapState.userPos.lat,
+            shopsMapState.userPos.lon,
+            Number(s.lat),
+            Number(s.lon)
+          );
+        } else {
+          copy._distKm = null;
+        }
+        localPhys.push(copy);
+      }
+    } else if (s.ships_rf || String(s.region || 'all') === 'all') {
+      onlineRf.push(s);
+    }
+  }
+
+  localPhys.sort((a, b) => {
+    if (shopsMapState.userPos) {
+      if (a._distKm != null && b._distKm != null) return a._distKm - b._distKm;
+      if (a._distKm != null) return -1;
+      if (b._distKm != null) return 1;
+    }
+    if (!!a.is_partner !== !!b.is_partner) return a.is_partner ? -1 : 1;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ru');
+  });
+
+  onlineRf.sort((a, b) => {
+    if (!!a.is_partner !== !!b.is_partner) return a.is_partner ? -1 : 1;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ru');
+  });
+
+  return { localPhys, onlineRf };
+}
+
+async function loadAndRenderCabinetShops(opts = {}) {
+  const box = document.getElementById('cab-shops');
+  if (!box) return;
+
+  if (opts && opts.category && SHOPS_MAP_CATS.some(c => c.key === opts.category)) {
+    shopsMapState.category = opts.category;
+  }
+  if (opts && opts.region && SHOPS_MAP_REGIONS.some(r => r.key === opts.region)) {
+    shopsMapState.region = opts.region;
+  }
+  if (!shopsMapState.region) {
+    shopsMapState.region = cabinetState.profile?.region || 'sochi_abhazia';
+  }
+
+  if (!shopsMapState.loaded || opts.force) {
+    shopsMapState.loading = true;
+    renderCabinetShopsTab();
+    const list = (typeof fetchActiveShops === 'function') ? await fetchActiveShops(150) : [];
+    shopsMapState.allShops = list || [];
+    shopsMapState.loaded = true;
+    shopsMapState.loading = false;
+  }
+
+  renderCabinetShopsTab();
+}
+
+function setShopsMapCategory(catKey) {
+  shopsMapState.category = catKey;
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  renderCabinetShopsTab();
+}
+
+function setShopsMapRegion(regKey) {
+  shopsMapState.region = regKey;
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  renderCabinetShopsTab();
+}
+
+function toggleShopsMapExpand() {
+  shopsMapState.expanded = !shopsMapState.expanded;
+  const el = document.getElementById('shops-leaflet-map');
+  if (el) {
+    el.classList.toggle('expanded', shopsMapState.expanded);
+  }
+  const btn = document.getElementById('shops-expand-btn');
+  if (btn) {
+    btn.innerText = shopsMapState.expanded ? '↙ Свернуть' : '⛶ Больше';
+  }
+  if (shopsMapState.mapInstance) {
+    setTimeout(() => {
+      try { shopsMapState.mapInstance.invalidateSize({ animate: false }); } catch (e) {}
+    }, 260);
+  }
+}
+
+function requestShopsUserLocation() {
+  if (!navigator.geolocation) {
+    shopsMapState.geoError = 'Геолокация не поддерживается на этом устройстве.';
+    renderCabinetShopsTab();
+    return;
+  }
+  shopsMapState.geoLoading = true;
+  shopsMapState.geoError = '';
+  renderCabinetShopsTab();
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      shopsMapState.geoLoading = false;
+      shopsMapState.userPos = {
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude
+      };
+      if (window.Telegram?.WebApp?.HapticFeedback) {
+        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+      }
+      renderCabinetShopsTab();
+    },
+    (err) => {
+      shopsMapState.geoLoading = false;
+      shopsMapState.geoError = err && err.code === 1
+        ? 'Доступ к геолокации запрещён. Разреши геопозицию в настройках или выбери регион вручную.'
+        : 'Не удалось определить геопозицию. Попробуй ещё раз.';
+      renderCabinetShopsTab();
+    },
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+  );
+}
+
+function _initOrUpdateShopsLeafletMap(localPhys) {
+  if (typeof L === 'undefined') return;
+  const el = document.getElementById('shops-leaflet-map');
+  if (!el) return;
+
+  if (shopsMapState.mapInstance) {
+    try { shopsMapState.mapInstance.remove(); } catch (e) {}
+    shopsMapState.mapInstance = null;
+  }
+
+  const regMeta = SHOPS_MAP_REGIONS.find(r => r.key === shopsMapState.region) || SHOPS_MAP_REGIONS[0];
+  const map = L.map(el, {
+    zoomControl: false,
+    attributionControl: false,
+    dragging: true,
+    scrollWheelZoom: false
+  }).setView(regMeta.center, regMeta.zoom);
+
+  createOsmDarkTileLayer(map);
+
+  const markersLayer = L.layerGroup().addTo(map);
+  const boundsPts = [];
+
+  if (shopsMapState.userPos) {
+    const uPt = [shopsMapState.userPos.lat, shopsMapState.userPos.lon];
+    L.circleMarker(uPt, {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2.5,
+      fillColor: '#3b82f6',
+      fillOpacity: 1
+    }).bindTooltip('Я здесь', { direction: 'top' }).addTo(markersLayer);
+    boundsPts.push(uPt);
+  }
+
+  for (const s of localPhys) {
+    if (!_hasValidCoords(s)) continue;
+    const pt = [Number(s.lat), Number(s.lon)];
+    const inC = _parseJsonArraySafe(s.in_stock_categories, []);
+    const isService = inC.includes('service');
+    const pinClass = s.is_partner ? 'shop-pin-partner' : (isService ? 'shop-pin-service' : 'shop-pin-shop');
+    const pinEmoji = s.is_partner ? '⭐' : (isService ? '🔧' : '🛒');
+
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="shop-pin-icon ${pinClass}">${pinEmoji}</div>`,
+      iconSize: [30, 30],
+      iconAnchor: [15, 15]
+    });
+
+    const marker = L.marker(pt, { icon }).addTo(markersLayer);
+    marker.on('click', () => openShopModal(s.id));
+    boundsPts.push(pt);
+  }
+
+  const syncBounds = () => {
+    if (!shopsMapState.mapInstance) return;
+    if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+      map.invalidateSize({ animate: false });
+      if (boundsPts.length === 1) {
+        map.setView(boundsPts[0], 14);
+      } else if (boundsPts.length > 1) {
+        try {
+          map.fitBounds(L.latLngBounds(boundsPts), { padding: [26, 26], maxZoom: 14 });
+        } catch (e) {}
+      }
+    }
+  };
+
+  shopsMapState.mapInstance = map;
+  shopsMapState.markersLayer = markersLayer;
+  syncBounds();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth > 0 && el.offsetHeight > 0) syncBounds();
+    });
+    ro.observe(el);
+    map.once('unload', () => ro.disconnect());
+  }
+}
+
+function renderCabinetShopsTab() {
+  const box = document.getElementById('cab-shops');
+  if (!box) return;
+
+  const { localPhys, onlineRf } = _getFilteredShopsForMap();
+  const pinnedCount = localPhys.filter(_hasValidCoords).length;
+
+  const regChips = SHOPS_MAP_REGIONS.map(r => {
+    const act = r.key === (shopsMapState.region || 'sochi_abhazia');
+    return `<button class="shops-chip ${act ? 'active' : ''}" onclick="setShopsMapRegion('${r.key}')">${r.label}</button>`;
+  }).join('');
+
+  const catChips = SHOPS_MAP_CATS.map(c => {
+    const act = c.key === (shopsMapState.category || 'all');
+    return `<button class="shops-chip ${act ? 'active-green' : ''}" onclick="setShopsMapCategory('${c.key}')">${c.label}</button>`;
+  }).join('');
+
+  const geoBtnText = shopsMapState.geoLoading
+    ? '⏳ Определяем...'
+    : (shopsMapState.userPos ? '📍 Обновить моё место' : '📍 Рядом со мной');
+
+  const renderCard = (s, isOnline) => {
+    const tags = _parseJsonArraySafe(s.tags, []).slice(0, 2);
+    const distHtml = s._distKm != null
+      ? `<span class="shop-dist-badge">📍 ${_fmtDistanceKm(s._distKm)}</span>`
+      : (!isOnline && !_hasValidCoords(s) ? `<span style="font-size:10px;color:#64748b;">без пина</span>` : '');
+    const cityStr = s.city ? ` (${_escHtmlCab(s.city)})` : '';
+    const partnerBadge = s.is_partner ? `<span style="font-size:10px;color:#fbbf24;font-weight:700;margin-left:4px;">⭐️ Партнёр</span>` : '';
+    const discHtml = s.discount
+      ? `<div style="font-size:11px;color:#4cd964;font-weight:700;margin-top:4px;">🎁 Скидка клуба Abhaz Band: ${_escHtmlCab(s.discount)}</div>`
+      : '';
+    const tagsHtml = tags.length > 0
+      ? `<div style="font-size:11px;color:#94a3b8;margin-top:4px;">${tags.map(t => _escHtmlCab(t)).join(' • ')}</div>`
+      : '';
+
+    return `
+      <div class="shop-card-item ${s.is_partner ? 'partner' : ''}" onclick="openShopModal(${Number(s.id)})">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div style="font-size:13px;font-weight:700;color:#fff;line-height:1.3;">
+            ${_escHtmlCab(s.name)}${cityStr}${partnerBadge}
+          </div>
+          ${distHtml}
+        </div>
+        ${tagsHtml}
+        ${discHtml}
+      </div>
+    `;
+  };
+
+  const localListHtml = shopsMapState.loading
+    ? `<div style="text-align:center;padding:20px;color:#94a3b8;font-size:12px;">⏳ Загружаем точки на карте...</div>`
+    : (localPhys.length > 0
+        ? localPhys.map(s => renderCard(s, false)).join('')
+        : `<div style="background:#0f172a;border:1px dashed #334155;border-radius:12px;padding:16px;text-align:center;color:#94a3b8;font-size:12px;line-height:1.45;">
+            По этому фильтру локальных точек пока нет.<br>Знаешь хороший сервис или магазин — напиши его название в чат помощнику!
+          </div>`);
+
+  const onlineBlockHtml = onlineRf.length > 0 ? `
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:14px;">
+      <div style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">🌍 Под заказ с доставкой по РФ (${onlineRf.length})</div>
+      ${onlineRf.map(s => renderCard(s, true)).join('')}
+    </div>
+  ` : '';
+
+  box.innerHTML = `
+    <div class="shops-filter-row">${regChips}</div>
+    <div class="shops-filter-row">${catChips}</div>
+
+    <div class="shops-map-wrap">
+      <div id="shops-leaflet-map" class="shops-map-canvas ${shopsMapState.expanded ? 'expanded' : ''}"></div>
+      <div class="shops-map-controls">
+        <button class="shops-geo-btn" onclick="requestShopsUserLocation()">${geoBtnText}</button>
+        <button id="shops-expand-btn" class="shops-expand-btn" onclick="toggleShopsMapExpand()">${shopsMapState.expanded ? '↙ Свернуть' : '⛶ Больше'}</button>
+        <button class="shops-expand-btn" onclick="loadAndRenderCabinetShops({ force: true })" title="Обновить">🔄</button>
+      </div>
+    </div>
+
+    ${shopsMapState.geoError ? `<div style="background:rgba(239,68,68,0.14);border:1px solid #ef4444;color:#ef4444;border-radius:10px;padding:8px 11px;font-size:11px;margin-bottom:10px;">⚠️ ${_escHtmlCab(shopsMapState.geoError)}</div>` : ''}
+
+    <div style="background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;">📍 Точки в регионе (${localPhys.length})</span>
+        <span style="font-size:10px;color:#64748b;">На карте: ${pinnedCount}</span>
+      </div>
+      ${localListHtml}
+    </div>
+
+    ${onlineBlockHtml}
+  `;
+
+  setTimeout(() => _initOrUpdateShopsLeafletMap(localPhys), 40);
+}
+
+function openShopModal(shopId) {
+  const s = (shopsMapState.allShops || []).find(x => Number(x.id) === Number(shopId));
+  if (!s) return;
+
+  const modal = document.getElementById('shop-sheet-modal');
+  const overlay = document.getElementById('shop-sheet-overlay');
+  if (!modal || !overlay) return;
+
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch (e) {}
+  }
+  if (window.Telegram?.WebApp?.BackButton) {
+    window.Telegram.WebApp.BackButton.show();
+    window.Telegram.WebApp.BackButton.onClick(closeShopModal);
+  }
+
+  const regObj = SHOPS_MAP_REGIONS.find(r => r.key === (s.region || 'all'));
+  const locText = s.city
+    ? `${s.city}${regObj ? ` (${regObj.label})` : ''}`
+    : (regObj ? regObj.label : 'Вся Россия');
+
+  let distLine = '';
+  if (shopsMapState.userPos && _hasValidCoords(s)) {
+    const km = _calcDistanceKm(shopsMapState.userPos.lat, shopsMapState.userPos.lon, Number(s.lat), Number(s.lon));
+    distLine = `<span class="shop-dist-badge" style="margin-left:6px;">📍 ${_fmtDistanceKm(km)} от тебя</span>`;
+  }
+
+  const tags = _parseJsonArraySafe(s.tags, []);
+  const tagsHtml = tags.length > 0
+    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">${tags.map(t => `<span style="background:#0f172a;border:1px solid #334155;color:#cbd5e1;font-size:11px;padding:3px 8px;border-radius:6px;">${_escHtmlCab(t)}</span>`).join('')}</div>`
+    : '';
+
+  let benefitHtml = '';
+  if (s.discount || s.promo_code) {
+    const parts = [];
+    if (s.discount) parts.push(`Скидка клуба Abhaz Band: <b>${_escHtmlCab(s.discount)}</b>`);
+    if (s.promo_code) parts.push(`Промокод: <code>${_escHtmlCab(s.promo_code)}</code>`);
+    benefitHtml = `
+      <div style="background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.45);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12px;color:#4cd964;line-height:1.4;">
+        🎁 ${parts.join(' • ')}
+      </div>
+    `;
+  }
+
+  const ymapsUrl = _buildYandexMapsUrlJs(s);
+  const cleanUrl = String(s.url || '').trim();
+  const hasUrl = cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://');
+  const urlBtnLbl = cleanUrl.toLowerCase().includes('t.me/') ? '💬 Открыть в Telegram' : '🌐 Перейти на сайт';
+
+  modal.innerHTML = `
+    <div class="bottom-sheet-handle"></div>
+    <div class="sheet-top-nav">
+      <button class="sheet-back-btn" onclick="closeShopModal()"><span>‹</span> К карте точек</button>
+      <button class="sheet-close-btn" onclick="closeShopModal()">✕</button>
+    </div>
+
+    ${s.is_partner ? `<span class="sheet-badge" style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid #f59e0b;">⭐️ Партнёр Abhaz Band</span>` : ''}
+    <h3 class="sheet-title" style="margin-bottom:4px;">${_escHtmlCab(s.name)}</h3>
+    <div class="sheet-subtitle" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-bottom:10px;">
+      <span>🗺 ${_escHtmlCab(locText)}</span>${distLine}
+    </div>
+
+    ${tagsHtml}
+    ${benefitHtml}
+
+    ${s.notes ? `
+      <div class="sheet-section-title">📝 Подробности и контакты</div>
+      <div style="font-size:13px;color:#cbd5e1;line-height:1.5;margin-bottom:16px;white-space:pre-line;">${_escHtmlCab(s.notes)}</div>
+    ` : ''}
+
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${ymapsUrl ? `<a href="${ymapsUrl}" target="_blank" class="btn" style="padding:11px 0;text-decoration:none;background:#10b981;color:#0f172a;font-weight:700;">🗺 Маршрут в Яндекс Картах</a>` : ''}
+      ${hasUrl ? `<a href="${cleanUrl}" target="_blank" class="btn btn-secondary" style="padding:11px 0;text-decoration:none;">${urlBtnLbl}</a>` : ''}
+    </div>
+  `;
+
+  overlay.classList.add('active');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeShopModal(event) {
+  if (event && event.target && event.target.closest('#shop-sheet-modal') && !event.target.closest('.sheet-back-btn') && !event.target.closest('.sheet-close-btn')) {
+    return;
+  }
+  const overlay = document.getElementById('shop-sheet-overlay');
+  if (overlay) {
+    overlay.classList.remove('active');
+    document.body.style.overflow = '';
+  }
+  if (window.Telegram?.WebApp?.BackButton) {
+    window.Telegram.WebApp.BackButton.hide();
+    window.Telegram.WebApp.BackButton.offClick(closeShopModal);
+  }
 }
