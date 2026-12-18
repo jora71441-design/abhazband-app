@@ -103,13 +103,14 @@ function openInitialTabFromUrl() {
     if (rawParam.toLowerCase() === 'shops') {
       const catParam = (params.get('cat') || 'all').trim().toLowerCase();
       const regParam = (params.get('region') || '').trim().toLowerCase();
+      const geoParam = params.get('geo') === '1';
       _activateTabByKey('my-camp');
       const shopsBtn = document.getElementById('cab-btn-shops');
       if (typeof switchCabinetSubTab === 'function') {
         switchCabinetSubTab('cab-shops', shopsBtn || null);
       }
       if (typeof loadAndRenderCabinetShops === 'function') {
-        setTimeout(() => loadAndRenderCabinetShops({ category: catParam, region: regParam }), 60);
+        setTimeout(() => loadAndRenderCabinetShops({ category: catParam, region: regParam, autoGeo: geoParam }), 60);
       }
       return;
     }
