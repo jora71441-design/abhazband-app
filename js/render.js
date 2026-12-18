@@ -2902,11 +2902,10 @@ const SHOPS_MAP_CATS = [
   { key: 'service', label: '🔧 Сервис' },
   { key: 'friendly', label: '☕ Френдли-точки' },
   { key: 'clubs', label: '🚴 Велоклубы' },
-  { key: 'wheels', label: '🛞 Колёса' },
-  { key: 'parts', label: '⚙️ Запчасти' },
+  { key: 'bikes', label: '🚲 Прокат' },
+  { key: 'parts', label: '⚙️ Комплектующие' },
   { key: 'gear', label: '👕 Экип' },
-  { key: 'nutrition', label: '⚡ Питание' },
-  { key: 'bikes', label: '🚲 Велосипеды' }
+  { key: 'nutrition', label: '⚡ Питание' }
 ];
 
 const SHOPS_MAP_REGIONS = [
@@ -2981,6 +2980,9 @@ function _shopMatchesCategory(s, cat) {
   if (!cat || cat === 'all') return true;
   const inC = _parseJsonArraySafe(s.in_stock_categories, []);
   const ordC = _parseJsonArraySafe(s.on_order_categories, []);
+  if (cat === 'parts') {
+    return inC.includes('parts') || ordC.includes('parts') || inC.includes('wheels') || ordC.includes('wheels');
+  }
   return inC.includes(cat) || ordC.includes(cat);
 }
 
@@ -3400,7 +3402,10 @@ function openShopModal(shopId) {
 
     <div style="display:flex;flex-direction:column;gap:8px;">
       ${ymapsUrl ? `<a href="${ymapsUrl}" target="_blank" class="btn" style="padding:11px 0;text-decoration:none;background:#10b981;color:#0f172a;font-weight:700;">🗺 Маршрут в Яндекс Картах</a>` : ''}
-      ${hasUrl ? `<a href="${cleanUrl}" target="_blank" class="btn btn-secondary" style="padding:11px 0;text-decoration:none;">${urlBtnLbl}</a>` : ''}
+      <div style="display:flex;gap:8px;">
+        ${hasUrl ? `<a href="${cleanUrl}" target="_blank" class="btn btn-secondary" style="flex:1;padding:11px 0;text-decoration:none;">${urlBtnLbl}</a>` : ''}
+        <button onclick="shareShopPlace(${Number(s.id)})" class="btn btn-secondary" style="flex:1;padding:11px 0;font-size:13px;">📤 Поделиться местом</button>
+      </div>
     </div>
   `;
 
@@ -3436,4 +3441,24 @@ function openSuggestShopViaBot() {
     return;
   }
   window.open(botUrl, '_blank');
+}
+
+
+function shareShopPlace(shopId) {
+  const s = (shopsMapState.allShops || []).find(x => Number(x.id) === Number(shopId));
+  if (!s) return;
+  const titleStr = s.city ? `${s.name} (${s.city})` : s.name;
+  const discPart = s.discount ? ` • Скидка клуба Abhaz Band: ${s.discount}` : '';
+  const deepLink = `https://t.me/AbhazBand_bot?start=shop_${Number(s.id)}`;
+  const shareText = `📍 ${titleStr}${discPart}\nСмотри контакты и маршрут на вело-карте Abhaz Band Hub:`;
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(deepLink)}&text=${encodeURIComponent(shareText)}`;
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg && tg.HapticFeedback) {
+    try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+  }
+  if (tg && typeof tg.openTelegramLink === 'function') {
+    tg.openTelegramLink(shareUrl);
+    return;
+  }
+  window.open(shareUrl, '_blank');
 }
