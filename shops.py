@@ -893,9 +893,24 @@ def parse_admin_shop_text(raw_text: str) -> Tuple[Optional[Dict[str, Any]], str]
     }, "OK"
 
 
-def build_admin_shops_ui(shops_list: List[dict]) -> Tuple[str, Dict[str, Any]]:
+def build_suggest_share_url(bot_username: str = "AbhazBand_bot") -> str:
+    """Готовая кнопка-ссылка «Поделиться призывом добавить точку (+100 ₽)» для пересылки в чаты и друзьям."""
+    deep_link = f"https://t.me/{bot_username.lstrip('@')}?start=suggest"
+    share_text = (
+        "Помоги Abhaz Band собрать самого полезного вело-помощника! 🚴‍♂️🗺\n\n"
+        "Закинь на карту проверенную веломастерскую, френдли-кофейню, прокат или свой велоклуб — "
+        "за каждую одобренную точку бот сразу начислит +100 ₽ на бонусный счёт:"
+    )
+    return "https://t.me/share/url?" + urllib.parse.urlencode(
+        {"url": deep_link, "text": share_text},
+        quote_via=urllib.parse.quote,
+    )
+
+
+def build_admin_shops_ui(shops_list: List[dict], bot_username: str = "AbhazBand_bot") -> Tuple[str, Dict[str, Any]]:
     kb_rows: List[List[Dict[str, Any]]] = [
         [{"text": "➕ Добавить магазин", "callback_data": "adm_sh_add"}],
+        [{"text": "📤 Поделиться призывом (+100 ₽)", "url": build_suggest_share_url(bot_username)}],
     ]
     if not shops_list:
         text = (
