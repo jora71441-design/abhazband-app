@@ -6963,6 +6963,38 @@ async def handle_text(session: ClientSession, message: dict):
                 t_sp, m_sp = await build_admin_slot_payment_ui(session, slot_row_id)
                 await send_message(session, chat_id, f"✅ <b>Стоимость и тариф сохранены!</b>\n\n{t_sp}", reply_markup=m_sp, message_thread_id=thread_id)
                 return
+            if mode == "adm_sh_edit":
+                sid = int(pending.get("shop_id") or 0)
+                parsed_sh, err_sh = shops.parse_admin_shop_text(text)
+                if not parsed_sh:
+                    PENDING_INPUT[user_id] = {"mode": "adm_sh_edit", "shop_id": sid}
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ {html.escape(err_sh)}\n\nОтправь исправленный текст карточки или нажми отмену:",
+                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                updated_sh, sb_err = await shops.sb_update_shop(session, sid, parsed_sh)
+                if not updated_sh:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Ошибка обновления в Supabase: <code>{html.escape(sb_err)}</code>",
+                        reply_markup={"inline_keyboard": [[{"text": "⬅️ К карточке", "callback_data": f"adm_sh_view:{sid}"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                s_txt, s_kb = shops.build_admin_shop_card_ui(updated_sh)
+                await send_message(
+                    session,
+                    chat_id,
+                    f"✅ <b>Карточка #{sid} обновлена!</b>\n\n{s_txt}",
+                    reply_markup=s_kb,
+                    message_thread_id=thread_id,
+                )
+                return
             if mode == "adm_sh_add":
                 parsed_sh, err_sh = shops.parse_admin_shop_text(text)
                 if not parsed_sh:
@@ -8010,7 +8042,7 @@ async def handle_text(session: ClientSession, message: dict):
                 sub_s = await sb_ensure_subscriber(session, user)
                 u_reg = detect_explicit_region(text.lower()) or (sub_s.get("region") if sub_s else None) or "sochi_abhazia"
                 sug_type = sug_state.get("type") or "friendly"
-                parsed_payload = shops.parse_user_suggestion(text, sug_type, default_region=u_reg)
+                parsed_payload = await shops.enrich_user_suggestion(session, text, sug_type, default_region=u_reg)
                 saved_row, sb_err = await shops.sb_add_shop(session, parsed_payload)
                 if not saved_row:
                     await send_message(
@@ -8348,6 +8380,27 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             "регионы: <code>sochi_abhazia, msk, spb, krasnodar, other, all</code>):\n\n"
             f"<pre>{html.escape(shops.ADMIN_SHOP_TEMPLATE)}</pre>",
             {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "adm_sh_list"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_edit:"):
+        sid_s = data.split(":", 1)[1].strip()
+        row = await shops.sb_get_shop(session, int(sid_s)) if sid_s.isdigit() else None
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Карточка не найдена", "show_alert": True})
+            return
+        sid = int(row["id"])
+        PENDING_INPUT[user_id] = {"mode": "adm_sh_edit", "shop_id": sid}
+        tpl = shops.format_shop_as_edit_template(row)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"✏️ <b>Редактирование карточки #{sid}</b>\n\n"
+            "Скопируй шаблон ниже, поправь нужные строки и отправь обратно одним сообщением:\n\n"
+            f"<pre>{html.escape(tpl)}</pre>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
