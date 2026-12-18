@@ -4730,11 +4730,98 @@ async def handle_concierge_query(
 
     if err or not answer_text:
         logging.warning(f"Concierge error for {user_id}: {err}")
+        fb_cat = "all"
+        if any(w in low for w in ("мастерск", "сервис", "ремонт", "то ", "почин", "настро")):
+            fb_cat = "service"
+        elif any(w in low for w in ("колес", "колёс", "покрыш", "обод", "резин")):
+            fb_cat = "wheels"
+        elif any(w in low for w in ("запчаст", "комплектующ", "трансмисс", "переключ", "di2", "axs", "цеп")):
+            fb_cat = "parts"
+        elif any(w in low for w in ("экип", "шлем", "туфл", "одежд", "очк", "джерси")):
+            fb_cat = "gear"
+        elif any(w in low for w in ("питани", "гел", "изотон", "батонч")):
+            fb_cat = "nutrition"
+        elif any(w in low for w in ("велосип", "вел ", "байк", "рам")):
+            fb_cat = "bikes"
+
+        fb_shops: List[dict] = []
+        fb_action = "none"
+        is_shop_intent = (
+            fb_cat in ("service", "wheels", "parts", "gear")
+            or any(w in low for w in ("магазин", "купить", "где взять", "мастерск", "сервис", "ремонт", "почин"))
+        )
+        if is_shop_intent:
+            fb_action = "shops"
+            seen_fb = set()
+            # 1) Сначала ищем по явному городу в запросе
+            for s_row in shops_list or []:
+                if not s_row.get("is_active", True):
+                    continue
+                sid = int(s_row.get("id") or 0)
+                if not sid or sid in seen_fb:
+                    continue
+                s_city = str(s_row.get("city") or "").strip().lower()
+                if len(s_city) < 3:
+                    continue
+                city_stem = s_city[:-1] if len(s_city) >= 5 else s_city
+                if city_stem not in low:
+                    continue
+                if fb_cat != "all":
+                    s_cats = set(shops._clean_cat_list(s_row.get("in_stock_categories"))) | set(
+                        shops._clean_cat_list(s_row.get("on_order_categories"))
+                    )
+                    if fb_cat not in s_cats:
+                        continue
+                seen_fb.add(sid)
+                fb_shops.append(s_row)
+            # 2) Если город не совпал — берём по активному региону + категории
+            if not fb_shops:
+                for s_row in shops_list or []:
+                    if not s_row.get("is_active", True):
+                        continue
+                    sid = int(s_row.get("id") or 0)
+                    if not sid or sid in seen_fb:
+                        continue
+                    s_reg = str(s_row.get("region") or "all").strip().lower()
+                    if s_reg != effective_region:
+                        continue
+                    if fb_cat != "all":
+                        s_cats = set(shops._clean_cat_list(s_row.get("in_stock_categories"))) | set(
+                            shops._clean_cat_list(s_row.get("on_order_categories"))
+                        )
+                        if fb_cat not in s_cats:
+                            continue
+                    seen_fb.add(sid)
+                    fb_shops.append(s_row)
+        elif any(w in low for w in ("кэмп", "кемп", "сбор")):
+            fb_action = "camps"
+        elif any(w in low for w in ("выезд", "заезд", "календар", "гонк", "фестивал", "выходн", "суббот", "воскрес")):
+            fb_action = "calendar"
+        elif any(w in low for w in ("подбор", "ростовк", "геометр", "ett", "liferidelife", "life ride")):
+            fb_action = "liferidelife"
+        elif any(w in low for w in ("питани", "гел", "изотон", "углевод")):
+            fb_action = "nutrition"
+        elif any(w in low for w in ("попутчик", "компаньон", "с кем кат")):
+            fb_action = "buddies"
+        elif any(w in low for w in ("дайджест", "новост", "рубрик")):
+            fb_action = "digest"
+
+        fb_text = (
+            "⚠️ ИИ-помощник сейчас немного перегружен, но я уже подобрал подходящие точки по твоему запросу — открывай карточки или карту ниже:"
+            if fb_shops
+            else "⚠️ Помощник сейчас немного перегружен — попробуй повторить вопрос через минуту или открой нужный раздел кнопками ниже:"
+        )
         await send_message(
             session,
             chat_id,
-            "⚠️ Помощник сейчас немного перегружен — попробуй повторить вопрос через минуту или открой нужный раздел кнопками ниже:",
-            reply_markup=_build_concierge_reply_keyboard("digest"),
+            fb_text,
+            reply_markup=_build_concierge_reply_keyboard(
+                fb_action,
+                buddy_region=effective_region,
+                matched_shops=fb_shops,
+                shops_cat=fb_cat,
+                shops_region=effective_region,
+            ),
             message_thread_id=thread_id,
         )
         return
