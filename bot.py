@@ -7829,6 +7829,24 @@ async def handle_text(session: ClientSession, message: dict):
             t_sug, m_sug = shops.build_suggest_type_ui()
             await send_message(session, chat_id, t_sug, reply_markup=m_sug, message_thread_id=thread_id)
             return
+        if text.startswith("/start") and payload.lower().startswith("shop_"):
+            raw_sid = payload[5:].strip()
+            row_sh = await shops.sb_get_shop(session, int(raw_sid)) if raw_sid.isdigit() else None
+            if row_sh:
+                t_det, m_det = shops.build_shop_detail_ui(
+                    row_sh,
+                    back_category="service",
+                    back_mode="all",
+                    bot_username=BOT_USERNAME,
+                    miniapp_url=MINIAPP_URL,
+                )
+                await send_message(session, chat_id, t_det, reply_markup=m_det, message_thread_id=thread_id)
+            else:
+                sub_sh = await sb_get_subscriber(session, user_id)
+                u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
+                t_sh, m_sh = shops.build_shops_menu_ui(u_reg, miniapp_url=MINIAPP_URL)
+                await send_message(session, chat_id, t_sh, reply_markup=m_sh, message_thread_id=thread_id)
+            return
         if text.startswith("/start") and payload in ("calc", "nutrition"):
             nutrition.CALC_STATE[user_id] = {}
             t_calc, m_calc = nutrition.get_step1_format_ui()
@@ -8277,6 +8295,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                         reply_markup={
                             "inline_keyboard": [
                                 [{"text": "🗺 Посмотреть на карте", "web_app": {"url": f"{MINIAPP_URL}/?tab=shops&region={urllib.parse.quote(row.get('region') or 'sochi_abhazia')}"}}],
+                                [{"text": "📤 Поделиться точкой с друзьями", "url": shops.build_shop_share_url(row, bot_username=BOT_USERNAME)}],
                                 [{"text": "👤 Личный кабинет", "callback_data": "pf_home"}],
                             ]
                         },
@@ -8356,7 +8375,13 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         if not row:
             await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Точка не найдена", "show_alert": True})
             return
-        t_det, m_det = shops.build_shop_detail_ui(row, back_category=back_cat, back_mode=back_mode)
+        t_det, m_det = shops.build_shop_detail_ui(
+            row,
+            back_category=back_cat,
+            back_mode=back_mode,
+            bot_username=BOT_USERNAME,
+            miniapp_url=MINIAPP_URL,
+        )
         await edit_message(session, chat_id, msg_id, t_det, m_det)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -8364,7 +8389,7 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
     if user_id == ADMIN_ID and data == "adm_sh_list":
         PENDING_INPUT.pop(user_id, None)
         sh_list = await shops.sb_list_shops(session, active_only=False, limit=50)
-        t_sh, m_sh = shops.build_admin_shops_ui(sh_list)
+        t_sh, m_sh = shops.build_admin_shops_ui(sh_list, bot_username=BOT_USERNAME)
         await edit_message(session, chat_id, msg_id, t_sh, m_sh)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
