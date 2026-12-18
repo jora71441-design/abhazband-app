@@ -2025,6 +2025,7 @@ const KIT_STATUS_META = {
 
 const cabinetState = {
   loaded: false,
+  isSubscriber: null,
   userId: 0,
   profile: null,
   bonusTxs: [],
@@ -2086,6 +2087,7 @@ async function refreshCabinetData() {
       typeof fetchUserKitOrders === 'function' ? fetchUserKitOrders(uid, 15) : Promise.resolve([]),
       typeof fetchUserActivityCounts === 'function' ? fetchUserActivityCounts(uid) : Promise.resolve({ reminders: 0, buddies: 0 })
     ]);
+    cabinetState.isSubscriber = Boolean(prof);
     cabinetState.profile = prof || {
       user_id: uid,
       first_name: u.first_name || 'Райдер',
@@ -2115,6 +2117,7 @@ async function refreshCabinetData() {
       }
     }
   } else {
+    cabinetState.isSubscriber = false;
     cabinetState.profile = {
       first_name: 'Гость',
       region: 'sochi_abhazia',
@@ -2210,6 +2213,14 @@ function renderCabinetHeader() {
         <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(51,65,85,0.6);display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;">
           <span>⚡ Опыт клуба: <b style="color:#38bdf8;">${xp} XP</b></span>
           <span>🏆 Достижения: <b style="color:#fbbf24;">${achArr.length}</b></span>
+        </div>
+      ` : ''}
+
+      ${cabinetState.isSubscriber === false ? `
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(56,189,248,0.25);">
+          <button onclick="openBotOnboardingFromMiniApp()" class="btn" style="width:100%;padding:9px 0;font-size:12px;background:linear-gradient(135deg,#0284c7 0%,#0ea5e9 100%);">
+            🤖 Запустить помощника и забрать +1 000 ₽
+          </button>
         </div>
       ` : ''}
     </div>
@@ -3420,6 +3431,11 @@ function openShopModal(shopId) {
         ${hasUrl ? `<a href="${cleanUrl}" target="_blank" class="btn btn-secondary" style="flex:1;padding:11px 0;text-decoration:none;">${urlBtnLbl}</a>` : ''}
         <button onclick="shareShopPlace(${Number(s.id)})" class="btn btn-secondary" style="flex:1;padding:11px 0;font-size:13px;">📤 Поделиться местом</button>
       </div>
+      ${cabinetState.isSubscriber !== true ? `
+        <button onclick="openBotOnboardingFromMiniApp()" class="btn" style="padding:10px 0;font-size:12px;background:linear-gradient(135deg,#0284c7 0%,#0ea5e9 100%);">
+          🤖 Запустить помощника и забрать +1 000 ₽
+        </button>
+      ` : ''}
     </div>
   `;
 
@@ -3475,4 +3491,19 @@ function shareShopPlace(shopId) {
     return;
   }
   window.open(shareUrl, '_blank');
+}
+
+
+function openBotOnboardingFromMiniApp() {
+  const botUrl = 'https://t.me/AbhazBand_bot?start=onboarding';
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg && tg.HapticFeedback) {
+    try { tg.HapticFeedback.impactOccurred('medium'); } catch (e) {}
+  }
+  if (tg && typeof tg.openTelegramLink === 'function') {
+    tg.openTelegramLink(botUrl);
+    if (typeof tg.close === 'function') setTimeout(() => tg.close(), 150);
+    return;
+  }
+  window.open(botUrl, '_blank');
 }
