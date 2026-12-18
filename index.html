@@ -45,11 +45,12 @@
     <div id="cabinet-profile-header"></div>
 
     <!-- Навигация внутри Кабинета -->
-    <div class="sub-tab-bar" style="margin-bottom: 14px; gap: 4px;">
-      <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)" style="font-size: 11px; padding: 8px 4px;">🏕 Кемп</button>
-      <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)" style="font-size: 11px; padding: 8px 4px;">👕 Форма</button>
-      <button class="sub-tab-btn" id="cab-btn-buddies" onclick="switchCabinetSubTab('cab-buddies', this)" style="font-size: 11px; padding: 8px 4px;">🤝 Попутчики</button>
-      <button class="sub-tab-btn" id="cab-btn-settings" onclick="switchCabinetSubTab('cab-settings', this)" style="font-size: 11px; padding: 8px 4px;">⚙️ Профиль</button>
+    <div class="sub-tab-bar cab-sub-nav" style="margin-bottom: 14px; gap: 4px;">
+      <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)">🏕 Кемп</button>
+      <button class="sub-tab-btn" id="cab-btn-shops" onclick="switchCabinetSubTab('cab-shops', this)">🗺 Карта</button>
+      <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)">👕 Форма</button>
+      <button class="sub-tab-btn" id="cab-btn-buddies" onclick="switchCabinetSubTab('cab-buddies', this)">🤝 Попутчики</button>
+      <button class="sub-tab-btn" id="cab-btn-settings" onclick="switchCabinetSubTab('cab-settings', this)">⚙️ Профиль</button>
     </div>
 
     <!-- Подвкладка 1: Мой кемп и оплаты слотов -->
@@ -151,12 +152,20 @@
     <!-- Подвкладка 3: Поиск компаньона и мои попутчики (синхронизация с ботом) -->
     <div id="cab-buddies" class="cab-sub-content" style="display: none;"></div>
 
-    <!-- Подвкладка 3: Настройки профиля и дайджеста (зеркало бота) -->
+    <!-- Подвкладка 4: Интерактивная карта магазинов и велосервисов -->
+    <div id="cab-shops" class="cab-sub-content" style="display: none;"></div>
+
+    <!-- Подвкладка 5: Настройки профиля и дайджеста (зеркало бота) -->
     <div id="cab-settings" class="cab-sub-content" style="display: none;"></div>
 
     <!-- Шторка истории бонусов -->
     <div id="bonus-sheet-overlay" class="bottom-sheet-overlay" onclick="closeBonusHistoryModal(event)">
       <div class="bottom-sheet-modal" id="bonus-sheet-modal" onclick="event.stopPropagation()"></div>
+    </div>
+
+    <!-- Шторка карточки магазина / велосервиса -->
+    <div id="shop-sheet-overlay" class="bottom-sheet-overlay" onclick="closeShopModal(event)">
+      <div class="bottom-sheet-modal" id="shop-sheet-modal" onclick="event.stopPropagation()"></div>
     </div>
   </div>
 
