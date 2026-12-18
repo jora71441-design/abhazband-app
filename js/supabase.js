@@ -641,3 +641,26 @@ async function joinRideBuddyWebApp(buddy, responder) {
   }
   return { ok: true };
 }
+
+
+// ==================== КАРТА МАГАЗИНОВ И ВЕЛОСЕРВИСОВ (shops) ====================
+async function fetchActiveShops(limit = 150) {
+  if (!supabaseClient) return [];
+  try {
+    const { data, error } = await supabaseClient
+      .from('shops')
+      .select('id, name, region, city, ships_rf, in_stock_categories, on_order_categories, is_partner, tags, discount, promo_code, url, notes, lat, lon, is_active')
+      .eq('is_active', true)
+      .order('is_partner', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (error) {
+      console.warn('Ошибка fetchActiveShops:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchActiveShops:', e);
+    return [];
+  }
+}
