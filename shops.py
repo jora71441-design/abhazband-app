@@ -16,13 +16,17 @@ SHOP_CATEGORIES: List[Tuple[str, str, str]] = [
     ("bikes", "🚲", "Велосипеды и рамы"),
     ("nutrition", "⚡", "Питание"),
     ("service", "🔧", "Велосервис и ТО"),
+    ("friendly", "☕", "Френдли-точки"),
+    ("clubs", "🚴", "Велоклубы"),
 ]
 SHOP_MENU_CATEGORIES: List[Tuple[str, str, str]] = [
+    ("service", "🔧", "Велосервис и ТО"),
+    ("friendly", "☕", "Френдли-точки"),
+    ("clubs", "🚴", "Велоклубы"),
     ("wheels", "🛞", "Колёса"),
     ("parts", "⚙️", "Комплектующие"),
     ("gear", "👕", "Экип"),
     ("nutrition", "⚡", "Питание"),
-    ("service", "🔧", "Велосервис и ТО"),
 ]
 SHOP_CAT_META: Dict[str, Tuple[str, str]] = {k: (em, title) for k, em, title in SHOP_CATEGORIES}
 VALID_SHOP_CATS = set(SHOP_CAT_META.keys())
@@ -78,6 +82,22 @@ SHOP_DIALOG_PROMPTS: Dict[str, Dict[str, str]] = {
         ),
         "history_user": "Ищу велосервис, подскажи куда обратиться",
     },
+    "friendly": {
+        "dative": "френдли-точкам",
+        "question": (
+            "Ищешь кофейню для кофе-стопа, вело-френдли кафе или место для отдыха после заезда? "
+            "Напиши район — подскажу проверенные дружеские места!"
+        ),
+        "history_user": "Ищу вело-френдли кафе или кофейню",
+    },
+    "clubs": {
+        "dative": "велоклубам",
+        "question": (
+            "Ищешь шоссейный, гравийный или МТБ велоклуб в своём регионе? "
+            "Напиши город — подскажу, с кем катнуть!"
+        ),
+        "history_user": "Ищу велоклуб в своём городе",
+    },
 }
 
 SHOP_REGIONS: Dict[str, str] = {
@@ -96,6 +116,8 @@ CAT_ALIASES: Dict[str, str] = {
     "bikes": "bikes", "велосипеды": "bikes", "велы": "bikes", "рамы": "bikes",
     "nutrition": "nutrition", "питание": "nutrition", "гели": "nutrition",
     "service": "service", "сервис": "service", "то": "service", "мастерская": "service",
+    "friendly": "friendly", "кафе": "friendly", "кофе": "friendly", "френдли": "friendly", "дружеские": "friendly", "точки": "friendly",
+    "clubs": "clubs", "клубы": "clubs", "велоклуб": "clubs", "велоклубы": "clubs", "клуб": "clubs",
 }
 
 
@@ -227,7 +249,7 @@ async def sb_add_shop(session: ClientSession, payload: Dict[str, Any]) -> Tuple[
         "promo_code": str(payload.get("promo_code") or "").strip()[:80],
         "url": str(payload.get("url") or "").strip()[:260],
         "notes": str(payload.get("notes") or "").strip()[:500],
-        "is_active": True,
+        "is_active": bool(payload.get("is_active", True)),
     }
     if payload.get("lat") is not None and payload.get("lon") is not None:
         clean_payload["lat"] = float(payload["lat"])
@@ -435,6 +457,7 @@ def build_shops_menu_ui(user_region: str, miniapp_url: str = "") -> Tuple[str, D
                 "web_app": {"url": f"{clean_app}/?tab=shops&region={urllib.parse.quote(user_region or 'sochi_abhazia')}"},
             }
         ])
+    rows.append([{"text": "➕ Предложить точку / клуб (+100 ₽)", "callback_data": "sh_sug_start"}])
     rows.append([
         {"text": f"📍 {reg_lbl}", "callback_data": "dg_reg_menu"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
@@ -858,3 +881,123 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
         ]
     }
     return text, markup
+
+
+# ==================== ПРЕДЛОЖЕНИЕ ТОЧКИ / КЛУБА ОТ ПОЛЬЗОВАТЕЛЕЙ ====================
+SUGGEST_TYPES: Dict[str, Dict[str, Any]] = {
+    "service": {"label": "🔧 Мастерская / Велосервис", "cats": ["service"], "tag": "🔧 Веломастерская"},
+    "shop": {"label": "🛒 Веломагазин", "cats": ["parts", "wheels", "gear"], "tag": "🛒 Веломагазин"},
+    "friendly": {"label": "☕ Френдли-точка / Вело-кафе", "cats": ["friendly"], "tag": "☕ Вело-френдли"},
+    "clubs": {"label": "🚴 Велоклуб / Канал", "cats": ["clubs"], "tag": "🚴 Велоклуб"},
+}
+
+
+async def sb_set_shop_active(session: ClientSession, shop_id: int, is_active: bool) -> bool:
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return False
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json={"is_active": bool(is_active)}, timeout=15) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        logging.warning(f"sb_set_shop_active error: {exc}")
+        return False
+
+
+def extract_coords_and_url_from_text(raw_text: str) -> Tuple[Optional[float], Optional[float], str, str]:
+    txt = (raw_text or "").strip()
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    url = ""
+
+    m_coord = re.search(r"(-?\d{1,2}\.\d{3,8})\s*[,;\s]\s*(-?\d{1,3}\.\d{3,8})", txt)
+    if m_coord:
+        la, lo = float(m_coord.group(1)), float(m_coord.group(2))
+        if -90 <= la <= 90 and -180 <= lo <= 180:
+            lat, lon = round(la, 6), round(lo, 6)
+
+    m_url = re.search(r"https?://[^\s<>)\]]+", txt, flags=re.IGNORECASE)
+    if m_url:
+        url = m_url.group(0).rstrip(".,;:")
+        if lat is None and "yandex" in url.lower():
+            unq = urllib.parse.unquote(url)
+            m_ym = re.search(r"(?:ll|pt)=(-?\d{1,3}\.\d{3,8}),(-?\d{1,2}\.\d{3,8})", unq)
+            if m_ym:
+                lo, la = float(m_ym.group(1)), float(m_ym.group(2))
+                if -90 <= la <= 90 and -180 <= lo <= 180:
+                    lat, lon = round(la, 6), round(lo, 6)
+    else:
+        m_tg = re.search(r"@([a-zA-Z0-9_]{4,64})", txt)
+        if m_tg:
+            url = f"https://t.me/{m_tg.group(1)}"
+
+    return lat, lon, url, txt
+
+
+def build_suggest_type_ui() -> Tuple[str, Dict[str, Any]]:
+    text = (
+        "➕ <b>Предложить точку, магазин или велоклуб</b>\n\n"
+        "Помоги собрать лучшую вело-карту для своих! "
+        "За каждую одобренную точку мы автоматически начисляем <b>+100 ₽</b> на твой бонусный счёт в Кабинете.\n\n"
+        "<b>Шаг 1 из 2 — Что ты хочешь добавить?</b>"
+    )
+    rows = [
+        [{"text": "🔧 Мастерская / Велосервис", "callback_data": "sh_sug_type:service"}],
+        [{"text": "🛒 Веломагазин", "callback_data": "sh_sug_type:shop"}],
+        [{"text": "☕ Френдли-точка / Вело-кафе", "callback_data": "sh_sug_type:friendly"}],
+        [{"text": "🚴 Велоклуб / Канал", "callback_data": "sh_sug_type:clubs"}],
+        [{"text": "⬅️ Назад", "callback_data": "sh_menu"}],
+    ]
+    return text, {"inline_keyboard": rows}
+
+
+def build_suggest_input_ui(sug_type: str) -> Tuple[str, Dict[str, Any]]:
+    meta = SUGGEST_TYPES.get(sug_type, SUGGEST_TYPES["friendly"])
+    extra_hint = (
+        "• Ссылка или <code>@username</code> канала/чата клуба\n"
+        if sug_type == "clubs"
+        else "• Координаты с Яндекс Карт (например: <code>43.5855, 39.7231</code>) или ссылка на точку — с ними точка сразу встанет на карту!\n"
+    )
+    text = (
+        f"➕ <b>{html.escape(meta['label'])}</b>\n\n"
+        "<b>Шаг 2 из 2 — Напиши информацию одним сообщением:</b>\n"
+        "• Название и город\n"
+        "• Адрес и чем место полезно велосипедистам\n"
+        f"{extra_hint}\n"
+        "<i>Пример:\nКофейня Brioche, Гагра — отличный кофе и десерты после выезда, велопарковка у входа. 43.2785, 40.2654</i>"
+    )
+    return text, {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "sh_sug_cancel"}]]}
+
+
+def parse_user_suggestion(raw_text: str, sug_type: str, default_region: str = "sochi_abhazia") -> Dict[str, Any]:
+    meta = SUGGEST_TYPES.get(sug_type, SUGGEST_TYPES["friendly"])
+    lat, lon, url, clean_txt = extract_coords_and_url_from_text(raw_text)
+    lines = [ln.strip() for ln in clean_txt.splitlines() if ln.strip()]
+    first_line = lines[0] if lines else clean_txt[:80]
+    name_part = re.split(r"\s+[—\-–]\s+", first_line, maxsplit=1)[0].strip()
+    city = ""
+    if "," in name_part:
+        p0, p1 = name_part.split(",", 1)
+        name = p0.strip()[:100]
+        city = p1.strip()[:60]
+    else:
+        name = name_part[:100] or "Новая точка"
+
+    return {
+        "name": name,
+        "region": default_region if default_region in SHOP_REGIONS else "sochi_abhazia",
+        "city": city,
+        "ships_rf": False,
+        "in_stock_categories": list(meta["cats"]),
+        "on_order_categories": [],
+        "is_partner": False,
+        "tags": [meta["tag"]],
+        "discount": "",
+        "promo_code": "",
+        "url": url,
+        "notes": clean_txt[:480],
+        "lat": lat,
+        "lon": lon,
+        "is_active": False,
+    }
