@@ -4459,7 +4459,7 @@ def _build_concierge_reply_keyboard(
 
     if matched_shops:
         cat_for_btn = shops_cat if shops_cat in shops.VALID_SHOP_CATS else "service"
-        for s_item in matched_shops[:4]:
+        for s_item in matched_shops[:6]:
             sid = int(s_item.get("id") or 0)
             if not sid:
                 continue
@@ -4833,6 +4833,31 @@ async def handle_concierge_query(
             if sid and sid not in seen_sids:
                 seen_sids.add(sid)
                 matched_shops.append(s_row)
+
+    # Страховка: если пользователь явно назвал город (напр. Адлер, Сочи, Сириус) и категорию —
+    # добавляем все подходящие точки этого города в кнопки, даже если ИИ пропустил одну из них
+    if (action == "shops" or matched_shops) and shops_list:
+        for s_row in shops_list:
+            if not s_row.get("is_active", True):
+                continue
+            sid = int(s_row.get("id") or 0)
+            if not sid or sid in seen_sids:
+                continue
+            s_city = str(s_row.get("city") or "").strip().lower()
+            if len(s_city) < 3:
+                continue
+            # Сравниваем основу названия города (адлер -> адлер, соч -> соч, москв -> москв)
+            city_stem = s_city[:-1] if len(s_city) >= 5 else s_city
+            if city_stem not in low:
+                continue
+            if detected_shops_cat != "all":
+                s_cats = set(shops._clean_cat_list(s_row.get("in_stock_categories"))) | set(
+                    shops._clean_cat_list(s_row.get("on_order_categories"))
+                )
+                if detected_shops_cat not in s_cats:
+                    continue
+            seen_sids.add(sid)
+            matched_shops.append(s_row)
 
     quick_switch_reg = explicit_region if (explicit_region and explicit_region != user_region) else None
     micro_tip = _next_concierge_tip(user_id)
