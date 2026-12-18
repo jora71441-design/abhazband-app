@@ -3058,7 +3058,21 @@ async function loadAndRenderCabinetShops(opts = {}) {
     shopsMapState.loading = false;
   }
 
+  if (opts && opts.openShopId) {
+    const targetShop = (shopsMapState.allShops || []).find(x => Number(x.id) === Number(opts.openShopId));
+    if (targetShop) {
+      const tReg = String(targetShop.region || '').trim().toLowerCase();
+      if (tReg && SHOPS_MAP_REGIONS.some(r => r.key === tReg)) {
+        shopsMapState.region = tReg;
+      }
+      shopsMapState.category = 'all';
+    }
+  }
+
   renderCabinetShopsTab();
+  if (opts && opts.openShopId) {
+    setTimeout(() => openShopModal(Number(opts.openShopId)), 120);
+  }
   if (opts && opts.autoGeo && !shopsMapState.userPos && !shopsMapState.geoLoading) {
     requestShopsUserLocation();
   }
@@ -3449,7 +3463,7 @@ function shareShopPlace(shopId) {
   if (!s) return;
   const titleStr = s.city ? `${s.name} (${s.city})` : s.name;
   const discPart = s.discount ? ` • Скидка клуба Abhaz Band: ${s.discount}` : '';
-  const deepLink = `https://t.me/AbhazBand_bot?start=shop_${Number(s.id)}`;
+  const deepLink = `https://t.me/AbhazBand_bot?startapp=shop_${Number(s.id)}`;
   const shareText = `📍 ${titleStr}${discPart}\nСмотри контакты и маршрут на вело-карте Abhaz Band Hub:`;
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(deepLink)}&text=${encodeURIComponent(shareText)}`;
   const tg = window.Telegram && window.Telegram.WebApp;
