@@ -3055,6 +3055,9 @@ async function loadAndRenderCabinetShops(opts = {}) {
   }
 
   renderCabinetShopsTab();
+  if (opts && opts.autoGeo && !shopsMapState.userPos && !shopsMapState.geoLoading) {
+    requestShopsUserLocation();
+  }
 }
 
 function setShopsMapCategory(catKey) {
@@ -3158,13 +3161,30 @@ function _initOrUpdateShopsLeafletMap(localPhys) {
     boundsPts.push(uPt);
   }
 
+  const catIconMap = {
+    service: '🔧',
+    wheels: '🛞',
+    parts: '⚙️',
+    gear: '👕',
+    nutrition: '⚡',
+    bikes: '🚲'
+  };
+  const activeCat = shopsMapState.category || 'all';
+
   for (const s of localPhys) {
     if (!_hasValidCoords(s)) continue;
     const pt = [Number(s.lat), Number(s.lon)];
     const inC = _parseJsonArraySafe(s.in_stock_categories, []);
-    const isService = inC.includes('service');
-    const pinClass = s.is_partner ? 'shop-pin-partner' : (isService ? 'shop-pin-service' : 'shop-pin-shop');
-    const pinEmoji = s.is_partner ? '⭐' : (isService ? '🔧' : '🛒');
+    const ordC = _parseJsonArraySafe(s.on_order_categories, []);
+    const allC = inC.concat(ordC);
+    const primaryCat = allC.find(c => catIconMap[c]) || 'shop';
+    const effCat = (activeCat !== 'all' && catIconMap[activeCat]) ? activeCat : primaryCat;
+    const pinClass = s.is_partner
+      ? 'shop-pin-partner'
+      : (effCat === 'service' ? 'shop-pin-service' : 'shop-pin-shop');
+    const pinEmoji = (s.is_partner && activeCat === 'all')
+      ? '⭐'
+      : (catIconMap[effCat] || '🛒');
 
     const icon = L.divIcon({
       className: '',
