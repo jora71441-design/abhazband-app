@@ -1329,3 +1329,120 @@ async def enrich_user_suggestion(
         dedup_lines.append(s_ln)
     payload["notes"] = "\n".join(dedup_lines)[:480]
     return payload
+
+
+def build_suggest_cats_ui(selected_cats: List[str], edit_mode: bool = False) -> Tuple[str, Dict[str, Any]]:
+    """Шаг 1 из 4: мультивыбор форматов/категорий точки от пользователя."""
+    cur = set(_clean_cat_list(selected_cats))
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for c_key, c_em, c_title in SHOP_MENU_CATEGORIES:
+        mark = "✅" if c_key in cur else "⬜"
+        buf.append({"text": f"{mark} {c_em} {c_title}", "callback_data": f"sh_sug_cat:{c_key}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    next_cb = "sh_sug_preview_back" if edit_mode else "sh_sug_cats_next"
+    next_lbl = "💾 Готово (к предпросмотру)" if edit_mode else "Далее → Выбрать регион"
+    rows.append([{"text": next_lbl, "callback_data": next_cb}])
+    rows.append([{"text": "❌ Отмена", "callback_data": "sh_sug_cancel"}])
+
+    active_lbl = ", ".join(f"{SHOP_CAT_META[k][0]} {SHOP_CAT_META[k][1]}" for k in cur if k in SHOP_CAT_META) or "пока ничего не выбрано"
+    text = (
+        "➕ <b>Предложить точку, магазин или велоклуб</b>\n\n"
+        "Помоги собрать самую полезную вело-карту! "
+        "За каждую одобренную точку начислим <b>+100 ₽</b> на твой бонусный счёт.\n\n"
+        "<b>Шаг 1 из 4 — Выбери формат (можно несколько):</b>\n"
+        f"<i>Выбрано: {html.escape(active_lbl)}</i>"
+    )
+    return text, {"inline_keyboard": rows}
+
+
+def build_suggest_region_ui(current_region: str = "", edit_mode: bool = False) -> Tuple[str, Dict[str, Any]]:
+    """Шаг 2 из 4: выбор региона из фиксированного меню."""
+    rows: List[List[Dict[str, Any]]] = []
+    for r_key, r_lbl in SHOP_REGIONS.items():
+        mark = "✅ " if r_key == current_region else ""
+        rows.append([{"text": f"{mark}{r_lbl}", "callback_data": f"sh_sug_reg:{r_key}"}])
+    back_cb = "sh_sug_preview_back" if edit_mode else "sh_sug_cats_back"
+    rows.append([
+        {"text": "⬅️ Назад", "callback_data": back_cb},
+        {"text": "❌ Отмена", "callback_data": "sh_sug_cancel"},
+    ])
+    text = (
+        "📍 <b>Шаг 2 из 4 — В каком регионе находится точка?</b>\n\n"
+        "Если ты сам из другого города, смело выбирай именно тот регион, где находится место — так оно сразу попадёт в нужный раздел на карте:"
+    )
+    return text, {"inline_keyboard": rows}
+
+
+def build_suggest_input_multi_ui(selected_cats: List[str], region: str) -> Tuple[str, Dict[str, Any]]:
+    """Шаг 3 из 4: ввод описания, адреса/ссылки и координат одним сообщением."""
+    cats = _clean_cat_list(selected_cats)
+    cats_lbl = ", ".join(f"{SHOP_CAT_META[k][0]} {SHOP_CAT_META[k][1]}" for k in cats if k in SHOP_CAT_META) or "Точка"
+    reg_lbl = SHOP_REGIONS.get(region, region or "—")
+    has_clubs = "clubs" in cats
+    extra_hint = (
+        "• Ссылка или <code>@username</code> канала/чата клуба\n"
+        if has_clubs
+        else "• Ссылка с Яндекс Карт или координаты (например: <code>43.5855, 39.7231</code>) — с ними точка сразу встанет на карту!\n"
+    )
+    text = (
+        "➕ <b>Шаг 3 из 4 — Напиши информацию о точке одним сообщением</b>\n\n"
+        f"• Форматы: <b>{html.escape(cats_lbl)}</b>\n"
+        f"• Регион: <b>{html.escape(reg_lbl)}</b>\n\n"
+        "Укажи:\n"
+        "• Название и город\n"
+        "• Адрес и чем место полезно велосипедистам\n"
+        f"{extra_hint}\n"
+        "<i>Пример:\nКофейня Brioche, Гагра — отличный кофе и десерты после выезда, велопарковка у входа. 43.2785, 40.2654</i>"
+    )
+    return text, {
+        "inline_keyboard": [
+            [
+                {"text": "⬅️ Сменить регион", "callback_data": "sh_sug_reg_back"},
+                {"text": "❌ Отмена", "callback_data": "sh_sug_cancel"},
+            ]
+        ]
+    }
+
+
+def build_suggest_preview_ui(payload: Dict[str, Any], bonus_amount: int = 100) -> Tuple[str, Dict[str, Any]]:
+    """Шаг 4 из 4: предпросмотр карточки пользователем перед отправкой на модерацию."""
+    cats = _clean_cat_list(payload.get("in_stock_categories"))
+    cats_lbl = ", ".join(f"{SHOP_CAT_META[k][0]} {SHOP_CAT_META[k][1]}" for k in cats if k in SHOP_CAT_META) or "—"
+    reg_key = (payload.get("region") or "sochi_abhazia").strip().lower()
+    reg_lbl = SHOP_REGIONS.get(reg_key, reg_key)
+    coords_str = (
+        f"<code>{payload['lat']}, {payload['lon']}</code> ✅"
+        if payload.get("lat") is not None and payload.get("lon") is not None
+        else "<i>не указаны (админ сможет уточнить)</i>"
+    )
+    url_str = html.escape(str(payload.get("url") or "—"))
+    notes_str = html.escape(str(payload.get("notes") or "—")[:450])
+    text = (
+        "👀 <b>Шаг 4 из 4 — Проверь карточку перед отправкой</b>\n\n"
+        f"• Название: <b>{html.escape(str(payload.get('name') or 'Новая точка'))}</b>\n"
+        f"• Регион: <b>{html.escape(reg_lbl)}</b>\n"
+        f"• Город: <b>{html.escape(str(payload.get('city') or '—'))}</b>\n"
+        f"• Форматы: <b>{html.escape(cats_lbl)}</b>\n"
+        f"• Координаты: {coords_str}\n"
+        f"• Ссылка: {url_str}\n"
+        f"• Описание:\n<i>{notes_str}</i>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": f"✅ Отправить на модерацию (+{bonus_amount} ₽)", "callback_data": "sh_sug_confirm"}],
+            [
+                {"text": "🏷 Форматы", "callback_data": "sh_sug_edit_cats"},
+                {"text": "📍 Регион", "callback_data": "sh_sug_edit_reg"},
+            ],
+            [
+                {"text": "✏️ Переписать текст", "callback_data": "sh_sug_edit_text"},
+                {"text": "❌ Отмена", "callback_data": "sh_sug_cancel"},
+            ],
+        ]
+    }
+    return text, markup
