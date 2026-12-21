@@ -31,6 +31,19 @@ SHOP_MENU_CATEGORIES: List[Tuple[str, str, str]] = [
 SHOP_CAT_META: Dict[str, Tuple[str, str]] = {k: (em, title) for k, em, title in SHOP_CATEGORIES}
 VALID_SHOP_CATS = set(SHOP_CAT_META.keys())
 
+SHOP_CATEGORIES_CHEATSHEET = (
+    "<b>Шпаргалка категорий для карты:</b>\n"
+    "• <code>service</code> — 🔧 Велосервис и ТО\n"
+    "• <code>friendly</code> — ☕ Френдли-точки / кафе / бар\n"
+    "• <code>clubs</code> — 🚴 Велоклубы\n"
+    "• <code>bikes</code> — 🚲 Прокат\n"
+    "• <code>parts</code> — ⚙️ Комплектующие (включая колёса)\n"
+    "• <code>gear</code> — 👕 Экип\n"
+    "• <code>nutrition</code> — ⚡ Питание\n"
+    "• <code>wheels</code> — 🛞 Колёса (скрыто, идёт в «Комплектующие»)\n"
+    "<b>Регионы:</b> <code>sochi_abhazia</code>, <code>msk</code>, <code>spb</code>, <code>krasnodar</code>, <code>other</code>, <code>all</code>"
+)
+
 SHOP_DIALOG_PROMPTS: Dict[str, Dict[str, str]] = {
     "wheels": {
         "dative": "колёсам",
@@ -369,6 +382,29 @@ async def sb_update_shop(session: ClientSession, shop_id: int, payload: Dict[str
             txt = await resp.text()
             return None, f"Supabase {resp.status}: {txt[:200]}"
     except Exception as exc:
+        return None, str(exc)
+
+
+async def sb_update_shop_fields(
+    session: ClientSession,
+    shop_id: int,
+    fields: Dict[str, Any],
+) -> Tuple[Optional[dict], str]:
+    """Точечно обновляет отдельные поля карточки магазина/точки в Supabase."""
+    base = _sb_url()
+    if not base or not os.getenv("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY).strip():
+        return None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
+    url = f"{base}/rest/v1/shops?id=eq.{int(shop_id)}"
+    try:
+        async with session.patch(url, headers=_sb_headers(), json=fields, timeout=15) as resp:
+            if resp.status in (200, 204):
+                data = await resp.json() if resp.status == 200 else None
+                row = data[0] if isinstance(data, list) and data else await sb_get_shop(session, shop_id)
+                return row, "OK"
+            txt = await resp.text()
+            return None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_update_shop_fields error: {exc}")
         return None, str(exc)
 
 
@@ -919,7 +955,7 @@ def build_admin_shops_ui(shops_list: List[dict], bot_username: str = "AbhazBand_
             "с приоритетом «сначала в наличии, потом под заказ»."
         )
     else:
-        text = f"🛒 <b>Магазины и партнёры ({len(shops_list)})</b>\n\nНажми на магазин, чтобы открыть карточку, переключить статус партнёра или удалить:"
+        text = f"🛒 <b>Магазины и партнёры ({len(shops_list)})</b>\n\n{SHOP_CATEGORIES_CHEATSHEET}\n\nНажми на точку, чтобы открыть карточку, быстро сменить регион/форматы или удалить:"
         for s in shops_list[:15]:
             sid = int(s["id"])
             star = "⭐️ " if s.get("is_partner") else ""
@@ -957,6 +993,10 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
                 {"text": "✏️ Редактировать карточку", "callback_data": f"adm_sh_edit:{sid}"},
             ],
             [
+                {"text": "📍 Регион", "callback_data": f"adm_sh_reg:{sid}"},
+                {"text": "🏷 Форматы / Категории", "callback_data": f"adm_sh_cats:{sid}"},
+            ],
+            [
                 {"text": "📍 Задать координаты", "callback_data": f"adm_sh_geo:{sid}"},
                 {"text": "🎁 Скидка клуба", "callback_data": f"adm_sh_disc:{sid}"},
             ],
@@ -966,6 +1006,46 @@ def build_admin_shop_card_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
         ]
     }
     return text, markup
+
+
+def build_admin_shop_region_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
+    """Фиксированное inline-меню выбора региона для карточки точки."""
+    sid = int(s["id"])
+    cur_reg = (s.get("region") or "all").strip().lower()
+    rows: List[List[Dict[str, Any]]] = []
+    for r_key, r_lbl in SHOP_REGIONS.items():
+        mark = "✅ " if r_key == cur_reg else ""
+        rows.append([{"text": f"{mark}{r_lbl}", "callback_data": f"adm_sh_reg_set:{sid}:{r_key}"}])
+    rows.append([{"text": "⬅️ Назад к карточке", "callback_data": f"adm_sh_view:{sid}"}])
+    text = (
+        f"📍 <b>Выбор региона для «{html.escape(str(s.get('name') or ''))}»</b>\n\n"
+        f"Текущий: <b>{html.escape(SHOP_REGIONS.get(cur_reg, cur_reg))}</b>"
+    )
+    return text, {"inline_keyboard": rows}
+
+
+def build_admin_shop_cats_ui(s: dict) -> Tuple[str, Dict[str, Any]]:
+    """Фиксированное inline-меню мультивыбора форматов/категорий точки."""
+    sid = int(s["id"])
+    cur_cats = set(_clean_cat_list(s.get("in_stock_categories")))
+    rows: List[List[Dict[str, Any]]] = []
+    buf: List[Dict[str, Any]] = []
+    for c_key, c_em, c_title in SHOP_CATEGORIES:
+        mark = "✅" if c_key in cur_cats else "⬜"
+        buf.append({"text": f"{mark} {c_em} {c_title}", "callback_data": f"adm_sh_cat_tog:{sid}:{c_key}"})
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([{"text": "💾 Готово (к карточке)", "callback_data": f"adm_sh_view:{sid}"}])
+    active_lbl = ", ".join(f"{SHOP_CAT_META[k][0]} {SHOP_CAT_META[k][1]}" for k in cur_cats if k in SHOP_CAT_META) or "не выбраны"
+    text = (
+        f"🏷 <b>Форматы / категории для «{html.escape(str(s.get('name') or ''))}»</b>\n\n"
+        f"Выбрано: <b>{html.escape(active_lbl)}</b>\n\n"
+        "<i>Нажимай на кнопки, чтобы включить или выключить нужный формат (например, для бара с велоклубом отметь сразу «Френдли-точки» и «Велоклубы»). Изменения сохраняются мгновенно.</i>"
+    )
+    return text, {"inline_keyboard": rows}
 
 
 # ==================== ПРЕДЛОЖЕНИЕ ТОЧКИ / КЛУБА ОТ ПОЛЬЗОВАТЕЛЕЙ ====================
