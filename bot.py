@@ -19,6 +19,7 @@ import aggregator
 import nutrition
 import kit_order
 import shops
+import changelog
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -2097,6 +2098,9 @@ def admin_panel_keyboard() -> Dict[str, Any]:
             ],
             [
                 {"text": "🛒 Магазины", "callback_data": "adm_sh_list"},
+                {"text": "🆕 Что нового", "callback_data": "cl_home"},
+            ],
+            [
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -2157,6 +2161,7 @@ def build_admin_commands_text() -> str:
         "• <code>/set_brief @канал текст</code> — задать партнёрский бриф\n"
         "• <code>/memory</code> — память бота, факты и пробелы спроса\n"
         "• <code>/learn текст</code> — быстро добавить факт в память бота\n"
+        "• <code>/changelog</code> — пост об обновлениях («✨ Что нового»)\n"
         "• <code>/cancel</code> — сбросить активный режим ввода\n"
         "• <code>/start</code> — открыть пользовательский виджет"
     )
@@ -4255,7 +4260,10 @@ async def build_profile_ui(
             {"text": f"🔔 Напоминания ({len(rems)})", "callback_data": "rem_list"},
             {"text": f"🤝 Заявки ({len(buddies)})", "callback_data": "bd_mine"},
         ],
-        [{"text": f"🎲 Розыгрыши и билеты ({len(gw_entries)})", "callback_data": "pf_giveaways"}],
+        [
+            {"text": f"🎲 Розыгрыши ({len(gw_entries)})", "callback_data": "pf_giveaways"},
+            {"text": "✨ Что нового", "callback_data": "cl_usr_list"},
+        ],
         [
             {"text": "🎯 Найти своё", "callback_data": "sh_menu"},
             {"text": "👕 Клубная форма", "callback_data": "kit_start"},
@@ -6995,6 +7003,54 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
+            if mode == "cl_new":
+                await tg_request(session, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+                prev_rows = await changelog.sb_list_changelogs(session, status="published", limit=8)
+                prev_titles = [str(r.get("title") or "") for r in prev_rows if r.get("title")]
+                title, fmt_text, cta_type, gen_note = await changelog.generate_changelog_post(
+                    session, text, previous_titles=prev_titles
+                )
+                saved_cl, sb_err = await changelog.sb_create_changelog(
+                    session, raw_notes=text, formatted_text=fmt_text, cta_type=cta_type, title=title, status="draft"
+                )
+                if not saved_cl:
+                    await send_message(
+                        session,
+                        chat_id,
+                        f"⚠️ Не удалось сохранить в <code>bot_changelog</code>: <code>{html.escape(sb_err)}</code>\n"
+                        "Проверь, выполнена ли SQL-миграция таблицы <code>bot_changelog</code> в Supabase.",
+                        reply_markup={"inline_keyboard": [[{"text": "🆕 К обновлениям", "callback_data": "cl_home"}]]},
+                        message_thread_id=thread_id,
+                    )
+                    return
+                active_cnt = len(await sb_get_all_active_subscribers(session))
+                cl_txt, cl_kb = changelog.build_admin_changelog_card_ui(saved_cl, active_users_count=active_cnt, miniapp_url=MINIAPP_URL)
+                note_line = "" if gen_note == "OK" else f"\n<i>ℹ️ Использован резервный шаблон ({html.escape(gen_note)})</i>"
+                await send_message(session, chat_id, cl_txt + note_line, reply_markup=cl_kb, message_thread_id=thread_id)
+                return
+            if mode == "cl_rewrite":
+                eid = int(pending.get("entry_id") or 0)
+                cur_entry = await changelog.sb_get_changelog(session, eid)
+                if not cur_entry:
+                    await send_message(session, chat_id, f"⚠️ Выпуск #{eid} не найден.", message_thread_id=thread_id)
+                    return
+                await tg_request(session, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+                title, fmt_text, cta_type, gen_note = await changelog.generate_changelog_post(
+                    session,
+                    raw_notes=cur_entry.get("raw_notes") or "",
+                    user_instruction=text,
+                    current_text=cur_entry.get("formatted_text") or "",
+                )
+                upd_cl, sb_err = await changelog.sb_update_changelog(
+                    session, eid, {"title": title, "formatted_text": fmt_text, "cta_type": cta_type}
+                )
+                if not upd_cl:
+                    await send_message(session, chat_id, f"⚠️ Ошибка обновления: <code>{html.escape(sb_err)}</code>", message_thread_id=thread_id)
+                    return
+                active_cnt = len(await sb_get_all_active_subscribers(session))
+                cl_txt, cl_kb = changelog.build_admin_changelog_card_ui(upd_cl, active_users_count=active_cnt, miniapp_url=MINIAPP_URL)
+                await send_message(session, chat_id, f"✏️ <b>Выпуск #{eid} переписан!</b>\n\n{cl_txt}", reply_markup=cl_kb, message_thread_id=thread_id)
+                return
             if mode == "adm_sh_add":
                 parsed_sh, err_sh = shops.parse_admin_shop_text(text)
                 if not parsed_sh:
@@ -7753,6 +7809,19 @@ async def handle_text(session: ClientSession, message: dict):
         await send_message(session, chat_id, t_bd, reply_markup=m_bd, message_thread_id=thread_id)
         return
 
+    if text.startswith("/whatsnew") or (text.startswith("/changelog") and user_id != ADMIN_ID):
+        await sb_ensure_subscriber(session, user)
+        pub_entries = await changelog.sb_list_changelogs(session, status="published", limit=8)
+        u_txt, u_kb = changelog.build_user_changelog_ui(pub_entries, miniapp_url=MINIAPP_URL, bot_username=BOT_USERNAME)
+        await send_message(session, chat_id, u_txt, reply_markup=u_kb, message_thread_id=thread_id)
+        return
+
+    if text.startswith("/changelog") and user_id == ADMIN_ID:
+        all_entries = await changelog.sb_list_changelogs(session, limit=15)
+        cl_txt, cl_kb = changelog.build_admin_changelog_home_ui(all_entries)
+        await send_message(session, chat_id, cl_txt, reply_markup=cl_kb, message_thread_id=thread_id)
+        return
+
     if text.startswith("/shops"):
         sub_sh = await sb_ensure_subscriber(session, user)
         u_reg = (sub_sh.get("region") if sub_sh else None) or "sochi_abhazia"
@@ -8384,6 +8453,195 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         await edit_message(session, chat_id, msg_id, t_det, m_det)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "cl_usr_list":
+        pub_entries = await changelog.sb_list_changelogs(session, status="published", limit=8)
+        u_txt, u_kb = changelog.build_user_changelog_ui(pub_entries, miniapp_url=MINIAPP_URL, bot_username=BOT_USERNAME)
+        await edit_message(session, chat_id, msg_id, u_txt, u_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("cl_usr_view:"):
+        eid_s = data.split(":", 1)[1].strip()
+        row_cl = await changelog.sb_get_changelog(session, int(eid_s)) if eid_s.isdigit() else None
+        if not row_cl:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        u_txt, u_kb = changelog.build_user_changelog_detail_ui(row_cl, miniapp_url=MINIAPP_URL, bot_username=BOT_USERNAME)
+        await edit_message(session, chat_id, msg_id, u_txt, u_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data == "cl_home":
+        PENDING_INPUT.pop(user_id, None)
+        all_entries = await changelog.sb_list_changelogs(session, limit=15)
+        cl_txt, cl_kb = changelog.build_admin_changelog_home_ui(all_entries)
+        await edit_message(session, chat_id, msg_id, cl_txt, cl_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data == "cl_cancel":
+        PENDING_INPUT.pop(user_id, None)
+        all_entries = await changelog.sb_list_changelogs(session, limit=15)
+        cl_txt, cl_kb = changelog.build_admin_changelog_home_ui(all_entries)
+        await edit_message(session, chat_id, msg_id, cl_txt, cl_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отменено"})
+        return
+
+    if user_id == ADMIN_ID and data == "cl_new":
+        PENDING_INPUT[user_id] = {"mode": "cl_new"}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "🆕 <b>Новый пост об обновлениях</b>\n\n"
+            "Напиши 2–4 пункта своими словами — что нового появилось или улучшилось в боте и мини-аппе.\n\n"
+            "<i>Пример:\n"
+            "- Добавили карту точек с маршрутами в Яндекс Картах\n"
+            "- Теперь можно предложить свою мастерскую или кафе и получить +100 ₽\n"
+            "- Кнопка «Поделиться местом» сразу открывает карточку в мини-аппе</i>",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "cl_cancel"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_view:"):
+        eid_s = data.split(":", 1)[1].strip()
+        row_cl = await changelog.sb_get_changelog(session, int(eid_s)) if eid_s.isdigit() else None
+        if not row_cl:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        active_cnt = len(await sb_get_all_active_subscribers(session))
+        cl_txt, cl_kb = changelog.build_admin_changelog_card_ui(row_cl, active_users_count=active_cnt, miniapp_url=MINIAPP_URL)
+        await edit_message(session, chat_id, msg_id, cl_txt, cl_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_test:"):
+        eid_s = data.split(":", 1)[1].strip()
+        row_cl = await changelog.sb_get_changelog(session, int(eid_s)) if eid_s.isdigit() else None
+        if not row_cl:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        post_kb = changelog.build_post_keyboard(row_cl.get("cta_type") or "hub", MINIAPP_URL, BOT_USERNAME)
+        await send_message(session, ADMIN_ID, row_cl.get("formatted_text") or "", reply_markup=post_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🧪 Тестовый пост отправлен!"})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_copy:"):
+        eid_s = data.split(":", 1)[1].strip()
+        row_cl = await changelog.sb_get_changelog(session, int(eid_s)) if eid_s.isdigit() else None
+        if not row_cl:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        clean_txt = row_cl.get("formatted_text") or ""
+        await send_message(
+            session,
+            chat_id,
+            f"📋 <b>Чистый текст для канала / чата:</b>\n\n{clean_txt}\n\n"
+            f"👉 <b>Запустить Abhaz Band Hub:</b> https://t.me/{BOT_USERNAME}",
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отправлено ниже для копирования"})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_rewrite:"):
+        eid_s = data.split(":", 1)[1].strip()
+        if not eid_s.isdigit():
+            return
+        eid = int(eid_s)
+        PENDING_INPUT[user_id] = {"mode": "cl_rewrite", "entry_id": eid}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"✏️ <b>Переписать выпуск #{eid}</b>\n\n"
+            "Напиши, что поправить — например: <i>«короче»</i>, <i>«больше акцента на бонус +100 ₽»</i> или <i>«добавь пункт про вело-погоду»</i>:",
+            {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"cl_view:{eid}"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_mark_pub:"):
+        eid_s = data.split(":", 1)[1].strip()
+        if not eid_s.isdigit():
+            return
+        eid = int(eid_s)
+        upd_cl, _ = await changelog.sb_update_changelog(session, eid, {"status": "published"})
+        if upd_cl:
+            active_cnt = len(await sb_get_all_active_subscribers(session))
+            cl_txt, cl_kb = changelog.build_admin_changelog_card_ui(upd_cl, active_users_count=active_cnt, miniapp_url=MINIAPP_URL)
+            await edit_message(session, chat_id, msg_id, cl_txt, cl_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Добавлено в «✨ Что нового»", "show_alert": True})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_pub_ask:"):
+        eid_s = data.split(":", 1)[1].strip()
+        if not eid_s.isdigit():
+            return
+        eid = int(eid_s)
+        active_cnt = len(await sb_get_all_active_subscribers(session))
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"📣 <b>Отправить выпуск #{eid} всем активным подписчикам ({active_cnt} чел.)?</b>\n\n"
+            "Он также автоматически сохранится в разделе <b>«✨ Что нового»</b>.",
+            {
+                "inline_keyboard": [
+                    [{"text": f"🚀 Да, разослать ({active_cnt} чел.)", "callback_data": f"cl_pub_go:{eid}"}],
+                    [{"text": "❌ Отмена", "callback_data": f"cl_view:{eid}"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_pub_go:"):
+        eid_s = data.split(":", 1)[1].strip()
+        row_cl = await changelog.sb_get_changelog(session, int(eid_s)) if eid_s.isdigit() else None
+        if not row_cl:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выпуск не найден", "show_alert": True})
+            return
+        eid = int(row_cl["id"])
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🚀 Запускаю рассылку…"})
+        await edit_message(session, chat_id, msg_id, f"⏳ Рассылаю выпуск #{eid} всем подписчикам…")
+        post_text = row_cl.get("formatted_text") or ""
+        post_kb = changelog.build_post_keyboard(row_cl.get("cta_type") or "hub", MINIAPP_URL, BOT_USERNAME)
+        users = await sb_get_all_active_subscribers(session)
+        sent = 0
+        blocked = 0
+        for u in users:
+            uid_t = int(u["user_id"])
+            res_s = await send_message(session, uid_t, post_text, reply_markup=post_kb)
+            if res_s.get("ok"):
+                sent += 1
+            elif res_s.get("error_code") == 403 or "chat not found" in str(res_s.get("description") or "").lower():
+                await sb_update_subscriber(session, uid_t, {"is_blocked": True})
+                blocked += 1
+            await asyncio.sleep(0.05)
+        upd_cl, _ = await changelog.sb_update_changelog(
+            session, eid, {"status": "published", "sent_count": int(row_cl.get("sent_count") or 0) + sent}
+        )
+        await send_message(
+            session,
+            chat_id,
+            f"✅ <b>Выпуск #{eid} опубликован!</b>\n"
+            f"• Доставлено: <b>{sent}</b>\n"
+            f"• Заблокировали бота: <b>{blocked}</b>\n"
+            "• Раздел «✨ Что нового» обновлён.",
+            reply_markup={"inline_keyboard": [[{"text": f"👁 Открыть выпуск #{eid}", "callback_data": f"cl_view:{eid}"}], [{"text": "🆕 Все обновления", "callback_data": "cl_home"}]]},
+        )
+        return
+
+    if user_id == ADMIN_ID and data.startswith("cl_del:"):
+        eid_s = data.split(":", 1)[1].strip()
+        if eid_s.isdigit():
+            await changelog.sb_delete_changelog(session, int(eid_s))
+        all_entries = await changelog.sb_list_changelogs(session, limit=15)
+        cl_txt, cl_kb = changelog.build_admin_changelog_home_ui(all_entries)
+        await edit_message(session, chat_id, msg_id, cl_txt, cl_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Удалено"})
         return
 
     if user_id == ADMIN_ID and data == "adm_sh_list":
