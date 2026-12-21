@@ -8116,80 +8116,44 @@ async def handle_text(session: ClientSession, message: dict):
         sug_state = PENDING_SHOP_SUGGEST.get(user_id)
         if sug_state:
             if (time.monotonic() - float(sug_state.get("ts") or 0)) < SHOP_SUGGEST_TTL_SEC:
-                if len(text.strip()) < 6:
-                    await send_message(
-                        session,
-                        chat_id,
-                        "🙂 Напиши чуть подробнее: название, город, адрес или ссылку (и по желанию координаты с Яндекс Карт).",
-                        reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "sh_sug_cancel"}]]},
-                        message_thread_id=thread_id,
-                    )
+                if sug_state.get("stage") in ("cats", "region", "preview"):
+                    pass
+                else:
+                    if len(text.strip()) < 6:
+                        await send_message(
+                            session,
+                            chat_id,
+                            "🙂 Напиши чуть подробнее: название, город, адрес или ссылку (и по желанию координаты с Яндекс Карт).",
+                            reply_markup={"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "sh_sug_cancel"}]]},
+                            message_thread_id=thread_id,
+                        )
+                        return
+                    sub_s = await sb_ensure_subscriber(session, user)
+                    cats = shops._clean_cat_list(sug_state.get("cats"))
+                    if not cats:
+                        sug_type_fb = sug_state.get("type") or "friendly"
+                        cats = list(shops.SUGGEST_TYPES.get(sug_type_fb, {}).get("cats") or ["friendly"])
+                    u_reg = sug_state.get("region") or detect_explicit_region(text.lower()) or (sub_s.get("region") if sub_s else None) or "sochi_abhazia"
+                    primary_type = "clubs" if "clubs" in cats else ("service" if "service" in cats else ("friendly" if "friendly" in cats else "shop"))
+                    parsed_payload = await shops.enrich_user_suggestion(session, text, primary_type, default_region=u_reg)
+                    parsed_payload["region"] = u_reg
+                    parsed_payload["in_stock_categories"] = cats
+                    parsed_payload["tags"] = [
+                        f"{shops.SHOP_CAT_META[k][0]} {shops.SHOP_CAT_META[k][1]}"
+                        for k in cats if k in shops.SHOP_CAT_META
+                    ][:4]
+                    sug_state["ts"] = time.monotonic()
+                    sug_state["stage"] = "preview"
+                    sug_state["cats"] = cats
+                    sug_state["region"] = u_reg
+                    sug_state["raw_text"] = text
+                    sug_state["payload"] = parsed_payload
+                    PENDING_SHOP_SUGGEST[user_id] = sug_state
+                    p_txt, p_kb = shops.build_suggest_preview_ui(parsed_payload, bonus_amount=SHOP_SUGGEST_BONUS_AMOUNT)
+                    await send_message(session, chat_id, p_txt, reply_markup=p_kb, message_thread_id=thread_id)
                     return
+            else:
                 PENDING_SHOP_SUGGEST.pop(user_id, None)
-                sub_s = await sb_ensure_subscriber(session, user)
-                u_reg = detect_explicit_region(text.lower()) or (sub_s.get("region") if sub_s else None) or "sochi_abhazia"
-                sug_type = sug_state.get("type") or "friendly"
-                parsed_payload = await shops.enrich_user_suggestion(session, text, sug_type, default_region=u_reg)
-                saved_row, sb_err = await shops.sb_add_shop(session, parsed_payload)
-                if not saved_row:
-                    await send_message(
-                        session,
-                        chat_id,
-                        f"⚠️ Не удалось отправить заявку ({html.escape(sb_err[:120])}). Попробуй ещё раз чуть позже.",
-                        message_thread_id=thread_id,
-                    )
-                    return
-                sid = int(saved_row["id"])
-                u_disp = f"@{user['username']}" if user.get("username") else html.escape(_get_user_display_name(sub_s, user) or f"ID {user_id}")
-                coords_line = (
-                    f"• Координаты: <code>{saved_row['lat']}, {saved_row['lon']}</code> ✅"
-                    if saved_row.get("lat") is not None and saved_row.get("lon") is not None
-                    else "• Координаты: <i>не указаны</i>"
-                )
-                adm_rows: List[List[Dict[str, Any]]] = [
-                    [{"text": f"✅ Опубликовать (+{SHOP_SUGGEST_BONUS_AMOUNT} ₽ автору)", "callback_data": f"sh_sug_ok:{sid}:{user_id}"}],
-                    [{"text": "📍 Задать координаты", "callback_data": f"adm_sh_geo:{sid}"}],
-                ]
-                if sug_type == "clubs":
-                    m_ch = re.search(r"(?:https?://t\.me/|@)([a-zA-Z0-9_]{4,64})", text, flags=re.IGNORECASE)
-                    if m_ch:
-                        ch_u = m_ch.group(1).lower()
-                        adm_rows.append([{"text": f"📡 Добавить @{ch_u} в источники", "callback_data": f"sh_sug_src:{ch_u}:{u_reg}"}])
-                adm_rows.append([{"text": "❌ Отклонить и удалить", "callback_data": f"sh_sug_no:{sid}:{user_id}"}])
-
-                type_lbl = shops.SUGGEST_TYPES.get(sug_type, {}).get("label", sug_type)
-                adm_msg = (
-                    f"📍 <b>Новая точка от райдера (на модерации #{sid})</b>\n\n"
-                    f"• Тип: <b>{html.escape(type_lbl)}</b>\n"
-                    f"• От: {u_disp} (ID: <code>{user_id}</code>)\n"
-                    f"• Название: <b>{html.escape(saved_row.get('name') or '')}</b>\n"
-                    f"• Регион / город: <b>{html.escape(u_reg)}</b> / {html.escape(saved_row.get('city') or '—')}\n"
-                    f"{coords_line}\n"
-                    f"• Текст:\n<i>{html.escape(text[:600])}</i>"
-                )
-                await send_message(
-                    session,
-                    ADMIN_ID,
-                    adm_msg,
-                    reply_markup={"inline_keyboard": adm_rows},
-                    message_thread_id=LEADS_TOPIC_ID,
-                )
-                await send_message(
-                    session,
-                    chat_id,
-                    "✅ <b>Спасибо! Точка отправлена на проверку.</b>\n\n"
-                    f"Как только организатор одобрит её — она появится на карте <b>Abhaz Band Hub</b>, "
-                    f"а на твой бонусный счёт автоматически прилетит <b>+{SHOP_SUGGEST_BONUS_AMOUNT} ₽</b>!",
-                    reply_markup={
-                        "inline_keyboard": [
-                            [{"text": "🗺 Открыть карту точек", "web_app": {"url": f"{MINIAPP_URL}/?tab=shops&region={urllib.parse.quote(u_reg)}"}}],
-                            [{"text": "🏠 Главное меню", "callback_data": "nav_overview"}],
-                        ]
-                    },
-                    message_thread_id=thread_id,
-                )
-                return
-            PENDING_SHOP_SUGGEST.pop(user_id, None)
         pf_state = PENDING_PROFILE_NAME.get(user_id)
         if pf_state:
             if (time.monotonic() - float(pf_state.get("ts") or 0)) < PROFILE_NAME_TTL_SEC:
@@ -8306,7 +8270,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             kit_order.KIT_ORDER_STATE.pop(user_id, None)
 
     if data == "sh_sug_start":
-        t_sug, m_sug = shops.build_suggest_type_ui()
+        PENDING_SHOP_SUGGEST[user_id] = {"ts": time.monotonic(), "stage": "cats", "cats": [], "region": ""}
+        t_sug, m_sug = shops.build_suggest_cats_ui([])
         await edit_message(session, chat_id, msg_id, t_sug, m_sug)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
@@ -8315,10 +8280,220 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         s_type = data.split(":", 1)[1].strip().lower()
         if s_type not in shops.SUGGEST_TYPES:
             s_type = "friendly"
-        PENDING_SHOP_SUGGEST[user_id] = {"ts": time.monotonic(), "type": s_type}
-        t_in, m_in = shops.build_suggest_input_ui(s_type)
+        cats_init = list(shops.SUGGEST_TYPES[s_type]["cats"])
+        sub_s = await sb_get_subscriber(session, user_id)
+        def_reg = (sub_s.get("region") if sub_s else None) or "sochi_abhazia"
+        PENDING_SHOP_SUGGEST[user_id] = {"ts": time.monotonic(), "stage": "region", "cats": cats_init, "region": def_reg}
+        t_reg, m_reg = shops.build_suggest_region_ui(def_reg)
+        await edit_message(session, chat_id, msg_id, t_reg, m_reg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("sh_sug_cat:"):
+        c_key = data.split(":", 1)[1].strip().lower()
+        st = PENDING_SHOP_SUGGEST.get(user_id) or {"ts": time.monotonic(), "stage": "cats", "cats": [], "region": ""}
+        cats = shops._clean_cat_list(st.get("cats"))
+        if c_key in shops.VALID_SHOP_CATS:
+            if c_key in cats:
+                cats.remove(c_key)
+            else:
+                cats.append(c_key)
+        st["ts"] = time.monotonic()
+        st["cats"] = cats
+        if isinstance(st.get("payload"), dict) and cats:
+            st["payload"]["in_stock_categories"] = cats
+            st["payload"]["tags"] = [
+                f"{shops.SHOP_CAT_META[k][0]} {shops.SHOP_CAT_META[k][1]}"
+                for k in cats if k in shops.SHOP_CAT_META
+            ][:4]
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_sug, m_sug = shops.build_suggest_cats_ui(cats, edit_mode=bool(st.get("edit_from_preview")))
+        await edit_message(session, chat_id, msg_id, t_sug, m_sug)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_cats_next":
+        st = PENDING_SHOP_SUGGEST.get(user_id) or {}
+        cats = shops._clean_cat_list(st.get("cats"))
+        if not cats:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выбери хотя бы один формат", "show_alert": True})
+            return
+        sub_s = await sb_get_subscriber(session, user_id)
+        def_reg = st.get("region") or (sub_s.get("region") if sub_s else None) or "sochi_abhazia"
+        st["ts"] = time.monotonic()
+        st["stage"] = "region"
+        st["cats"] = cats
+        st["region"] = def_reg
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_reg, m_reg = shops.build_suggest_region_ui(def_reg)
+        await edit_message(session, chat_id, msg_id, t_reg, m_reg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_cats_back":
+        st = PENDING_SHOP_SUGGEST.get(user_id) or {"ts": time.monotonic(), "cats": []}
+        st["ts"] = time.monotonic()
+        st["stage"] = "cats"
+        st["edit_from_preview"] = False
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_sug, m_sug = shops.build_suggest_cats_ui(st.get("cats") or [])
+        await edit_message(session, chat_id, msg_id, t_sug, m_sug)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("sh_sug_reg:"):
+        r_key = data.split(":", 1)[1].strip().lower()
+        if r_key not in shops.SHOP_REGIONS:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный регион", "show_alert": True})
+            return
+        st = PENDING_SHOP_SUGGEST.get(user_id) or {"ts": time.monotonic(), "cats": ["friendly"]}
+        st["ts"] = time.monotonic()
+        st["region"] = r_key
+        if st.get("edit_from_preview") and isinstance(st.get("payload"), dict):
+            st["edit_from_preview"] = False
+            st["stage"] = "preview"
+            st["payload"]["region"] = r_key
+            PENDING_SHOP_SUGGEST[user_id] = st
+            p_txt, p_kb = shops.build_suggest_preview_ui(st["payload"], bonus_amount=SHOP_SUGGEST_BONUS_AMOUNT)
+            await edit_message(session, chat_id, msg_id, p_txt, p_kb)
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Регион обновлён"})
+            return
+        st["stage"] = "input"
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_in, m_in = shops.build_suggest_input_multi_ui(st.get("cats") or [], r_key)
         await edit_message(session, chat_id, msg_id, t_in, m_in)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_reg_back":
+        st = PENDING_SHOP_SUGGEST.get(user_id) or {"ts": time.monotonic(), "cats": [], "region": "sochi_abhazia"}
+        st["ts"] = time.monotonic()
+        st["stage"] = "region"
+        st["edit_from_preview"] = False
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_reg, m_reg = shops.build_suggest_region_ui(st.get("region") or "sochi_abhazia")
+        await edit_message(session, chat_id, msg_id, t_reg, m_reg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_edit_cats":
+        st = PENDING_SHOP_SUGGEST.get(user_id)
+        if not st:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла", "show_alert": True})
+            return
+        st["ts"] = time.monotonic()
+        st["stage"] = "cats"
+        st["edit_from_preview"] = True
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_sug, m_sug = shops.build_suggest_cats_ui(st.get("cats") or [], edit_mode=True)
+        await edit_message(session, chat_id, msg_id, t_sug, m_sug)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_edit_reg":
+        st = PENDING_SHOP_SUGGEST.get(user_id)
+        if not st:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла", "show_alert": True})
+            return
+        st["ts"] = time.monotonic()
+        st["stage"] = "region"
+        st["edit_from_preview"] = True
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_reg, m_reg = shops.build_suggest_region_ui(st.get("region") or "sochi_abhazia", edit_mode=True)
+        await edit_message(session, chat_id, msg_id, t_reg, m_reg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_edit_text":
+        st = PENDING_SHOP_SUGGEST.get(user_id)
+        if not st:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла", "show_alert": True})
+            return
+        st["ts"] = time.monotonic()
+        st["stage"] = "input"
+        st["edit_from_preview"] = False
+        PENDING_SHOP_SUGGEST[user_id] = st
+        t_in, m_in = shops.build_suggest_input_multi_ui(st.get("cats") or [], st.get("region") or "sochi_abhazia")
+        await edit_message(session, chat_id, msg_id, t_in, m_in)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_preview_back":
+        st = PENDING_SHOP_SUGGEST.get(user_id)
+        if not st or not isinstance(st.get("payload"), dict):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла", "show_alert": True})
+            return
+        cats = shops._clean_cat_list(st.get("cats"))
+        if not cats:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Выбери хотя бы один формат", "show_alert": True})
+            return
+        st["edit_from_preview"] = False
+        st["stage"] = "preview"
+        PENDING_SHOP_SUGGEST[user_id] = st
+        p_txt, p_kb = shops.build_suggest_preview_ui(st["payload"], bonus_amount=SHOP_SUGGEST_BONUS_AMOUNT)
+        await edit_message(session, chat_id, msg_id, p_txt, p_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data == "sh_sug_confirm":
+        st = PENDING_SHOP_SUGGEST.pop(user_id, None)
+        if not st or not isinstance(st.get("payload"), dict):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сессия истекла, начни заново", "show_alert": True})
+            return
+        parsed_payload = st["payload"]
+        raw_txt = st.get("raw_text") or parsed_payload.get("notes") or ""
+        u_reg = parsed_payload.get("region") or "sochi_abhazia"
+        cats = shops._clean_cat_list(parsed_payload.get("in_stock_categories"))
+        saved_row, sb_err = await shops.sb_add_shop(session, parsed_payload)
+        if not saved_row:
+            await edit_message(session, chat_id, msg_id, f"⚠️ Не удалось отправить заявку ({html.escape(sb_err[:120])}). Попробуй ещё раз чуть позже.")
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return
+        sid = int(saved_row["id"])
+        sub_s = await sb_ensure_subscriber(session, user)
+        u_disp = f"@{user['username']}" if user.get("username") else html.escape(_get_user_display_name(sub_s, user) or f"ID {user_id}")
+        coords_line = (
+            f"• Координаты: <code>{saved_row['lat']}, {saved_row['lon']}</code> ✅"
+            if saved_row.get("lat") is not None and saved_row.get("lon") is not None
+            else "• Координаты: <i>не указаны</i>"
+        )
+        cats_lbl = ", ".join(f"{shops.SHOP_CAT_META[k][0]} {shops.SHOP_CAT_META[k][1]}" for k in cats if k in shops.SHOP_CAT_META) or "—"
+        adm_rows: List[List[Dict[str, Any]]] = [
+            [{"text": f"✅ Опубликовать (+{SHOP_SUGGEST_BONUS_AMOUNT} ₽ автору)", "callback_data": f"sh_sug_ok:{sid}:{user_id}"}],
+            [{"text": "📍 Задать координаты", "callback_data": f"adm_sh_geo:{sid}"}],
+        ]
+        if "clubs" in cats:
+            m_ch = re.search(r"(?:https?://t\.me/|@)([a-zA-Z0-9_]{4,64})", raw_txt, flags=re.IGNORECASE)
+            if m_ch:
+                ch_u = m_ch.group(1).lower()
+                adm_rows.append([{"text": f"📡 Добавить @{ch_u} в источники", "callback_data": f"sh_sug_src:{ch_u}:{u_reg}"}])
+        adm_rows.append([{"text": "❌ Отклонить и удалить", "callback_data": f"sh_sug_no:{sid}:{user_id}"}])
+
+        adm_msg = (
+            f"📍 <b>Новая точка от райдера (на модерации #{sid})</b>\n\n"
+            f"• Форматы: <b>{html.escape(cats_lbl)}</b>\n"
+            f"• От: {u_disp} (ID: <code>{user_id}</code>)\n"
+            f"• Название: <b>{html.escape(saved_row.get('name') or '')}</b>\n"
+            f"• Регион / город: <b>{html.escape(u_reg)}</b> / {html.escape(saved_row.get('city') or '—')}\n"
+            f"{coords_line}\n"
+            f"• Текст:\n<i>{html.escape(raw_txt[:600])}</i>"
+        )
+        await send_message(session, ADMIN_ID, adm_msg, reply_markup={"inline_keyboard": adm_rows}, message_thread_id=LEADS_TOPIC_ID)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "✅ <b>Спасибо! Точка отправлена на проверку.</b>\n\n"
+            f"Как только организатор одобрит её — она появится на карте <b>Abhaz Band Hub</b>, "
+            f"а на твой бонусный счёт автоматически прилетит <b>+{SHOP_SUGGEST_BONUS_AMOUNT} ₽</b>!",
+            {
+                "inline_keyboard": [
+                    [{"text": "🗺 Открыть карту точек", "web_app": {"url": f"{MINIAPP_URL}/?tab=shops&region={urllib.parse.quote(u_reg)}"}}],
+                    [{"text": "🏠 Главное меню", "callback_data": "nav_overview"}],
+                ]
+            },
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Заявка отправлена!"})
         return
 
     if data == "sh_sug_cancel":
