@@ -8659,8 +8659,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             chat_id,
             msg_id,
             "➕ <b>Добавление магазина в каталог</b>\n\n"
-            "Скопируй и заполни шаблон ниже (категории: <code>wheels, parts, gear, bikes, nutrition, service</code>; "
-            "регионы: <code>sochi_abhazia, msk, spb, krasnodar, other, all</code>):\n\n"
+            f"{shops.SHOP_CATEGORIES_CHEATSHEET}\n\n"
+            "Скопируй и заполни шаблон ниже:\n\n"
             f"<pre>{html.escape(shops.ADMIN_SHOP_TEMPLATE)}</pre>",
             {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "adm_sh_list"}]]},
         )
@@ -8686,6 +8686,70 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": f"adm_sh_view:{sid}"}]]},
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_reg:"):
+        sid_s = data.split(":", 1)[1].strip()
+        row = await shops.sb_get_shop(session, int(sid_s)) if sid_s.isdigit() else None
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Карточка не найдена", "show_alert": True})
+            return
+        r_txt, r_kb = shops.build_admin_shop_region_ui(row)
+        await edit_message(session, chat_id, msg_id, r_txt, r_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_reg_set:"):
+        parts = data.split(":")
+        sid_s, reg_key = (parts[1], parts[2]) if len(parts) >= 3 else ("", "")
+        if not sid_s.isdigit() or reg_key not in shops.SHOP_REGIONS:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный регион", "show_alert": True})
+            return
+        updated, err = await shops.sb_update_shop_fields(session, int(sid_s), {"region": reg_key})
+        if not updated:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:60]}", "show_alert": True})
+            return
+        r_txt, r_kb = shops.build_admin_shop_region_ui(updated)
+        await edit_message(session, chat_id, msg_id, r_txt, r_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Регион: {shops.SHOP_REGIONS[reg_key]}"})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_cats:"):
+        sid_s = data.split(":", 1)[1].strip()
+        row = await shops.sb_get_shop(session, int(sid_s)) if sid_s.isdigit() else None
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Карточка не найдена", "show_alert": True})
+            return
+        c_txt, c_kb = shops.build_admin_shop_cats_ui(row)
+        await edit_message(session, chat_id, msg_id, c_txt, c_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if user_id == ADMIN_ID and data.startswith("adm_sh_cat_tog:"):
+        parts = data.split(":")
+        sid_s, cat_key = (parts[1], parts[2]) if len(parts) >= 3 else ("", "")
+        if not sid_s.isdigit() or cat_key not in shops.VALID_SHOP_CATS:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректная категория", "show_alert": True})
+            return
+        row = await shops.sb_get_shop(session, int(sid_s))
+        if not row:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Карточка не найдена", "show_alert": True})
+            return
+        cur_cats = shops._clean_cat_list(row.get("in_stock_categories"))
+        if cat_key in cur_cats:
+            if len(cur_cats) <= 1:
+                await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Должен остаться хотя бы один формат", "show_alert": True})
+                return
+            cur_cats.remove(cat_key)
+        else:
+            cur_cats.append(cat_key)
+        updated, err = await shops.sb_update_shop_fields(session, int(sid_s), {"in_stock_categories": cur_cats})
+        if not updated:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка: {err[:60]}", "show_alert": True})
+            return
+        c_txt, c_kb = shops.build_admin_shop_cats_ui(updated)
+        await edit_message(session, chat_id, msg_id, c_txt, c_kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Форматы обновлены"})
         return
 
     if user_id == ADMIN_ID and data.startswith("adm_sh_view:"):
