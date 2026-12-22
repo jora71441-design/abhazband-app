@@ -7400,6 +7400,30 @@ async def handle_text(session: ClientSession, message: dict):
             await send_message(session, chat_id, st_text, reply_markup=admin_panel_keyboard(), message_thread_id=thread_id)
             return
 
+        if text.startswith("/models"):
+            cur_primary = os.getenv("GEMINI_MODEL", aggregator.GEMINI_MODEL).strip() or "—"
+            cur_fallback = os.getenv("GEMINI_FALLBACK_MODEL", aggregator.GEMINI_FALLBACK_MODEL).strip() or "не задана"
+            models_list, m_err = await aggregator.list_available_gemini_models(session)
+            if m_err:
+                await send_message(
+                    session,
+                    chat_id,
+                    f"⚠️ Не удалось получить список моделей Gemini: <code>{html.escape(m_err)}</code>",
+                    message_thread_id=thread_id,
+                )
+                return
+            m_lines = "\n".join(f"• <code>{html.escape(m)}</code>" for m in models_list[:35]) or "<i>Список пуст</i>"
+            await send_message(
+                session,
+                chat_id,
+                f"🤖 <b>Доступные модели Gemini API ({len(models_list)})</b>\n\n"
+                f"• Сейчас на Render (<code>GEMINI_MODEL</code>): <code>{html.escape(cur_primary)}</code>\n"
+                f"• Резерв (<code>GEMINI_FALLBACK_MODEL</code>): <code>{html.escape(cur_fallback)}</code>\n\n"
+                f"<b>Поддерживают generateContent:</b>\n{m_lines}",
+                message_thread_id=thread_id,
+            )
+            return
+
         if text.startswith("/add_source"):
             parts = text.split()
             if len(parts) < 3:
