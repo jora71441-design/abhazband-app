@@ -15,7 +15,7 @@ from aiohttp import ClientSession
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals", "deals_urgent"}
@@ -45,11 +45,15 @@ USER_AGENT = (
 TOPIC_PROMPTS: Dict[str, str] = {
     "road": (
         "Рубрика: Веломир (Шоссе). Старайся собрать 4-5 значимых новостей шоссейного велоспорта (если постов достаточно): "
-        "гонки, трансферы, результаты, календарь, решения UCI, про-команды."
+        "гонки, трансферы, результаты, календарь, решения UCI, про-команды. "
+        "СТРОГО отбрасывай любые акции, скидки, распродажи, промокоды, коммерческие предложения магазинов (им место ТОЛЬКО в deals / deals_urgent), "
+        "анонсы кемпов и базовые советы по обслуживанию/ремкомплектам."
     ),
     "gravel": (
         "Рубрика: Веломир (Гравел). Старайся собрать 3-5 главных новостей гравийного велоспорта и байкпакинга (если постов достаточно): "
-        "гонки, маршруты, новинки, экспедиции."
+        "гонки, маршруты, новинки, экспедиции. "
+        "СТРОГО отбрасывай любые акции, скидки, распродажи, промокоды, коммерческие предложения магазинов (им место ТОЛЬКО в deals / deals_urgent), "
+        "анонсы кемпов и базовые советы по ремонту/ремкомплектам."
     ),
     "local_clubs": (
         "Рубрика: Клубы региона и живые события. Отбирай ТОЛЬКО анонсы предстоящих живых выездов, "
@@ -1314,7 +1318,8 @@ async def generate_multi_topic_drafts_with_gemini(
         "   {\"drafts\": {\"road\": \"...\", \"local_clubs:msk\": \"...\", \"deals:all\": \"...\"}, \"events\": [...]}\n"
         "2. В объект \"drafts\" включай ТОЛЬКО те рубрики, для которых реально нашлись подходящие посты. "
         "Если подходящих постов нет вообще — верни {\"drafts\": {}, \"events\": []}.\n"
-        "3. СОРТИРОВКА АКЦИЙ ПО СРОКУ ДЕЙСТВИЯ: если в посте есть скидка, акция или промокод:\n"
+        "3. СТРОГАЯ ИЗОЛЯЦИЯ АКЦИЙ И СКИДОК: ЛЮБОЙ пост со скидкой, распродажей, промокодом или спецпредложением магазина ЗАПРЕЩЕНО помещать в road, gravel, tech_road, tech_gravel, nutrition, local_clubs или online — его место ТОЛЬКО в deals или deals_urgent!\n"
+        "3.0. СОРТИРОВКА АКЦИЙ ПО СРОКУ ДЕЙСТВИЯ: если в посте есть скидка, акция или промокод:\n"
         "   - срок действия ЯВНО короткий (1–3 дня от сегодняшней даты: только сегодня, до завтра, на выходные) -> \"deals_urgent\" (или \"deals_urgent:<код>\");\n"
         "   - срок действия 4 дня и больше (неделя+, сезонная, постоянный промокод) ИЛИ срок не указан -> \"deals\" (или \"deals:<код>\").\n"
         "3.1. ПРИОРИТЕТ: При пересечении мероприятий по датам или похожих предложений ВСЕГДА отдавай приоритет "
@@ -2678,16 +2683,16 @@ async def answer_concierge_question(
         line_r = f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]} | ссылка: {r_link}"
         if r.get("rtype") == "festival":
             upcoming_festivals.append(line_r)
-        if len(upcoming_rides) < 10:
+        if len(upcoming_rides) < 15:
             upcoming_rides.append(line_r)
     rides_blob = "\n".join(upcoming_rides) if upcoming_rides else "Ближайших записей в календаре Abhaz Band пока нет."
     festivals_blob = "\n".join(upcoming_festivals[:12]) if upcoming_festivals else "Записей о фестивалях в календаре пока нет."
 
-    # 2. Кэмпы Abhaz Band (Абхазия)
+    # 2. Кемпы Abhaz Band (Абхазия)
     camps_lines = [
         f"- {c.get('title')} ({c.get('dates')}) [Абхазия]: {(c.get('desc') or '')[:180]} | ссылка: "
         + (f"https://t.me/AbhazBand_bot?startapp=camp_{str(c.get('id')).strip()}" if c.get("id") else "https://t.me/AbhazBand_bot?startapp=camps")
-        for c in (camps_data or [])[:8]
+        for c in (camps_data or [])[:12]
     ]
     camps_blob = "\n".join(camps_lines) if camps_lines else "Список кэмпов загружается."
 
@@ -2825,8 +2830,10 @@ async def answer_concierge_question(
         "     * \"partner\" — спрашивают про сервис/магазин/мастерскую/питание, где нужен партнёр.\n"
         "   - Если данных хватило и ты ответил полноценно — ставь \"gap\": null.\n"
         "7. ОБЯЗАТЕЛЬНЫЕ ССЫЛКИ НА МЕРОПРИЯТИЯ И ЗАПРЕТ ЧУЖИХ URL: "
-        "для мероприятий Abhaz Band (кэмпы, Hill Climb, KoM: VeloRun, Dour Tour, Weekend, Social Ride) используй ТОЛЬКО точную диплинк-ссылку из блоков Abhaz Band "
-        "(https://t.me/AbhazBand_bot?startapp=...) или @Piti4. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО прикреплять к событиям Abhaz Band ссылки на сторонние Telegram-каналы! "
+        "к КАЖДОМУ упомянутому мероприятию Abhaz Band (кемп, Hill Climb, KoM: VeloRun, Dour Tour, Weekend, Social Ride) ОБЯЗАТЕЛЬНО прикрепляй в конце его пункта "
+        "точную диплинк-ссылку из блоков Abhaz Band ниже (https://t.me/AbhazBand_bot?startapp=ride_... или https://t.me/AbhazBand_bot?startapp=camp_...). "
+        "Если событие взято из bot_knowledge и у него нет отдельного id в блоках календаря/кемпов — ставь общую ссылку https://t.me/AbhazBand_bot?startapp=calendar (для выездов/гонок) "
+        "или https://t.me/AbhazBand_bot?startapp=camps (для кемпов). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО прикреплять к событиям Abhaz Band ссылки на сторонние Telegram-каналы! "
         "Для сторонних стартов из events_index или дайджеста бери URL строго из той же самой строки, откуда взято событие; если у пункта нет своей ссылки — оставляй без ссылки.\n"
         "8. ПОГОДА И ПИТАНИЕ ДЛЯ РЕАЛЬНЫХ ВЫЕЗДОВ: если в твоём ответе подобраны или обсуждаются РЕАЛЬНЫЕ УЛИЧНЫЕ велозаезды, гонки или кэмпы "
         "(НЕ онлайн-тренировки на станке / Zwift / WattAttack!), обязательно:\n"
@@ -2846,7 +2853,11 @@ async def answer_concierge_question(
         "   - Заполни \"reminder\": {\"title\": \"...\", \"remind_at_msk\": \"YYYY-MM-DD HH:MM\", \"city_key\": \"...\"|null, \"is_ride\": true|false} и поставь \"gap\": null.\n"
         "   - В тексте \"answer\" тепло подтверди, что напоминание будет поставлено (что и во сколько по МСК). Если время вообще не указано — уточни у пользователя и ставь \"reminder\": null.\n"
         "   - Если пользователь НЕ просил напоминание — всегда ставь \"reminder\": null.\n"
-        "10. Формат поля \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов. Коротко и по делу (до 1200–1400 символов), с переносами строк между пунктами.\n"
+        "10. СТРУКТУРА И ЧИТАЕМОСТЬ ПОЛЯ \"answer\": чистый текст БЕЗ Markdown (никаких **, ##, *) и БЕЗ HTML-тегов (до 1800–2200 символов). "
+        "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО склеивать список мероприятий в один сплошной абзац! "
+        "Если перечисляешь 2 и более событий, кемпов или гонок — делай короткую вводную строку, затем пустую строку, а далее оформляй КАЖДОЕ событие отдельным пунктом "
+        "с новой строки через маркер «• » и пустой строкой между пунктами (или группируй по сезонам с пустой строкой между блоками): "
+        "«• <Дата> — <Название>: <1 короткая фраза по сути>. <Точная ссылка https://...>». В конце отдельным абзацем — контакт для брони (@Piti4).\n"
         "11. Поле \"suggested_action\" — выбери ОДНО наиболее полезное действие для кнопки под ответом:\n"
         "   \"none\" | \"shops\" | \"buddies\" | \"nutrition\" | \"camps\" | \"calendar\" | \"digest\" | \"region\" | \"liferidelife\" | \"piti4\"\n\n"
         "ВЕРНИ СТРОГО ВАЛИДНЫЙ JSON:\n"
