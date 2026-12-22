@@ -16,7 +16,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals", "deals_urgent"}
 VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
@@ -827,6 +827,34 @@ _GEMINI_LAST_CALL_TS: float = 0.0
 _GEMINI_MIN_INTERVAL_SEC: float = 4.5
 
 
+async def list_available_gemini_models(session: ClientSession) -> Tuple[List[str], Optional[str]]:
+    """Возвращает список доступных ID моделей Gemini (поддерживающих generateContent) для текущего GEMINI_API_KEY."""
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    if not api_key:
+        return [], "Не задан GEMINI_API_KEY."
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    try:
+        async with session.get(url, timeout=15) as resp:
+            if resp.status != 200:
+                txt = await resp.text()
+                return [], f"HTTP {resp.status}: {txt[:200]}"
+            data = await resp.json()
+            models_raw = data.get("models") or []
+            out: List[str] = []
+            for m in models_raw:
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                name = str(m.get("name") or "").strip()
+                if name.startswith("models/"):
+                    name = name[len("models/"):]
+                if name and "gemini" in name.lower():
+                    out.append(name)
+            return out, None
+    except Exception as exc:
+        return [], str(exc)
+
+
 async def _call_gemini_text(
     session: ClientSession,
     api_key: str,
@@ -835,14 +863,15 @@ async def _call_gemini_text(
     timeout: int = 45,
     err_prefix: str = "Gemini API",
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Единый вызов Gemini API с автопереключением (приоритет -> запасная -> gemini-2.5-flash), ретраями 503/429 и защитой от RPM."""
+    """Единый вызов Gemini API с ретраями 503/429 на основной модели и безопасным переключением на GEMINI_FALLBACK_MODEL."""
     global _GEMINI_LAST_CALL_TS
     primary_model = (model or "").strip() or "gemini-3-flash-preview"
-    fallback_model = (os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-2.5-flash")
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip()
+    if fallback_model.lower() == "gemini-2.5-flash":
+        fallback_model = ""
     models_chain: List[str] = [primary_model]
-    for candidate in (fallback_model, "gemini-2.5-flash"):
-        if candidate and candidate not in models_chain:
-            models_chain.append(candidate)
+    if fallback_model and fallback_model not in models_chain:
+        models_chain.append(fallback_model)
 
     last_err = f"{err_prefix}: превышено число попыток"
     for m_idx, cur_model in enumerate(models_chain):
@@ -851,11 +880,9 @@ async def _call_gemini_text(
 
         req_payload = dict(payload)
         gen_cfg = dict(req_payload.get("generationConfig") or {})
-        if "2.5" in cur_model and "thinkingConfig" not in gen_cfg:
-            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         req_payload["generationConfig"] = gen_cfg
 
-        max_attempts = 1 if has_fallback else 3
+        max_attempts = 2 if has_fallback else 3
         for attempt in range(max_attempts):
             async with _GEMINI_LOCK:
                 now_mono = time.monotonic()
@@ -866,28 +893,34 @@ async def _call_gemini_text(
 
             try:
                 async with session.post(url, json=req_payload, timeout=timeout) as resp:
-                    if resp.status in (429, 503, 502, 504, 404):
+                    if resp.status == 404:
                         err_txt = await resp.text()
-                        last_err = f"{err_prefix} ({cur_model}) {resp.status}: {err_txt[:220]}"
+                        last_err = f"{err_prefix} ({cur_model}) 404: {err_txt[:220]}"
                         if has_fallback:
                             logging.warning(
-                                f"{err_prefix}: {cur_model} вернул HTTP {resp.status}, "
+                                f"{err_prefix}: {cur_model} вернул HTTP 404, "
                                 f"переключаюсь на запасную модель {models_chain[m_idx + 1]}"
                             )
                             break
-                        if resp.status == 404:
-                            return None, last_err
-                        if resp.status == 429 and attempt < max_attempts - 1:
-                            retry_hdr = (resp.headers.get("Retry-After") or "").strip()
-                            delay = float(retry_hdr) if retry_hdr.isdigit() else (16.0 * (attempt + 1))
-                            logging.warning(f"{err_prefix} ({cur_model}) 429 rate-limit, retry {attempt + 1}/{max_attempts - 1} after {delay}s")
-                            await asyncio.sleep(min(delay, 45.0))
-                            continue
-                        if resp.status in (503, 502, 504) and attempt < max_attempts - 1:
-                            delay = 6.0 if attempt == 0 else 14.0
+                        return None, last_err
+                    if resp.status in (429, 503, 502, 504):
+                        err_txt = await resp.text()
+                        last_err = f"{err_prefix} ({cur_model}) {resp.status}: {err_txt[:220]}"
+                        if attempt < max_attempts - 1:
+                            if resp.status == 429:
+                                retry_hdr = (resp.headers.get("Retry-After") or "").strip()
+                                delay = float(retry_hdr) if retry_hdr.isdigit() else (12.0 * (attempt + 1))
+                            else:
+                                delay = 5.0 if attempt == 0 else 12.0
                             logging.warning(f"{err_prefix} ({cur_model}) HTTP {resp.status}, retry {attempt + 1}/{max_attempts - 1} after {delay}s")
-                            await asyncio.sleep(delay)
+                            await asyncio.sleep(min(delay, 40.0))
                             continue
+                        if has_fallback:
+                            logging.warning(
+                                f"{err_prefix}: {cur_model} исчерпал попытки ({resp.status}), "
+                                f"переключаюсь на запасную модель {models_chain[m_idx + 1]}"
+                            )
+                            break
                         return None, last_err
                     if resp.status != 200:
                         err_txt = await resp.text()
@@ -912,12 +945,12 @@ async def _call_gemini_text(
             except Exception as exc:
                 err_detail = str(exc).strip() or type(exc).__name__
                 last_err = f"Ошибка запроса к {err_prefix} ({cur_model}): {err_detail}"
-                if has_fallback:
-                    logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
-                    break
                 if attempt < max_attempts - 1:
                     await asyncio.sleep(3.0 * (attempt + 1))
                     continue
+                if has_fallback:
+                    logging.warning(f"{last_err} Переключаюсь на {models_chain[m_idx + 1]}")
+                    break
                 return None, last_err
     return None, last_err
 
@@ -992,7 +1025,9 @@ async def _call_gemini_json_with_retry(
     if parsed is not None:
         return parsed, None
 
-    fallback_model = (os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-2.5-flash")
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip()
+    if fallback_model.lower() == "gemini-2.5-flash":
+        fallback_model = ""
     primary_clean = (model or "").strip()
     if fallback_model and fallback_model != primary_clean:
         logging.warning(f"{err_prefix}: битый JSON от {primary_clean} ({parse_err}), повторяю на {fallback_model}")
@@ -2638,7 +2673,9 @@ async def answer_concierge_question(
         if sig in seen_r:
             continue
         seen_r.add(sig)
-        line_r = f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]}"
+        rid = str(r.get("id") or "").strip()
+        r_link = f"https://t.me/AbhazBand_bot?startapp=ride_{rid}" if rid else "https://t.me/AbhazBand_bot?startapp=calendar"
+        line_r = f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]} | ссылка: {r_link}"
         if r.get("rtype") == "festival":
             upcoming_festivals.append(line_r)
         if len(upcoming_rides) < 10:
@@ -2648,7 +2685,8 @@ async def answer_concierge_question(
 
     # 2. Кэмпы Abhaz Band (Абхазия)
     camps_lines = [
-        f"- {c.get('title')} ({c.get('dates')}) [Абхазия]: {(c.get('desc') or '')[:180]}"
+        f"- {c.get('title')} ({c.get('dates')}) [Абхазия]: {(c.get('desc') or '')[:180]} | ссылка: "
+        + (f"https://t.me/AbhazBand_bot?startapp=camp_{str(c.get('id')).strip()}" if c.get("id") else "https://t.me/AbhazBand_bot?startapp=camps")
         for c in (camps_data or [])[:8]
     ]
     camps_blob = "\n".join(camps_lines) if camps_lines else "Список кэмпов загружается."
@@ -2786,10 +2824,10 @@ async def answer_concierge_question(
         "     * \"knowledge\" — не хватает заметки/FAQ/памятки в базе знаний;\n"
         "     * \"partner\" — спрашивают про сервис/магазин/мастерскую/питание, где нужен партнёр.\n"
         "   - Если данных хватило и ты ответил полноценно — ставь \"gap\": null.\n"
-        "7. ОБЯЗАТЕЛЬНЫЕ ССЫЛКИ НА МЕРОПРИЯТИЯ: к КАЖДОМУ упомянутому мероприятию, выезду, гонке, тренировке или акции из блоков ниже, "
-        "если в данных есть ссылка (https://...), ОБЯЗАТЕЛЬНО прикрепляй эту точную ссылку в конце пункта (например: «Подробнее: https://t.me/...»). "
-        "НИКОГДА не удаляй и не скрывай ссылки из источника! Если упоминаешь выезды, кэмпы или фестивали Abhaz Band — "
-        "добавляй ссылку на календарь/запись (https://t.me/AbhazBand_bot?startapp=calendar или @Piti4).\n"
+        "7. ОБЯЗАТЕЛЬНЫЕ ССЫЛКИ НА МЕРОПРИЯТИЯ И ЗАПРЕТ ЧУЖИХ URL: "
+        "для мероприятий Abhaz Band (кэмпы, Hill Climb, KoM: VeloRun, Dour Tour, Weekend, Social Ride) используй ТОЛЬКО точную диплинк-ссылку из блоков Abhaz Band "
+        "(https://t.me/AbhazBand_bot?startapp=...) или @Piti4. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО прикреплять к событиям Abhaz Band ссылки на сторонние Telegram-каналы! "
+        "Для сторонних стартов из events_index или дайджеста бери URL строго из той же самой строки, откуда взято событие; если у пункта нет своей ссылки — оставляй без ссылки.\n"
         "8. ПОГОДА И ПИТАНИЕ ДЛЯ РЕАЛЬНЫХ ВЫЕЗДОВ: если в твоём ответе подобраны или обсуждаются РЕАЛЬНЫЕ УЛИЧНЫЕ велозаезды, гонки или кэмпы "
         "(НЕ онлайн-тренировки на станке / Zwift / WattAttack!), обязательно:\n"
         "   - Поставь \"is_outdoor_ride\": true (иначе false).\n"
