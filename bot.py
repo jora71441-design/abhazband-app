@@ -6245,8 +6245,10 @@ def _collect_combined_races(
         ev_disc = (ev.get("discipline") or "all").strip().lower()
         if ev_disc == "online":
             continue
-        if any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
+        if any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl", "велокросс", "циклокросс")):
             ev_disc = "gravel"
+        elif any(w in blob_low for w in ("трек", "велотрек")):
+            ev_disc = "road"
         ev_reg = (ev.get("region") or "other").strip().lower()
         ev_date = ev.get("event_date")
         if region_filter != "all" and ev_reg != region_filter and ev_reg != "all":
@@ -6498,6 +6500,63 @@ def build_races_region_ui(user_region: str, current_filter: str, disc_filter: st
     return "📍 <b>Выбери регион для списка гонок и стартов:</b>", {"inline_keyboard": rows}
 
 
+
+_FATRACING_PAGE_CACHE: Dict[str, Tuple[float, Dict[str, str]]] = {}
+_FATRACING_CACHE_TTL = 21600.0  # 6 часов
+
+
+async def _fetch_fatracing_page_meta(session: ClientSession, url: str) -> Dict[str, str]:
+    """Лёгкий парсер страницы гонки на fatracing.ru (с кэшем на 6 ч): вытаскивает тип гонки, локацию и организатора."""
+    if not url or "fatracing.ru" not in url.lower():
+        return {}
+    now_m = time.monotonic()
+    cached = _FATRACING_PAGE_CACHE.get(url)
+    if cached and (now_m - cached[0]) < _FATRACING_CACHE_TTL:
+        return cached[1]
+
+    meta: Dict[str, str] = {}
+    try:
+        async with session.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; AbhazBandBot/1.0)"},
+            timeout=4,
+        ) as resp:
+            if resp.status != 200:
+                return {}
+            raw_html = await resp.text(errors="ignore")
+    except Exception:
+        return {}
+
+    # Убираем теги, оставляем чистый текст со страницы
+    plain = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html, flags=re.DOTALL | re.IGNORECASE)
+    plain = re.sub(r"<style[^>]*>.*?</style>", " ", plain, flags=re.DOTALL | re.IGNORECASE)
+    plain = re.sub(r"<[^>]+>", " ", plain)
+    plain = html.unescape(plain)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    plain_low = plain.lower()
+
+    # 1. Тип гонки (например: "ТИП ГОНКИ ТРЕК", "· Велокросс")
+    m_type = re.search(r"тип\s+гонки\s+([А-Яа-яЁёA-Za-z\-]+)", plain, flags=re.IGNORECASE)
+    if m_type:
+        meta["race_type"] = m_type.group(1).strip()
+    elif "· трек" in plain_low:
+        meta["race_type"] = "Трек"
+    elif "· велокросс" in plain_low or "велокросс" in plain_low:
+        meta["race_type"] = "Велокросс"
+
+    # 2. Локация (например: "ЛОКАЦИЯ: САНКТ-ПЕТЕРБУРГ")
+    m_loc = re.search(r"локация:\s*([А-Яа-яЁёA-Za-z0-9\-\s,]{3,60}?)(?=\s+(?:тип\s+гонки|из\s+анонса|подготовиться|дата|дистанц)|$)", plain, flags=re.IGNORECASE)
+    if m_loc:
+        meta["location"] = m_loc.group(1).strip(" ,.-")
+
+    # 3. Организатор (ФВСР и др.)
+    if "федерация велосипедного спорта россии" in plain_low or "фвср" in plain_low:
+        meta["organizer"] = "ФВСР"
+
+    _FATRACING_PAGE_CACHE[url] = (now_m, meta)
+    return meta
+
+
 async def build_race_card_ui(
     session: ClientSession,
     race_key: str,
@@ -6550,44 +6609,70 @@ async def build_race_card_ui(
         region = (ev.get("region") or "other").strip().lower()
         disc = (ev.get("discipline") or "all").strip().lower()
         summary = (ev.get("summary") or "").strip()
-        if any(w in f"{title} {summary}".lower() for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
-            disc = "gravel"
         src_url = (ev.get("source_url") or "").strip()
         src_ch = (ev.get("source_channel") or "").strip()
         src_label = "⚡ FATRACING" if ("fatracing" in src_ch.lower() or "fatracing" in src_url.lower()) else (f"@{src_ch}" if src_ch else "Календарь")
     else:
         return "⚠️ Событие не найдено.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
 
+    page_meta = await _fetch_fatracing_page_meta(session, src_url) if src_url else {}
+    full_blob_low = f"{title} {summary} {page_meta.get('race_type', '')} {page_meta.get('location', '')}".lower()
+
+    # Уточняем регион, если в тексте/локации явно указан город
+    if any(w in full_blob_low for w in ("санкт-петербург", "петербург", "спб", "ленинградск")):
+        region = "spb"
+    elif any(w in full_blob_low for w in ("абхаз", "гагр", "сухум", "сочи", "адлер", "красная полян")):
+        region = "sochi_abhazia"
+    elif any(w in full_blob_low for w in ("краснодар", "архипо-осиповк", "геленджик", "новоросс", "анап")):
+        region = "krasnodar"
+
+    # Уточняем дисциплину и подтип для шапки (Трек / Велокросс)
+    disc_subtype = ""
+    if any(w in full_blob_low for w in ("велокросс", "циклокросс")):
+        disc = "gravel"
+        disc_subtype = "Велокросс"
+    elif any(w in full_blob_low for w in ("трек", "велотрек", "track")):
+        disc = "road"
+        disc_subtype = "Трек"
+    elif any(w in full_blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
+        disc = "gravel"
+
     real_org = ""
     clean_summary = summary
     if summary:
         m_org = re.search(
-            r"Организатор:\s*([^\n]+?)(?=\s+(?:Тип|Подробнее|Календарь|Регистрация|Сайт):|$)",
+            r"Организатор:\s*([^\n]+?)(?=\s+(?:Тип|Подробнее|Календарь|Регистрация|Сайт|Источник):|$)",
             summary,
             flags=re.IGNORECASE,
         )
         if m_org:
             real_org = m_org.group(1).strip(" .;,—-")
         clean_summary = re.sub(
-            r"(?:Календарь организатора:\s*)?Организатор:\s*[^\n]+?(?=\s+(?:Тип|Подробнее):|$)",
+            r"(?:Календарь организатора:\s*)?Организатор:\s*[^\n]+?(?=\s+(?:Тип|Подробнее|Источник):|$)",
             "",
             clean_summary,
             flags=re.IGNORECASE,
         )
-        clean_summary = re.sub(r"\s*Тип:\s*[^\n]+?(?=\s+Подробнее:|$)", "", clean_summary, flags=re.IGNORECASE)
-        clean_summary = re.sub(r"\s*Подробнее:\s*$", "", clean_summary, flags=re.IGNORECASE)
-        clean_summary = re.sub(r"\s*Календарь организатора:\s*$", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"\s*Тип:\s*[^\n]+?(?=\s+(?:Подробнее|Источник):|$)", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"\s*(?:Подробнее|Источник|Календарь организатора):\s*$", "", clean_summary, flags=re.IGNORECASE)
         clean_summary = re.sub(r"[ \t]{2,}", " ", clean_summary).strip(" —-")
+
+    if not real_org:
+        if page_meta.get("organizer"):
+            real_org = page_meta["organizer"]
+        elif "фвср" in full_blob_low or "федерация велосипедного спорта россии" in full_blob_low:
+            real_org = "ФВСР"
+        elif "fatracing" in title.lower():
+            real_org = "⚡ FATRACING"
 
     reg_lbl = REGION_LABELS.get(region, "🌍 Вся РФ")
     d_em, d_lbl = RACES_DISC_META.get(disc, ("🏁", "Все"))
+    disc_display = f"{d_em} {d_lbl} ({disc_subtype})" if disc_subtype else f"{d_em} {d_lbl}"
     lines = [
         f"🏁 <b>{html.escape(title)}</b>",
         f"📅 <b>Дата:</b> {html.escape(date_disp)}",
-        f"📍 <b>Регион:</b> {html.escape(reg_lbl)} • {d_em} {html.escape(d_lbl)}",
+        f"📍 <b>Регион:</b> {html.escape(reg_lbl)} • {html.escape(disc_display)}",
     ]
-    if not real_org and "fatracing" in title.lower():
-        real_org = "⚡ FATRACING"
     if real_org and real_org != src_label:
         lines.append(f"🏷 <b>Организатор:</b> {html.escape(real_org)}")
         lines.append(f"📡 <b>Источник:</b> {html.escape(src_label)}")
