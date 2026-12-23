@@ -3252,6 +3252,12 @@ async def digest_scheduler_loop():
                     await sb_cleanup_old_digests(session)
                     await aggregator.sb_cleanup_past_events(session)
                     await aggregator.sb_cleanup_past_ride_buddies(session)
+                    try:
+                        ic_s, ic_ev, _ = await aggregator.sync_all_ical_sources(session)
+                        if ic_s:
+                            logging.info(f"🏁 Автосинк iCal: источников={ic_s}, обновлено событий={ic_ev}")
+                    except Exception as ic_exc:
+                        logging.warning(f"sync_all_ical_sources error: {ic_exc}")
                     last_cleanup_day = now_msk.date()
         except Exception as exc:
             logging.error(f"Ошибка digest_scheduler_loop: {exc}")
@@ -4046,6 +4052,7 @@ async def setup_bot_commands(session: ClientSession) -> None:
         {"command": "start", "description": "🏠 Главное меню Abhaz Band Hub"},
         {"command": "profile", "description": "👤 Личный кабинет и бонусы"},
         {"command": "digest", "description": "📰 Настройки велодайджеста"},
+        {"command": "races", "description": "🏁 Гонки и старты (РФ и Абхазия)"},
         {"command": "buddies", "description": "🤝 Найти компаньона на выезд"},
         {"command": "onboarding", "description": "👋 Знакомство: имя, город и профиль"},
     ]
@@ -4162,6 +4169,10 @@ def get_overview_ui(user_name: Optional[str] = None, show_bday_btn: bool = False
             [
                 {"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{cur_y}:{cur_m}"},
                 {"text": "🏕 Ближайшие кемпы", "callback_data": "nav_camps:0"},
+            ],
+            [
+                {"text": "🏁 Гонки и старты", "callback_data": "rc_open"},
+                {"text": "🤝 Найти компаньона", "callback_data": "bd_board_me"},
             ],
             [
                 {"text": "🛠 Полезные фичи", "web_app": {"url": f"{MINIAPP_URL}/?tab=features"}},
@@ -4413,7 +4424,10 @@ def get_concierge_menu_ui(sub: Optional[dict]) -> Tuple[str, Dict[str, Any]]:
     )
     markup = {
         "inline_keyboard": [
-            [{"text": "🛣️ Шоссе на эти выходные", "callback_data": "ai_q:weekend_road"}],
+            [
+                {"text": "🏁 Гонки и старты", "callback_data": "rc_open"},
+                {"text": "🛣️ Шоссе на выходные", "callback_data": "ai_q:weekend_road"},
+            ],
             [{"text": "💻 Ближайшие онлайн-заезды", "callback_data": "ai_q:online"}],
             [
                 {"text": "🌤 Вело-погода", "callback_data": "ai_q:weather"},
@@ -6090,6 +6104,325 @@ def get_calendar_ui(year: int, month: int):
     return text, markup
 
 
+
+
+# ==================== РАЗДЕЛ «🏁 ГОНКИ И СТАРТЫ» (0 ТОКЕНОВ GEMINI) ====================
+RACES_PERIOD_ORDER = ["year", "30d", "spring", "summer", "autumn"]
+RACES_PERIOD_LABELS = {
+    "year": "Весь сезон",
+    "30d": "Ближайшие 30 дн.",
+    "spring": "Весна",
+    "summer": "Лето",
+    "autumn": "Осень",
+}
+RACES_DISC_META = {
+    "all": ("🏁", "Все"),
+    "road": ("🛣️", "Шоссе"),
+    "gravel": ("🪨", "Гравел"),
+    "mtb": ("🚵", "МТБ"),
+}
+
+
+def _race_matches_period(ev_iso: Optional[str], period: str, today_d: datetime.date) -> bool:
+    if period == "year" or not ev_iso:
+        return True
+    try:
+        d = datetime.date.fromisoformat(str(ev_iso)[:10])
+    except Exception:
+        return True
+    if period == "30d":
+        return today_d <= d <= (today_d + datetime.timedelta(days=30))
+    if period == "spring":
+        return d.month in (3, 4, 5)
+    if period == "summer":
+        return d.month in (6, 7, 8)
+    if period == "autumn":
+        return d.month in (9, 10, 11)
+    return True
+
+
+def _collect_combined_races(
+    indexed_events: List[dict],
+    region_filter: str = "all",
+    disc_filter: str = "all",
+    period_filter: str = "year",
+) -> List[Dict[str, Any]]:
+    """
+    Объединяет гонки/фестивали Abhaz Band и события из events_index с хитрым приоритетом:
+    Tier 0: Abhaz Band (всегда первые, если есть в выбранном периоде/регионе)
+    Tier 1: FATRACING (в приоритете после Abhaz Band, либо первые, если наших гонок в периоде нет)
+    Tier 2: Все остальные старты.
+    """
+    today_d = datetime.datetime.now(MSK_TZ).date()
+    items: List[Dict[str, Any]] = []
+    seen_ab = set()
+
+    for dk in sorted(RIDES_DATA.keys()):
+        try:
+            d_obj = datetime.date.fromisoformat(dk)
+            if d_obj < today_d:
+                continue
+        except Exception:
+            continue
+        r = RIDES_DATA[dk]
+        rtype = (r.get("rtype") or "").lower()
+        t_low = (r.get("title") or "").lower()
+        rid = str(r.get("id") or "").strip()
+        is_race_or_fest = (
+            rtype == "festival"
+            or any(k in t_low for k in ("hill climb", "velorun", "dourtour", "dour tour", "гонк"))
+        )
+        if not is_race_or_fest:
+            continue
+        sig = (r.get("title"), r.get("date_display"))
+        if sig in seen_ab:
+            continue
+        seen_ab.add(sig)
+
+        ab_disc = "gravel" if any(k in t_low for k in ("dour", "гравел", "gravel")) else "road"
+        if region_filter != "all" and region_filter != "sochi_abhazia":
+            continue
+        if disc_filter != "all" and ab_disc != disc_filter:
+            continue
+        if not _race_matches_period(dk, period_filter, today_d):
+            continue
+
+        r_url = (
+            f"https://t.me/{BOT_USERNAME}?startapp={rid}"
+            if rid.startswith("ride_")
+            else f"https://t.me/{BOT_USERNAME}?startapp=ride_{rid}"
+        ) if rid else f"https://t.me/{BOT_USERNAME}?startapp=calendar"
+        items.append({
+            "key": f"ab_{dk}",
+            "priority": 0,
+            "badge": "🏆",
+            "title": r.get("title") or "Событие Abhaz Band",
+            "event_date": dk,
+            "date_display": r.get("date_display") or dk,
+            "region": "sochi_abhazia",
+            "discipline": ab_disc,
+            "summary": (r.get("desc") or "").strip(),
+            "source_url": r_url,
+            "source_label": "Abhaz Band",
+        })
+
+    for ev in indexed_events or []:
+        ev_disc = (ev.get("discipline") or "all").strip().lower()
+        if ev_disc == "online":
+            continue
+        ev_reg = (ev.get("region") or "other").strip().lower()
+        ev_date = ev.get("event_date")
+        if region_filter != "all" and ev_reg != region_filter and ev_reg != "all":
+            continue
+        if disc_filter != "all" and ev_disc != "all" and ev_disc != disc_filter:
+            continue
+        if not _race_matches_period(ev_date, period_filter, today_d):
+            continue
+
+        src_ch = (ev.get("source_channel") or "").strip().lower()
+        src_url = (ev.get("source_url") or "").strip()
+        t_low = (ev.get("title") or "").lower()
+        is_fat = ("fatracing" in src_ch) or ("fatracing" in src_url.lower()) or ("fatracing" in t_low)
+        items.append({
+            "key": f"ev_{int(ev['id'])}",
+            "priority": 1 if is_fat else 2,
+            "badge": "⚡" if is_fat else RACES_DISC_META.get(ev_disc, ("🏁", ""))[0],
+            "title": (ev.get("title") or "Старт").strip(),
+            "event_date": ev_date or "9999-12-31",
+            "date_display": (ev.get("date_display") or ev_date or "дата уточняется").strip(),
+            "region": ev_reg,
+            "discipline": ev_disc,
+            "summary": (ev.get("summary") or "").strip(),
+            "source_url": src_url,
+            "source_label": "FATRACING" if is_fat else (f"@{src_ch}" if src_ch else "Календарь"),
+        })
+
+    items.sort(key=lambda x: (x["priority"], x["event_date"], x["title"].lower()))
+    return items
+
+
+async def build_races_list_ui(
+    session: ClientSession,
+    user_id: int,
+    region_filter: str = "all",
+    disc_filter: str = "all",
+    period_filter: str = "year",
+    page: int = 0,
+) -> Tuple[str, Dict[str, Any]]:
+    if not RIDES_DATA:
+        await load_remote_data()
+    indexed = await aggregator.sb_list_upcoming_events(session, region=None, limit=80)
+    races = _collect_combined_races(indexed, region_filter=region_filter, disc_filter=disc_filter, period_filter=period_filter)
+
+    per_page = 6
+    total = len(races)
+    max_page = max(0, (total - 1) // per_page)
+    cur_page = max(0, min(int(page), max_page))
+    chunk = races[cur_page * per_page : (cur_page + 1) * per_page]
+
+    reg_lbl = "🌍 Вся РФ и Абхазия" if region_filter == "all" else REGION_LABELS.get(region_filter, region_filter)
+    disc_em, disc_lbl = RACES_DISC_META.get(disc_filter, ("🏁", "Все"))
+    per_lbl = RACES_PERIOD_LABELS.get(period_filter, "Весь сезон")
+
+    lines = [
+        "🏁 <b>Гонки и старты (РФ и Абхазия)</b>\n",
+        f"• Регион: <b>{html.escape(reg_lbl)}</b>",
+        f"• Дисциплина: <b>{disc_em} {html.escape(disc_lbl)}</b> • Период: <b>{html.escape(per_lbl)}</b>",
+        f"• Найдено стартов: <b>{total}</b>\n",
+    ]
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if chunk:
+        for rc in chunk:
+            d_short = rc["date_display"][:18]
+            btn_lbl = f"{rc['badge']} {d_short} • {rc['title']}"[:56]
+            kb_rows.append([
+                {"text": btn_lbl, "callback_data": f"rc_view:{rc['key']}:{region_filter}:{disc_filter}:{period_filter}:{cur_page}"}
+            ])
+        lines.append("<i>🏆 Abhaz Band • ⚡ FATRACING • Нажми на старт, чтобы открыть детали и поставить напоминание:</i>")
+    else:
+        lines.append("<i>По выбранным фильтрам стартов пока нет — попробуй переключить регион или период ниже.</i>")
+
+    if max_page > 0:
+        nav_row: List[Dict[str, Any]] = []
+        if cur_page > 0:
+            nav_row.append({"text": "◀️ Назад", "callback_data": f"rc_list:{region_filter}:{disc_filter}:{period_filter}:{cur_page - 1}"})
+        nav_row.append({"text": f"{cur_page + 1}/{max_page + 1}", "callback_data": "ignore"})
+        if cur_page < max_page:
+            nav_row.append({"text": "Вперёд ▶️", "callback_data": f"rc_list:{region_filter}:{disc_filter}:{period_filter}:{cur_page + 1}"})
+        kb_rows.append(nav_row)
+
+    disc_row = []
+    for dk in ("all", "road", "gravel", "mtb"):
+        em, lbl = RACES_DISC_META[dk]
+        mark = "✅ " if dk == disc_filter else ""
+        disc_row.append({"text": f"{mark}{em} {lbl}", "callback_data": f"rc_list:{region_filter}:{dk}:{period_filter}:0"})
+    kb_rows.append(disc_row[:2])
+    kb_rows.append(disc_row[2:])
+
+    next_p_idx = (RACES_PERIOD_ORDER.index(period_filter) + 1) % len(RACES_PERIOD_ORDER) if period_filter in RACES_PERIOD_ORDER else 0
+    next_period = RACES_PERIOD_ORDER[next_p_idx]
+    kb_rows.append([
+        {"text": f"📅 {per_lbl} ↻", "callback_data": f"rc_list:{region_filter}:{disc_filter}:{next_period}:0"},
+        {"text": f"📍 {reg_lbl[:18]}", "callback_data": f"rc_reg:{region_filter}:{disc_filter}:{period_filter}"},
+    ])
+    kb_rows.append([
+        {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+        {"text": "🏠 Меню", "callback_data": "nav_overview"},
+    ])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
+def build_races_region_ui(user_region: str, current_filter: str, disc_filter: str, period_filter: str) -> Tuple[str, Dict[str, Any]]:
+    my_lbl = REGION_LABELS.get(user_region, REGION_LABELS["sochi_abhazia"])
+    rows: List[List[Dict[str, Any]]] = [
+        [{"text": f"{'✅ ' if current_filter == user_region else ''}📍 Мой регион ({my_lbl})", "callback_data": f"rc_list:{user_region}:{disc_filter}:{period_filter}:0"}],
+        [{"text": f"{'✅ ' if current_filter == 'all' else ''}🌍 Вся РФ и Абхазия", "callback_data": f"rc_list:all:{disc_filter}:{period_filter}:0"}],
+    ]
+    for rk, rlbl in DIGEST_REGIONS:
+        if rk == user_region:
+            continue
+        rows.append([{"text": f"{'✅ ' if current_filter == rk else ''}{rlbl}", "callback_data": f"rc_list:{rk}:{disc_filter}:{period_filter}:0"}])
+    rows.append([{"text": "⬅️ Назад к гонкам", "callback_data": f"rc_list:{current_filter}:{disc_filter}:{period_filter}:0"}])
+    return "📍 <b>Выбери регион для списка гонок и стартов:</b>", {"inline_keyboard": rows}
+
+
+async def build_race_card_ui(
+    session: ClientSession,
+    race_key: str,
+    back_reg: str,
+    back_disc: str,
+    back_period: str,
+    back_page: int,
+) -> Tuple[str, Dict[str, Any]]:
+    back_cb = f"rc_list:{back_reg}:{back_disc}:{back_period}:{back_page}"
+    title = ""
+    date_disp = ""
+    ev_iso = ""
+    region = "sochi_abhazia"
+    disc = "road"
+    summary = ""
+    src_url = ""
+    src_label = ""
+
+    if race_key.startswith("ab_"):
+        dk = race_key[3:]
+        if not RIDES_DATA:
+            await load_remote_data()
+        r = RIDES_DATA.get(dk)
+        if not r:
+            return "⚠️ Событие не найдено.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
+        title = r.get("title") or "Событие Abhaz Band"
+        date_disp = r.get("date_display") or dk
+        ev_iso = dk
+        region = "sochi_abhazia"
+        disc = "gravel" if any(k in title.lower() for k in ("dour", "гравел", "gravel")) else "road"
+        summary = (r.get("desc") or "").strip()
+        rid = str(r.get("id") or "").strip()
+        src_url = (
+            f"https://t.me/{BOT_USERNAME}?startapp={rid}"
+            if rid.startswith("ride_")
+            else f"https://t.me/{BOT_USERNAME}?startapp=ride_{rid}"
+        ) if rid else f"https://t.me/{BOT_USERNAME}?startapp=calendar"
+        src_label = "🏆 Abhaz Band"
+    elif race_key.startswith("ev_"):
+        try:
+            eid = int(race_key[3:])
+        except ValueError:
+            return "⚠️ Событие не найдено.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
+        ev = await aggregator.sb_get_event_by_id(session, eid)
+        if not ev:
+            return "⚠️ Событие не найдено или уже прошло.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
+        title = (ev.get("title") or "Старт").strip()
+        date_disp = (ev.get("date_display") or ev.get("event_date") or "дата уточняется").strip()
+        ev_iso = str(ev.get("event_date") or "")
+        region = (ev.get("region") or "other").strip().lower()
+        disc = (ev.get("discipline") or "all").strip().lower()
+        summary = (ev.get("summary") or "").strip()
+        src_url = (ev.get("source_url") or "").strip()
+        src_ch = (ev.get("source_channel") or "").strip()
+        src_label = "⚡ FATRACING" if ("fatracing" in src_ch.lower() or "fatracing" in src_url.lower()) else (f"@{src_ch}" if src_ch else "Календарь")
+    else:
+        return "⚠️ Событие не найдено.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
+
+    reg_lbl = REGION_LABELS.get(region, "🌍 Вся РФ")
+    d_em, d_lbl = RACES_DISC_META.get(disc, ("🏁", "Все"))
+    lines = [
+        f"🏁 <b>{html.escape(title)}</b>",
+        f"📅 <b>Дата:</b> {html.escape(date_disp)}",
+        f"📍 <b>Регион:</b> {html.escape(reg_lbl)} • {d_em} {html.escape(d_lbl)}",
+        f"🏷 <b>Организатор:</b> {html.escape(src_label)}",
+    ]
+    if summary:
+        lines.append(f"\n{html.escape(summary)}")
+    if src_url:
+        lines.append(f"\n🔗 <a href=\"{html.escape(src_url, quote=True)}\">Открыть детали / регистрацию</a>")
+
+    kb_rows: List[List[Dict[str, Any]]] = []
+    if ev_iso and re.match(r"^\d{4}-\d{2}-\d{2}$", ev_iso):
+        today_d = datetime.datetime.now(MSK_TZ).date()
+        try:
+            days_left = (datetime.date.fromisoformat(ev_iso) - today_d).days
+        except ValueError:
+            days_left = 0
+        rem_btns: List[Dict[str, Any]] = []
+        if days_left > 30:
+            rem_btns.append({"text": "🔔 За 30 дней", "callback_data": f"rc_rem:{race_key}:30"})
+        if days_left > 7:
+            rem_btns.append({"text": "🔔 За 7 дней", "callback_data": f"rc_rem:{race_key}:7"})
+        if days_left >= 1 and not rem_btns:
+            rem_btns.append({"text": "🔔 Накануне (19:00)", "callback_data": f"rc_rem:{race_key}:1"})
+        if rem_btns:
+            kb_rows.append(rem_btns)
+
+    kb_rows.append([
+        {"text": "⚡ Питание на гонку", "callback_data": "nt_start"},
+        {"text": "🤝 Найти компаньона", "callback_data": f"bd_board:{region if region in REGION_LABELS else 'sochi_abhazia'}"},
+    ])
+    kb_rows.append([{"text": "⬅️ К списку гонок", "callback_data": back_cb}])
+    return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
+
+
 def get_ride_ui(date_str: str):
     ride = RIDES_DATA.get(date_str)
     if not ride:
@@ -6300,6 +6633,31 @@ async def handle_document(session: ClientSession, message: dict):
         return
 
     lower_name = os.path.basename(file_name).strip().lower()
+    if lower_name.endswith(".ics"):
+        ics_text = raw_bytes.decode("utf-8", errors="ignore")
+        src_ch = "fatracing" if ("fatracing" in lower_name or "fatracing" in ics_text.lower()) else re.sub(r"[^a-z0-9_]+", "_", os.path.splitext(lower_name)[0])[:32]
+        evs = aggregator.parse_ical_events(ics_text, default_source_channel=src_ch, default_region="other")
+        if not evs:
+            await send_message(
+                session,
+                chat_id,
+                f"⚠️ В файле <code>{html.escape(file_name)}</code> не найдено предстоящих событий (VEVENT).",
+                message_thread_id=thread_id,
+            )
+            return
+        cnt = await aggregator.sb_upsert_events_index(session, evs)
+        sample_lines = "\n".join(f"• {html.escape(e['date_display'])} — {html.escape(e['title'])}" for e in evs[:6])
+        await send_message(
+            session,
+            chat_id,
+            f"🏁 <b>Календарь .ics загружен!</b>\n"
+            f"• Файл: <code>{html.escape(file_name)}</code> (источник: <code>{html.escape(src_ch)}</code>)\n"
+            f"• Импортировано предстоящих гонок в <code>events_index</code>: <b>{cnt}</b>\n\n"
+            f"<b>Примеры:</b>\n{sample_lines}",
+            reply_markup={"inline_keyboard": [[{"text": "🏁 Открыть Гонки и старты", "callback_data": "rc_open"}]]},
+            message_thread_id=thread_id,
+        )
+        return
     if lower_name in ALLOWED_COVER_UPLOAD_NAMES:
         cover_path = f"assets/covers/{lower_name}"
         ok_cov, cov_msg = await upsert_file_in_branch(
@@ -7570,6 +7928,40 @@ async def handle_text(session: ClientSession, message: dict):
                 await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_msg)}</code>", message_thread_id=thread_id)
             return
 
+        if text.startswith("/add_ical"):
+            parts = text.split()
+            if len(parts) < 2:
+                await send_message(
+                    session,
+                    chat_id,
+                    "Формат: <code>/add_ical &lt;URL_файла.ics&gt; [регион]</code>\n\n"
+                    "Пример: <code>/add_ical https://fatracing.ru/calendar.ics other</code>\n"
+                    "<i>Или просто отправь .ics-файл документом прямо сюда в чат!</i>",
+                    message_thread_id=thread_id,
+                )
+                return
+            ical_url = parts[1].strip()
+            reg_arg = parts[2].strip().lower() if len(parts) >= 3 else "other"
+            ok_ic, res_ic = await aggregator.sb_add_source(session, ical_url, "local_clubs", reg_arg, source_type="ical")
+            if not ok_ic:
+                await send_message(session, chat_id, f"⚠️ Ошибка: <code>{html.escape(res_ic)}</code>", message_thread_id=thread_id)
+                return
+            evs, ic_err = await aggregator.fetch_ical_events(session, ical_url, default_region=reg_arg)
+            if ic_err:
+                await send_message(session, chat_id, f"⚠️ Источник сохранён, но не удалось скачать .ics: <code>{html.escape(ic_err)}</code>", message_thread_id=thread_id)
+                return
+            cnt = await aggregator.sb_upsert_events_index(session, evs)
+            await send_message(
+                session,
+                chat_id,
+                f"✅ <b>iCal-календарь подключён!</b>\n"
+                f"• URL: <code>{html.escape(ical_url[:90])}</code>\n"
+                f"• Импортировано предстоящих гонок: <b>{cnt}</b> (будет обновляться автоматически раз в сутки).",
+                reply_markup={"inline_keyboard": [[{"text": "🏁 Открыть Гонки и старты", "callback_data": "rc_open"}]]},
+                message_thread_id=thread_id,
+            )
+            return
+
         if text.startswith("/add_rss"):
             parts = text.split()
             if len(parts) < 3:
@@ -7852,6 +8244,12 @@ async def handle_text(session: ClientSession, message: dict):
         all_entries = await changelog.sb_list_changelogs(session, limit=15)
         cl_txt, cl_kb = changelog.build_admin_changelog_home_ui(all_entries)
         await send_message(session, chat_id, cl_txt, reply_markup=cl_kb, message_thread_id=thread_id)
+        return
+
+    if text.startswith("/races"):
+        sub_rc = await sb_ensure_subscriber(session, user)
+        t_rc, m_rc = await build_races_list_ui(session, user_id, region_filter="all", disc_filter="all", period_filter="year", page=0)
+        await send_message(session, chat_id, t_rc, reply_markup=m_rc, message_thread_id=thread_id)
         return
 
     if text.startswith("/shops"):
@@ -8600,6 +8998,100 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         ok_src, res_src = await aggregator.sb_add_source(session, ch_u, "local_clubs", reg_u, source_type="channel")
         ans_txt = f"@{ch_u} добавлен в источники!" if ok_src else f"Ошибка: {res_src[:80]}"
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": ans_txt, "show_alert": True})
+        return
+
+    if data == "rc_open":
+        await sb_ensure_subscriber(session, user)
+        t_rc, m_rc = await build_races_list_ui(session, user_id, region_filter="all", disc_filter="all", period_filter="year", page=0)
+        await edit_message(session, chat_id, msg_id, t_rc, m_rc)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("rc_list:"):
+        parts_rc = data.split(":")
+        r_f = parts_rc[1] if len(parts_rc) > 1 else "all"
+        d_f = parts_rc[2] if len(parts_rc) > 2 else "all"
+        p_f = parts_rc[3] if len(parts_rc) > 3 else "year"
+        pg = int(parts_rc[4]) if len(parts_rc) > 4 and parts_rc[4].isdigit() else 0
+        t_rc, m_rc = await build_races_list_ui(session, user_id, region_filter=r_f, disc_filter=d_f, period_filter=p_f, page=pg)
+        await edit_message(session, chat_id, msg_id, t_rc, m_rc)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("rc_reg:"):
+        parts_rc = data.split(":")
+        r_f = parts_rc[1] if len(parts_rc) > 1 else "all"
+        d_f = parts_rc[2] if len(parts_rc) > 2 else "all"
+        p_f = parts_rc[3] if len(parts_rc) > 3 else "year"
+        sub_rc = await sb_ensure_subscriber(session, user)
+        u_reg = (sub_rc.get("region") if sub_rc else None) or "sochi_abhazia"
+        t_rg, m_rg = build_races_region_ui(u_reg, r_f, d_f, p_f)
+        await edit_message(session, chat_id, msg_id, t_rg, m_rg)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("rc_view:"):
+        parts_rc = data.split(":")
+        r_key = parts_rc[1] if len(parts_rc) > 1 else ""
+        b_reg = parts_rc[2] if len(parts_rc) > 2 else "all"
+        b_disc = parts_rc[3] if len(parts_rc) > 3 else "all"
+        b_per = parts_rc[4] if len(parts_rc) > 4 else "year"
+        b_pg = int(parts_rc[5]) if len(parts_rc) > 5 and parts_rc[5].isdigit() else 0
+        t_c, m_c = await build_race_card_ui(session, r_key, b_reg, b_disc, b_per, b_pg)
+        await edit_message(session, chat_id, msg_id, t_c, m_c)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("rc_rem:"):
+        parts_rc = data.split(":")
+        r_key = parts_rc[1] if len(parts_rc) > 1 else ""
+        days_before = int(parts_rc[2]) if len(parts_rc) > 2 and parts_rc[2].isdigit() else 7
+        ev_title = ""
+        ev_iso = ""
+        ev_reg = "sochi_abhazia"
+        if r_key.startswith("ab_"):
+            dk = r_key[3:]
+            r_obj = RIDES_DATA.get(dk)
+            if r_obj:
+                ev_title = r_obj.get("title") or "Событие Abhaz Band"
+                ev_iso = dk
+        elif r_key.startswith("ev_") and r_key[3:].isdigit():
+            ev_obj = await aggregator.sb_get_event_by_id(session, int(r_key[3:]))
+            if ev_obj:
+                ev_title = ev_obj.get("title") or "Гонка"
+                ev_iso = str(ev_obj.get("event_date") or "")
+                ev_reg = (ev_obj.get("region") or "other").strip().lower()
+        if not ev_title or not re.match(r"^\d{4}-\d{2}-\d{2}$", ev_iso):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "⚠️ Не удалось определить дату старта.", "show_alert": True})
+            return
+        d_start = datetime.date.fromisoformat(ev_iso)
+        rem_d = d_start - datetime.timedelta(days=days_before)
+        rem_dt_msk = datetime.datetime(rem_d.year, rem_d.month, rem_d.day, 19, 0, tzinfo=MSK_TZ)
+        if rem_dt_msk <= datetime.datetime.now(MSK_TZ):
+            rem_dt_msk = datetime.datetime.now(MSK_TZ) + datetime.timedelta(hours=1)
+        c_key = REGION_TO_DEFAULT_WEATHER_CITY.get(ev_reg, "gagra")
+        saved_r, r_err = await aggregator.sb_add_user_reminder(
+            session=session,
+            user_id=user_id,
+            chat_id=chat_id,
+            title=f"{ev_title} (старт {ev_iso})",
+            remind_at_iso=rem_dt_msk.astimezone(datetime.timezone.utc).isoformat(),
+            kind="ride",
+            city_key=c_key,
+            ride_date=ev_iso,
+        )
+        if saved_r:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"🔔 Напомню {_format_msk_reminder_dt(rem_dt_msk)}!", "show_alert": True},
+            )
+        else:
+            await tg_request(
+                session,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": f"⚠️ Ошибка: {r_err[:80]}", "show_alert": True},
+            )
         return
 
     if data == "sh_menu":
