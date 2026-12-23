@@ -1795,6 +1795,9 @@ def parse_js_data(js_text: str):
                 rid_match = re.search(r'[\"\x27]?id[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]', chunk)
                 ride_id = rid_match.group(1) if rid_match else f"ride_{date_keys[0] if date_keys else 'x'}"
                 for date_key in date_keys:
+                    existing_r = new_rides.get(date_key)
+                    if existing_r and existing_r.get("rtype") == "festival" and rtype == "camp":
+                        continue
                     new_rides[date_key] = {
                         "id": ride_id,
                         "type": marker,
@@ -3563,7 +3566,7 @@ def _format_msk_reminder_dt(dt_val: Any) -> str:
     return f"{dt_msk.day} {_RU_MONTHS_GEN[dt_msk.month]} в {dt_msk.strftime('%H:%M')} МСК"
 
 
-async def build_user_reminders_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
+async def build_user_reminders_ui(session: ClientSession, user_id: int, back_to: str = "") -> Tuple[str, Dict[str, Any]]:
     """Экран «🔔 Мои напоминания» со списком активных напоминаний и отменой в 1 тап."""
     items = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
     if not items:
@@ -3576,13 +3579,21 @@ async def build_user_reminders_ui(session: ClientSession, user_id: int) -> Tuple
             "  <i>«Напомни в пятницу в 18:00 про заезд в Крылатском»</i>\n"
             "  <i>«Напомни завтра в 9:00 смазать цепь»</i>"
         )
+        nav_bottom = (
+            [
+                {"text": "⬅️ Назад к гонкам", "callback_data": "rc_open"},
+                {"text": "🏠 В меню", "callback_data": "nav_overview"},
+            ]
+            if back_to == "races"
+            else [
+                {"text": "⚡ Помощник", "callback_data": "ai_menu"},
+                {"text": "🏠 В меню", "callback_data": "nav_overview"},
+            ]
+        )
         markup = {
             "inline_keyboard": [
                 [{"text": "📅 Календарь заездов", "callback_data": f"nav_cal:{get_allowed_months()[0][0]}:{get_allowed_months()[0][1]}"}],
-                [
-                    {"text": "⚡ Помощник", "callback_data": "ai_menu"},
-                    {"text": "🏠 В меню", "callback_data": "nav_overview"},
-                ],
+                nav_bottom,
             ]
         }
         return text, markup
@@ -3596,13 +3607,20 @@ async def build_user_reminders_ui(session: ClientSession, user_id: int) -> Tuple
         ico = "🚴" if r.get("kind") == "ride" else "📌"
         lines.append(f"• {ico} <b>{html.escape(when_str)}</b>\n  {html.escape(r_title)}")
         short_btn = f"🗑 {when_str.split(' в ')[0]} • {r_title}"[:48]
-        kb_rows.append([{"text": short_btn, "callback_data": f"rem_list_del:{rid}"}])
+        del_cb = f"rem_list_del:{rid}:{back_to}" if back_to else f"rem_list_del:{rid}"
+        kb_rows.append([{"text": short_btn, "callback_data": del_cb}])
 
     lines.append("\n<i>Нажми на кнопку с корзиной ниже, чтобы отменить напоминание, или напиши новое прямо сюда в чат.</i>")
-    kb_rows.append([
-        {"text": "⚡ Помощник", "callback_data": "ai_menu"},
-        {"text": "🏠 В меню", "callback_data": "nav_overview"},
-    ])
+    if back_to == "races":
+        kb_rows.append([
+            {"text": "⬅️ Назад к гонкам", "callback_data": "rc_open"},
+            {"text": "🏠 В меню", "callback_data": "nav_overview"},
+        ])
+    else:
+        kb_rows.append([
+            {"text": "⚡ Помощник", "callback_data": "ai_menu"},
+            {"text": "🏠 В меню", "callback_data": "nav_overview"},
+        ])
     return "\n".join(lines), {"inline_keyboard": kb_rows}
 
 
@@ -6480,7 +6498,7 @@ async def build_races_list_ui(
         {"text": f"📍 {reg_lbl[:18]}", "callback_data": f"rc_reg:{region_filter}:{disc_filter}:{period_filter}"},
     ])
     kb_rows.append([
-        {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
+        {"text": "🔔 Мои напоминания", "callback_data": "rem_list:races"},
         {"text": "🏠 Меню", "callback_data": "nav_overview"},
     ])
     return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
@@ -6723,7 +6741,7 @@ def get_ride_ui(date_str: str):
     markup = {
         "inline_keyboard": [
             [{"text": "🚴 Занять слот на этот выезд", "callback_data": f"book_ride:{date_str}"}],
-            [{"text": "🔔 Напомнить о заезде (накануне в 19:00)", "callback_data": f"rem_ride:{date_str}"}],
+            [{"text": "🔔 Напомнить о заезде (выбрать время)", "callback_data": f"rem_ride:{date_str}"}],
             [
                 {"text": "🌤 Погода (🌴 Гагра)", "callback_data": "ai_wx:gagra"},
                 {"text": "⚡ Питание на заезд", "callback_data": "nt_start"},
@@ -10506,17 +10524,20 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             message_thread_id=thread_id,
         )
         return
-    elif data == "rem_list":
+    elif data == "rem_list" or data.startswith("rem_list:"):
+        back_to = data.split(":", 1)[1].strip() if ":" in data else ""
         await sb_ensure_subscriber(session, user)
-        t_rem, m_rem = await build_user_reminders_ui(session, user_id)
+        t_rem, m_rem = await build_user_reminders_ui(session, user_id, back_to=back_to)
         await edit_message(session, chat_id, msg_id, t_rem, m_rem)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
         return
     elif data.startswith("rem_list_del:"):
-        rid_s = data.split(":", 1)[1].strip()
+        parts_rd = data.split(":")
+        rid_s = parts_rd[1].strip() if len(parts_rd) > 1 else ""
+        back_to = parts_rd[2].strip() if len(parts_rd) > 2 else ""
         if rid_s.isdigit():
             await aggregator.sb_cancel_user_reminder(session, int(rid_s), user_id=user_id)
-        t_rem, m_rem = await build_user_reminders_ui(session, user_id)
+        t_rem, m_rem = await build_user_reminders_ui(session, user_id, back_to=back_to)
         await edit_message(session, chat_id, msg_id, t_rem, m_rem)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Напоминание отменено"})
         return
@@ -10541,6 +10562,57 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         return
     elif data.startswith("rem_ride:"):
         date_str = data.split(":", 1)[1].strip()
+        ride = RIDES_DATA.get(date_str)
+        if not ride:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заезд не найден в календаре.", "show_alert": True})
+            return
+        try:
+            d_ride = datetime.date.fromisoformat(date_str)
+        except Exception:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректная дата заезда.", "show_alert": True})
+            return
+
+        now_msk = datetime.datetime.now(MSK_TZ)
+        days_left = (d_ride - now_msk.date()).days
+        if days_left < 0:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Этот заезд уже прошёл.", "show_alert": True})
+            return
+
+        kb_pick: List[List[Dict[str, Any]]] = [
+            [
+                {"text": "🌅 Накануне 09:00", "callback_data": f"rem_ride_set:{date_str}:1:9"},
+                {"text": "☀️ Накануне 13:00", "callback_data": f"rem_ride_set:{date_str}:1:13"},
+            ],
+            [
+                {"text": "🌆 Накануне 19:00", "callback_data": f"rem_ride_set:{date_str}:1:19"},
+            ],
+        ]
+        extra_row: List[Dict[str, Any]] = []
+        if days_left > 3:
+            extra_row.append({"text": "📅 За 3 дня (19:00)", "callback_data": f"rem_ride_set:{date_str}:3:19"})
+        if days_left > 7:
+            extra_row.append({"text": "📅 За 7 дней (10:00)", "callback_data": f"rem_ride_set:{date_str}:7:10"})
+        if extra_row:
+            kb_pick.append(extra_row)
+        kb_pick.append([{"text": "🔙 Назад к заезду", "callback_data": f"view_ride:{date_str}"}])
+
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🔔 <b>Когда напомнить о заезде?</b>\n\n"
+            f"🚴 <b>{html.escape(ride.get('title') or '')}</b>\n"
+            f"📅 Дата: <b>{html.escape(ride.get('date_display') or date_str)}</b>\n\n"
+            "<i>Выбери удобное время по МСК:</i>",
+            {"inline_keyboard": kb_pick},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+    elif data.startswith("rem_ride_set:"):
+        parts_rs = data.split(":")
+        date_str = parts_rs[1].strip() if len(parts_rs) > 1 else ""
+        days_before = int(parts_rs[2]) if len(parts_rs) > 2 and parts_rs[2].isdigit() else 1
+        rem_hour = int(parts_rs[3]) if len(parts_rs) > 3 and parts_rs[3].isdigit() else 19
         await sb_ensure_subscriber(session, user)
         ride = RIDES_DATA.get(date_str)
         if not ride:
@@ -10553,8 +10625,8 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             return
 
         now_msk = datetime.datetime.now(MSK_TZ)
-        d_prev = d_ride - datetime.timedelta(days=1)
-        target_msk = datetime.datetime(d_prev.year, d_prev.month, d_prev.day, 19, 0, tzinfo=MSK_TZ)
+        d_target = d_ride - datetime.timedelta(days=days_before)
+        target_msk = datetime.datetime(d_target.year, d_target.month, d_target.day, rem_hour, 0, tzinfo=MSK_TZ)
         if target_msk <= now_msk:
             if d_ride > now_msk.date():
                 target_msk = datetime.datetime(d_ride.year, d_ride.month, d_ride.day, 7, 30, tzinfo=MSK_TZ)
@@ -10564,18 +10636,11 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
                 await tg_request(
                     session,
                     "answerCallbackQuery",
-                    {"callback_query_id": cb_id, "text": "Этот заезд уже начался или прошёл.", "show_alert": True},
+                    {"callback_query_id": cb_id, "text": "Выбранное время уже прошло — выбери другой вариант.", "show_alert": True},
                 )
                 return
 
         active_rems = await aggregator.sb_list_user_reminders(session, user_id, status="pending", limit=20)
-        if any((r.get("ride_date") or "") == date_str for r in active_rems):
-            await tg_request(
-                session,
-                "answerCallbackQuery",
-                {"callback_query_id": cb_id, "text": "Напоминание на этот заезд уже стоит! Посмотреть: «🔔 Мои напоминания».", "show_alert": True},
-            )
-            return
         if user_id != ADMIN_ID and len(active_rems) >= USER_REMINDERS_MAX_ACTIVE:
             await tg_request(
                 session,
@@ -10609,22 +10674,23 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             "answerCallbackQuery",
             {"callback_query_id": cb_id, "text": f"🔔 Напомню {when_lbl}!", "show_alert": False},
         )
-        await send_message(
+        await edit_message(
             session,
             chat_id,
+            msg_id,
             f"🔔 <b>Напоминание о заезде установлено!</b>\n\n"
             f"• Заезд: <b>{html.escape(r_title)}</b>\n"
             f"• Когда: <b>{html.escape(when_lbl)}</b>\n\n"
             "Пришлю в личку сводку, погоду и кнопку расчёта питания.",
-            reply_markup={
+            {
                 "inline_keyboard": [
                     [
                         {"text": "🗑 Отменить", "callback_data": f"rem_del:{saved_rem['id']}"},
                         {"text": "🔔 Мои напоминания", "callback_data": "rem_list"},
-                    ]
+                    ],
+                    [{"text": "🔙 Назад к заезду", "callback_data": f"view_ride:{date_str}"}],
                 ]
             },
-            message_thread_id=thread_id,
         )
         return
     elif user_id == ADMIN_ID and data == "mem_home":
