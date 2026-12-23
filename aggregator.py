@@ -16,7 +16,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip()
+GEMINI_AGGREGATOR_MODEL = os.getenv("GEMINI_AGGREGATOR_MODEL", "gemini-3.5-flash-lite").strip()
+GEMINI_AGGREGATOR_FALLBACK = os.getenv("GEMINI_AGGREGATOR_FALLBACK", "gemini-3.1-flash-lite").strip()
 
 REGIONAL_TOPICS = {"local_clubs", "deals", "deals_urgent"}
 VALID_REGION_CODES = {"sochi_abhazia", "msk", "spb", "krasnodar", "other", "all"}
@@ -829,6 +831,40 @@ async def fetch_rss_posts(
 _GEMINI_LOCK = asyncio.Lock()
 _GEMINI_LAST_CALL_TS: float = 0.0
 _GEMINI_MIN_INTERVAL_SEC: float = 4.5
+_GEMINI_QUOTA_COOLDOWN: Dict[str, float] = {}
+_GEMINI_QUOTA_COOLDOWN_SEC: float = 3600.0
+
+
+def _get_aggregator_models_chain() -> List[str]:
+    """Каскад моделей для агрегатора и склейки черновиков (1 000 RPD на flash-lite, не трогает квоту консьержа)."""
+    m1 = os.getenv("GEMINI_AGGREGATOR_MODEL", GEMINI_AGGREGATOR_MODEL).strip() or "gemini-3.5-flash-lite"
+    m2 = os.getenv("GEMINI_AGGREGATOR_FALLBACK", GEMINI_AGGREGATOR_FALLBACK).strip() or "gemini-3.1-flash-lite"
+    chain: List[str] = []
+    for m in (m1, m2):
+        if m and m.lower() != "gemini-2.5-flash" and m not in chain:
+            chain.append(m)
+    return chain or ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+
+
+def _get_concierge_models_chain(primary_override: str = "") -> List[str]:
+    """Каскад моделей для консьержа: helium -> 3.8-flash -> 3.5-flash-lite -> 3.1-flash-lite."""
+    m1 = (primary_override or os.getenv("GEMINI_MODEL", GEMINI_MODEL)).strip() or "gemini-helium"
+    m2 = os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip() or "gemini-3.8-flash"
+    agg_chain = _get_aggregator_models_chain()
+    chain: List[str] = []
+    for m in (m1, m2, *agg_chain):
+        if m and m.lower() != "gemini-2.5-flash" and m not in chain:
+            chain.append(m)
+    return chain
+
+
+def _filter_cooldown_models(models_chain: List[str]) -> List[str]:
+    """Пропускает модели на активном кулдауне 429-квоты; если все на кулдауне — возвращает последнюю доступную."""
+    now_m = time.monotonic()
+    active = [m for m in models_chain if _GEMINI_QUOTA_COOLDOWN.get(m, 0.0) <= now_m]
+    if active:
+        return active
+    return sorted(models_chain, key=lambda m: _GEMINI_QUOTA_COOLDOWN.get(m, 0.0))
 
 
 async def list_available_gemini_models(session: ClientSession) -> Tuple[List[str], Optional[str]]:
@@ -866,16 +902,15 @@ async def _call_gemini_text(
     payload: Dict[str, Any],
     timeout: int = 45,
     err_prefix: str = "Gemini API",
+    models_override: Optional[List[str]] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Единый вызов Gemini API с ретраями 503/429 на основной модели и безопасным переключением на GEMINI_FALLBACK_MODEL."""
+    """Единый вызов Gemini API с каскадом моделей, мгновенным пропуском 429-квоты (кулдаун 60 мин) и ретраями 503."""
     global _GEMINI_LAST_CALL_TS
-    primary_model = (model or "").strip() or "gemini-3-flash-preview"
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip()
-    if fallback_model.lower() == "gemini-2.5-flash":
-        fallback_model = ""
-    models_chain: List[str] = [primary_model]
-    if fallback_model and fallback_model not in models_chain:
-        models_chain.append(fallback_model)
+    if models_override:
+        raw_chain = [m.strip() for m in models_override if m and m.strip() and m.strip().lower() != "gemini-2.5-flash"]
+    else:
+        raw_chain = _get_concierge_models_chain(model)
+    models_chain = _filter_cooldown_models(raw_chain)
 
     last_err = f"{err_prefix}: превышено число попыток"
     for m_idx, cur_model in enumerate(models_chain):
@@ -886,7 +921,7 @@ async def _call_gemini_text(
         gen_cfg = dict(req_payload.get("generationConfig") or {})
         req_payload["generationConfig"] = gen_cfg
 
-        max_attempts = 2 if has_fallback else 3
+        max_attempts = 1 if has_fallback else 2
         for attempt in range(max_attempts):
             async with _GEMINI_LOCK:
                 now_mono = time.monotonic()
@@ -910,18 +945,31 @@ async def _call_gemini_text(
                     if resp.status in (429, 503, 502, 504):
                         err_txt = await resp.text()
                         last_err = f"{err_prefix} ({cur_model}) {resp.status}: {err_txt[:220]}"
+                        is_quota_exhausted = (
+                            resp.status == 429
+                            and ("exceeded your current quota" in err_txt.lower() or "resource_exhausted" in err_txt.lower())
+                        )
+                        if is_quota_exhausted:
+                            _GEMINI_QUOTA_COOLDOWN[cur_model] = time.monotonic() + _GEMINI_QUOTA_COOLDOWN_SEC
+                            if has_fallback:
+                                logging.warning(
+                                    f"{err_prefix}: {cur_model} исчерпал квоту (429), ставлю кулдаун 60 мин и "
+                                    f"мгновенно переключаюсь на {models_chain[m_idx + 1]}"
+                                )
+                                break
+                            return None, last_err
                         if attempt < max_attempts - 1:
                             if resp.status == 429:
                                 retry_hdr = (resp.headers.get("Retry-After") or "").strip()
-                                delay = float(retry_hdr) if retry_hdr.isdigit() else (12.0 * (attempt + 1))
+                                delay = float(retry_hdr) if retry_hdr.isdigit() else 10.0
                             else:
-                                delay = 5.0 if attempt == 0 else 12.0
+                                delay = 5.0
                             logging.warning(f"{err_prefix} ({cur_model}) HTTP {resp.status}, retry {attempt + 1}/{max_attempts - 1} after {delay}s")
-                            await asyncio.sleep(min(delay, 40.0))
+                            await asyncio.sleep(min(delay, 25.0))
                             continue
                         if has_fallback:
                             logging.warning(
-                                f"{err_prefix}: {cur_model} исчерпал попытки ({resp.status}), "
+                                f"{err_prefix}: {cur_model} вернул HTTP {resp.status}, "
                                 f"переключаюсь на запасную модель {models_chain[m_idx + 1]}"
                             )
                             break
@@ -1019,9 +1067,12 @@ async def _call_gemini_json_with_retry(
     payload: Dict[str, Any],
     timeout: int = 50,
     err_prefix: str = "Gemini API",
+    models_override: Optional[List[str]] = None,
 ) -> Tuple[Optional[dict], Optional[str]]:
-    """Вызывает Gemini и разбирает JSON; при битом JSON автоматически повторяет 1 раз на запасной модели."""
-    raw_json, err = await _call_gemini_text(session, api_key, model, payload, timeout=timeout, err_prefix=err_prefix)
+    """Вызывает Gemini и разбирает JSON; при битом JSON автоматически повторяет 1 раз на следующей модели цепочки."""
+    raw_json, err = await _call_gemini_text(
+        session, api_key, model, payload, timeout=timeout, err_prefix=err_prefix, models_override=models_override
+    )
     if err or not raw_json:
         return None, err or "Пустой ответ от Gemini."
 
@@ -1029,14 +1080,19 @@ async def _call_gemini_json_with_retry(
     if parsed is not None:
         return parsed, None
 
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL).strip()
-    if fallback_model.lower() == "gemini-2.5-flash":
-        fallback_model = ""
-    primary_clean = (model or "").strip()
+    chain = models_override if models_override else _get_concierge_models_chain(model)
+    fallback_model = chain[1] if len(chain) > 1 else ""
+    primary_clean = (chain[0] if chain else model or "").strip()
     if fallback_model and fallback_model != primary_clean:
         logging.warning(f"{err_prefix}: битый JSON от {primary_clean} ({parse_err}), повторяю на {fallback_model}")
         raw_fb, err_fb = await _call_gemini_text(
-            session, api_key, fallback_model, payload, timeout=timeout, err_prefix=f"{err_prefix} [JSON-retry]"
+            session,
+            api_key,
+            fallback_model,
+            payload,
+            timeout=timeout,
+            err_prefix=f"{err_prefix} [JSON-retry]",
+            models_override=chain[1:],
         )
         if not err_fb and raw_fb:
             parsed_fb, parse_err_fb = _safe_parse_json(raw_fb)
@@ -1145,7 +1201,7 @@ async def generate_digest_with_gemini(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.5, "maxOutputTokens": 1200},
     }
-    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini API")
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=40, err_prefix="Gemini API", models_override=_get_aggregator_models_chain())
     if err or not out_text:
         return None, err
     out_text = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n"))
@@ -1347,7 +1403,7 @@ async def generate_multi_topic_drafts_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    parsed, err = await _call_gemini_json_with_retry(session, api_key, model, payload, timeout=50, err_prefix="Gemini API")
+    parsed, err = await _call_gemini_json_with_retry(session, api_key, model, payload, timeout=50, err_prefix="Gemini API", models_override=_get_aggregator_models_chain())
     if err or not isinstance(parsed, dict):
         return {}, [], err or "Gemini вернул не JSON-объект."
 
@@ -1456,7 +1512,7 @@ async def generate_regional_split_and_events(
         },
     }
     parsed, err = await _call_gemini_json_with_retry(
-        session, api_key, model, payload, timeout=45, err_prefix="Gemini Regional/Events"
+        session, api_key, model, payload, timeout=45, err_prefix="Gemini Regional/Events", models_override=_get_aggregator_models_chain()
     )
     if err or not isinstance(parsed, dict):
         return {}, [], err or "Некорректный JSON."
@@ -1516,7 +1572,7 @@ async def merge_drafts_with_gemini(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1400},
     }
-    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini merge API")
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini merge API", models_override=_get_aggregator_models_chain())
     if err or not out_text:
         return None, err
     out_text = _deduplicate_urls_in_digest(re.sub(r"\*\*(.*?)\*\*", r"\1", out_text).replace("\\n", "\n"))
@@ -1928,7 +1984,7 @@ async def blend_tech_digest_with_liferidelife(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.5, "maxOutputTokens": 1400},
     }
-    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini API")
+    out_text, err = await _call_gemini_text(session, api_key, model, payload, timeout=45, err_prefix="Gemini API", models_override=_get_aggregator_models_chain())
     if err or not out_text:
         info["error"] = err or "Gemini вернул пустой ответ."
         return None, info
@@ -2679,7 +2735,7 @@ async def answer_concierge_question(
             continue
         seen_r.add(sig)
         rid = str(r.get("id") or "").strip()
-        r_link = f"https://t.me/AbhazBand_bot?startapp=ride_{rid}" if rid else "https://t.me/AbhazBand_bot?startapp=calendar"
+        r_link = (f"https://t.me/AbhazBand_bot?startapp={rid}" if rid.startswith("ride_") else f"https://t.me/AbhazBand_bot?startapp=ride_{rid}") if rid else "https://t.me/AbhazBand_bot?startapp=calendar"
         line_r = f"- {r.get('date_display') or dk} [Абхазия]: {r.get('title')} ({r.get('rtype')}) — {(r.get('desc') or '')[:180]} | ссылка: {r_link}"
         if r.get("rtype") == "festival":
             upcoming_festivals.append(line_r)
@@ -2691,7 +2747,7 @@ async def answer_concierge_question(
     # 2. Кемпы Abhaz Band (Абхазия)
     camps_lines = [
         f"- {c.get('title')} ({c.get('dates')}) [Абхазия]: {(c.get('desc') or '')[:180]} | ссылка: "
-        + (f"https://t.me/AbhazBand_bot?startapp=camp_{str(c.get('id')).strip()}" if c.get("id") else "https://t.me/AbhazBand_bot?startapp=camps")
+        + ((f"https://t.me/AbhazBand_bot?startapp={str(c.get('id')).strip()}" if str(c.get('id')).strip().startswith("camp_") else f"https://t.me/AbhazBand_bot?startapp=camp_{str(c.get('id')).strip()}") if c.get("id") else "https://t.me/AbhazBand_bot?startapp=camps")
         for c in (camps_data or [])[:12]
     ]
     camps_blob = "\n".join(camps_lines) if camps_lines else "Список кэмпов загружается."
