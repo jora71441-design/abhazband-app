@@ -6515,9 +6515,11 @@ def _collect_combined_races(
         ev_disc = (ev.get("discipline") or "all").strip().lower()
         if ev_disc in ("online", "hidden"):
             continue
-        if any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl", "велокросс", "циклокросс")):
+        if any(w in blob_low for w in ("мтб", "mtb", "хсс", "xcc", "xco", "xcm", "кросс-кантри", "шорт-трек", "шорт трек")):
+            ev_disc = "mtb"
+        elif any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl", "велокросс", "циклокросс")):
             ev_disc = "gravel"
-        elif any(w in blob_low for w in ("трек", "велотрек")):
+        elif re.search(r"(?<![а-яё-])(?:велотрек|трек)(?![а-яё])", blob_low):
             ev_disc = "road"
 
         if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
@@ -6628,12 +6630,15 @@ def _shorten_race_title(title: str) -> str:
     t = re.sub(r"Весенние\s+выходные\s+велокросса", "ВВВ", t, flags=re.IGNORECASE)
     t = re.sub(r"Зимнее\s+путешествие\s+к\s+истоку.*", "Зимний марафон", t, flags=re.IGNORECASE)
     t = re.sub(r"Новогодний\s+немарафон.*", "Новогодний немарафон", t, flags=re.IGNORECASE)
-    if " — " in t:
-        left = t.split(" — ", 1)[0].strip()
-        if len(left) >= 4:
-            t = left
+    t = re.sub(r"\bвеломарафон\b", "марафон", t, flags=re.IGNORECASE)
+    t = re.sub(r"\bВечернее\s+", "Веч. ", t, flags=re.IGNORECASE)
     t = re.sub(r"^(?:Зимний|Летний|Весенний|Осенний)\s+Кубок\s+", "", t, flags=re.IGNORECASE)
     t = re.sub(r"^Любительский\s+чемпионат\s+", "Чемп. ", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s*[-—]\s*(\d{2,4})\s*км\b", r" \1", t, flags=re.IGNORECASE)
+    if " — " in t:
+        left, right = t.split(" — ", 1)
+        if len(left.strip()) >= 12 and not re.search(r"\d{3}", right):
+            t = left.strip()
     t = re.sub(r"\s{2,}", " ", t).strip(" ,.-—")
     return t
 
@@ -6674,10 +6679,13 @@ async def build_races_list_ui(
             d_short = _format_race_short_date(rc["date_display"], rc.get("event_date", ""))
             t_short = _shorten_race_title(rc["title"])
             city_lbl = _extract_race_city(rc)
-            city_suffix = f". {city_lbl}" if (city_lbl and city_lbl.lower() not in t_short.lower()) else ""
-            max_t_len = max(10, 35 - len(d_short) - len(city_suffix))
+            city_suffix = f" · {city_lbl}" if (city_lbl and city_lbl.lower() not in t_short.lower()) else ""
+            max_t_len = max(12, 34 - len(d_short) - len(city_suffix))
             if len(t_short) > max_t_len:
-                t_short = t_short[: max_t_len - 1].rstrip(" .,-") + "…"
+                cut = t_short[: max_t_len - 1]
+                if " " in cut and len(cut.rsplit(" ", 1)[0]) >= 8:
+                    cut = cut.rsplit(" ", 1)[0]
+                t_short = cut.rstrip(" .,-—") + "…"
             btn_lbl = f"{rc['badge']} {d_short} • {t_short}{city_suffix}"
             kb_rows.append([
                 {"text": btn_lbl, "callback_data": f"rc_view:{rc['key']}:{region_filter}:{disc_filter}:{period_filter}:{cur_page}"}
@@ -6856,10 +6864,14 @@ async def build_race_card_ui(
 
     # Уточняем дисциплину и подтип для шапки (Трек / Велокросс)
     disc_subtype = ""
-    if any(w in full_blob_low for w in ("велокросс", "циклокросс")):
+    if any(w in full_blob_low for w in ("мтб", "mtb", "хсс", "xcc", "xco", "xcm", "кросс-кантри", "шорт-трек", "шорт трек")):
+        disc = "mtb"
+        if any(w in full_blob_low for w in ("шорт-трек", "шорт трек", "хсс", "xcc")):
+            disc_subtype = "Шорт-трек"
+    elif any(w in full_blob_low for w in ("велокросс", "циклокросс")):
         disc = "gravel"
         disc_subtype = "Велокросс"
-    elif any(w in full_blob_low for w in ("трек", "велотрек", "track")):
+    elif re.search(r"(?<![а-яё-])(?:велотрек|трек|track)(?![а-яё])", full_blob_low):
         disc = "road"
         disc_subtype = "Трек"
     elif any(w in full_blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
@@ -6914,6 +6926,10 @@ async def build_race_card_ui(
     else:
         lines.append(f"🏷 <b>Организатор:</b> {html.escape(real_org or src_label)}")
     if clean_summary:
+        if len(clean_summary) >= 220 and clean_summary[-1] not in '.!?»"':
+            last_end = max(clean_summary.rfind(". "), clean_summary.rfind("! "), clean_summary.rfind("? "))
+            if last_end >= 80:
+                clean_summary = clean_summary[: last_end + 1].strip()
         lines.append(f"\n{html.escape(clean_summary)}")
     if src_url:
         lines.append(f"\n🔗 <a href=\"{html.escape(src_url, quote=True)}\">Открыть детали / регистрацию</a>")
@@ -8081,14 +8097,14 @@ async def handle_text(session: ClientSession, message: dict):
                 return
 
         if text.startswith("/sync_races"):
-            await send_message(session, chat_id, "⏳ Синхронизирую официальные календари (CyclingRace, Горизонт, ФВСР)...", message_thread_id=thread_id)
+            await send_message(session, chat_id, "⏳ Синхронизирую официальные календари (CyclingRace, Горизонт)...", message_thread_id=thread_id)
             s_ok, s_cnt, s_errs = await aggregator.sync_official_race_calendars(session)
             err_blk = ("\n⚠️ Замечания:\n" + "\n".join(f"• {html.escape(e)}" for e in s_errs)) if s_errs else ""
             await send_message(
                 session,
                 chat_id,
                 f"🏁 <b>Синхронизация календарей организаторов завершена!</b>\n"
-                f"• Источников обновлено: <b>{s_ok}/3</b>\n"
+                f"• Источников обновлено: <b>{s_ok}/2</b>\n"
                 f"• Загружено/обновлено стартов: <b>{s_cnt}</b>{err_blk}",
                 reply_markup={"inline_keyboard": [[{"text": "🏁 Открыть Гонки и старты", "callback_data": "rc_open"}]]},
                 message_thread_id=thread_id,
