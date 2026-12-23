@@ -6289,8 +6289,19 @@ _OFFICIAL_ORGANIZER_CHANNELS = {
 }
 
 
+def _extract_day_or_stage_num(title_low: str) -> Optional[str]:
+    """Извлекает номер дня/этапа из названия ('1-й день', 'день 2', '2 этап'), чтобы не склеивать 2-дневки."""
+    m = re.search(r"(\d+)\s*(?:-?[йяе]?\s*)?(?:день|этап|тур|заезд)", title_low)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"(?:день|этап|тур)\s*#?\s*(\d+)", title_low)
+    if m2:
+        return m2.group(1)
+    return None
+
+
 def _is_same_race_event(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    """Проверяет, описывают ли две записи одну и ту же гонку (та же дата, или ±1 день при точном якоре)."""
+    """Проверяет, описывают ли две записи одну и ту же гонку (без склейки 2-дневок и разных этапов)."""
     da = str(a.get("event_date") or "")[:10]
     db = str(b.get("event_date") or "")[:10]
     if not da or not db:
@@ -6304,6 +6315,24 @@ def _is_same_race_event(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
     ta_low = (a.get("title") or "").lower()
     tb_low = (b.get("title") or "").lower()
+
+    # Разные номера дней/этапов (например, 1-й день vs 2-й день) никогда не склеиваем
+    num_a = _extract_day_or_stage_num(ta_low)
+    num_b = _extract_day_or_stage_num(tb_low)
+    if num_a and num_b and num_a != num_b:
+        return False
+
+    # Сдвиг на ±1 день разрешён ТОЛЬКО между разными источниками (например, официал перекрывает .ics)
+    if day_diff > 0:
+        ch_a = (a.get("source_ch") or "").strip().lower()
+        ch_b = (b.get("source_ch") or "").strip().lower()
+        if ch_a and ch_b and ch_a == ch_b:
+            return False
+        tier_a = int(a.get("source_tier", 2))
+        tier_b = int(b.get("source_tier", 2))
+        if tier_a == tier_b:
+            return False
+
     na = re.sub(r"[^a-zа-яё0-9]+", "", ta_low)
     nb = re.sub(r"[^a-zа-яё0-9]+", "", tb_low)
     if na and nb and (na[:18] == nb[:18] or (len(na) >= 8 and na in nb) or (len(nb) >= 8 and nb in na)):
@@ -6313,7 +6342,6 @@ def _is_same_race_event(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         if stem in ta_low and stem in tb_low:
             return True
 
-    # Для сдвига на ±1 день требуем совпадения якоря или точного названия выше
     if day_diff > 0:
         return False
 
@@ -6484,7 +6512,7 @@ def _collect_combined_races(
             continue
 
         ev_disc = (ev.get("discipline") or "all").strip().lower()
-        if ev_disc == "online":
+        if ev_disc in ("online", "hidden"):
             continue
         if any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl", "велокросс", "циклокросс")):
             ev_disc = "gravel"
@@ -6533,6 +6561,8 @@ def _collect_combined_races(
             "discipline": ev_disc,
             "summary": summary_clean,
             "source_url": src_url,
+            "source_ch": src_ch,
+            "source_tier": _source_rank(ev)[0],
             "source_label": "FATRACING" if (is_fat_feed or is_fat_own) else (f"@{src_ch}" if src_ch else "Календарь"),
         }
 
@@ -6761,6 +6791,7 @@ async def build_race_card_ui(
     back_disc: str,
     back_period: str,
     back_page: int,
+    is_admin: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
     back_cb = f"rc_list:{back_reg}:{back_disc}:{back_period}:{back_page}"
     title = ""
@@ -6905,6 +6936,8 @@ async def build_race_card_ui(
         {"text": "⚡ Питание на гонку", "callback_data": "nt_start"},
         {"text": "🤝 Найти компаньона", "callback_data": f"bd_board:{region if region in REGION_LABELS else 'sochi_abhazia'}"},
     ])
+    if is_admin and race_key.startswith("ev_"):
+        kb_rows.append([{"text": "🙈 Скрыть из гонок (Админ)", "callback_data": f"rc_hide:{race_key}:{back_reg}:{back_disc}:{back_period}:{back_page}"}])
     kb_rows.append([{"text": "⬅️ К списку гонок", "callback_data": back_cb}])
     return "\n".join(lines)[:4000], {"inline_keyboard": kb_rows}
 
@@ -9523,9 +9556,38 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         b_disc = parts_rc[3] if len(parts_rc) > 3 else "all"
         b_per = parts_rc[4] if len(parts_rc) > 4 else "year"
         b_pg = int(parts_rc[5]) if len(parts_rc) > 5 and parts_rc[5].isdigit() else 0
-        t_c, m_c = await build_race_card_ui(session, r_key, b_reg, b_disc, b_per, b_pg)
+        t_c, m_c = await build_race_card_ui(session, r_key, b_reg, b_disc, b_per, b_pg, is_admin=(user_id == ADMIN_ID))
         await edit_message(session, chat_id, msg_id, t_c, m_c)
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return
+
+    if data.startswith("rc_hide:") and user_id == ADMIN_ID:
+        parts_rc = data.split(":")
+        r_key = parts_rc[1] if len(parts_rc) > 1 else ""
+        b_reg = parts_rc[2] if len(parts_rc) > 2 else "all"
+        b_disc = parts_rc[3] if len(parts_rc) > 3 else "all"
+        b_per = parts_rc[4] if len(parts_rc) > 4 else "year"
+        b_pg = int(parts_rc[5]) if len(parts_rc) > 5 and parts_rc[5].isdigit() else 0
+        hidden_ok = False
+        if r_key.startswith("ev_") and r_key[3:].isdigit() and SUPABASE_URL and SUPABASE_SERVICE_KEY:
+            eid = int(r_key[3:])
+            try:
+                async with session.patch(
+                    f"{SUPABASE_URL}/rest/v1/events_index?id=eq.{eid}",
+                    headers=_sb_headers(),
+                    json={"discipline": "hidden"},
+                    timeout=15,
+                ) as resp_h:
+                    hidden_ok = resp_h.status in (200, 204)
+            except Exception as exc_h:
+                logging.warning(f"rc_hide error ({eid}): {exc_h}")
+        t_rc, m_rc = await build_races_list_ui(session, user_id, region_filter=b_reg, disc_filter=b_disc, period_filter=b_per, page=b_pg)
+        await edit_message(session, chat_id, msg_id, t_rc, m_rc)
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "🙈 Событие скрыто из гонок" if hidden_ok else "⚠️ Не удалось скрыть событие"},
+        )
         return
 
     if data.startswith("rc_rem:"):
