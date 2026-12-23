@@ -6168,9 +6168,11 @@ def _collect_combined_races(
         rtype = (r.get("rtype") or "").lower()
         t_low = (r.get("title") or "").lower()
         rid = str(r.get("id") or "").strip()
+        if rtype == "camp" or any(k in t_low for k in ("кэмп", "кемп", "camp", "dourtour", "dour tour")):
+            continue
         is_race_or_fest = (
             rtype == "festival"
-            or any(k in t_low for k in ("hill climb", "velorun", "dourtour", "dour tour", "гонк"))
+            or any(k in t_low for k in ("hill climb", "velorun", "гонк"))
         )
         if not is_race_or_fest:
             continue
@@ -6247,6 +6249,14 @@ def _collect_combined_races(
         summary_clean = (ev.get("summary") or "").strip()
         t_low = title_clean.lower()
         blob_low = f"{t_low} {summary_clean.lower()}"
+        _GLOBAL_EXCLUDE_WORDS = (
+            "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
+            "велокульт", "выставк", "экспо", "expo",
+            "онлайн", "online", "zwift", "wattattack", "rouvy", "mywhoosh",
+        )
+        if any(w in t_low for w in _GLOBAL_EXCLUDE_WORDS):
+            continue
+
         is_fat = ("fatracing" in src_ch) or ("fatracing" in src_url.lower()) or ("fatracing" in t_low)
 
         if not is_fat:
@@ -6427,16 +6437,41 @@ async def build_race_card_ui(
     else:
         return "⚠️ Событие не найдено.", {"inline_keyboard": [[{"text": "⬅️ К гонкам", "callback_data": back_cb}]]}
 
+    real_org = ""
+    clean_summary = summary
+    if summary:
+        m_org = re.search(
+            r"Организатор:\s*([^\n]+?)(?=\s+(?:Тип|Подробнее|Календарь|Регистрация|Сайт):|$)",
+            summary,
+            flags=re.IGNORECASE,
+        )
+        if m_org:
+            real_org = m_org.group(1).strip(" .;,—-")
+        clean_summary = re.sub(
+            r"(?:Календарь организатора:\s*)?Организатор:\s*[^\n]+?(?=\s+(?:Тип|Подробнее):|$)",
+            "",
+            clean_summary,
+            flags=re.IGNORECASE,
+        )
+        clean_summary = re.sub(r"\s*Тип:\s*[^\n]+?(?=\s+Подробнее:|$)", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"\s*Подробнее:\s*$", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"\s*Календарь организатора:\s*$", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"[ \t]{2,}", " ", clean_summary).strip(" —-")
+
     reg_lbl = REGION_LABELS.get(region, "🌍 Вся РФ")
     d_em, d_lbl = RACES_DISC_META.get(disc, ("🏁", "Все"))
     lines = [
         f"🏁 <b>{html.escape(title)}</b>",
         f"📅 <b>Дата:</b> {html.escape(date_disp)}",
         f"📍 <b>Регион:</b> {html.escape(reg_lbl)} • {d_em} {html.escape(d_lbl)}",
-        f"🏷 <b>Организатор:</b> {html.escape(src_label)}",
     ]
-    if summary:
-        lines.append(f"\n{html.escape(summary)}")
+    if real_org:
+        lines.append(f"🏷 <b>Организатор:</b> {html.escape(real_org)}")
+        lines.append(f"📡 <b>Источник:</b> {html.escape(src_label)}")
+    else:
+        lines.append(f"🏷 <b>Организатор:</b> {html.escape(src_label)}")
+    if clean_summary:
+        lines.append(f"\n{html.escape(clean_summary)}")
     if src_url:
         lines.append(f"\n🔗 <a href=\"{html.escape(src_url, quote=True)}\">Открыть детали / регистрацию</a>")
 
