@@ -6522,6 +6522,8 @@ def _collect_combined_races(
 
         if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
             continue
+        if aggregator._is_date_only_title(title_clean):
+            continue
         if any(w in blob_low for w in ("велотур", "беговой трейл", "беговая ультра", "трейлраннинг", "edge ultra", "edge-ultra")):
             continue
         if any(w in blob_low for w in _GLOBAL_EXCLUDE_ONLINE):
@@ -6673,7 +6675,7 @@ async def build_races_list_ui(
             t_short = _shorten_race_title(rc["title"])
             city_lbl = _extract_race_city(rc)
             city_suffix = f". {city_lbl}" if (city_lbl and city_lbl.lower() not in t_short.lower()) else ""
-            max_t_len = max(12, 42 - len(d_short) - len(city_suffix))
+            max_t_len = max(10, 35 - len(d_short) - len(city_suffix))
             if len(t_short) > max_t_len:
                 t_short = t_short[: max_t_len - 1].rstrip(" .,-") + "…"
             btn_lbl = f"{rc['badge']} {d_short} • {t_short}{city_suffix}"
