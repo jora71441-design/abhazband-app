@@ -848,7 +848,7 @@ def _ical_unescape(val: str) -> str:
 
 
 def _infer_ical_discipline(text_low: str) -> str:
-    if any(w in text_low for w in ("гравел", "гравий", "gravel", "cx", "циклокросс", "офф-роуд", "off-road", "байкпакинг", "бревет")):
+    if any(w in text_low for w in ("гравел", "гревел", "гравий", "gravel", "grvl", "cx", "циклокросс", "офф-роуд", "off-road", "байкпакинг", "бревет")):
         return "gravel"
     if any(w in text_low for w in ("мтб", "mtb", "кантри", "xc", "xco", "xcm", "трейл", "эндуро")):
         return "mtb"
