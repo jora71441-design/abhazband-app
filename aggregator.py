@@ -980,8 +980,290 @@ async def fetch_ical_events(
         return [], f"Ошибка чтения iCal: {exc}"
 
 
+_OFFICIAL_MONTH_MAP: Dict[str, int] = {
+    "янв": 1, "фев": 2, "мар": 3, "апр": 4, "мая": 5, "май": 5,
+    "июн": 6, "июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
+}
+_OFFICIAL_MONTH_GEN = [
+    "", "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+]
+
+
+def _clean_html_plain(raw: str) -> str:
+    s = re.sub(r"<script[^>]*>.*?</script>", " ", raw or "", flags=re.DOTALL | re.IGNORECASE)
+    s = re.sub(r"<style[^>]*>.*?</style>", " ", s, flags=re.DOTALL | re.IGNORECASE)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html.unescape(s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _parse_ru_date_any(text: str, default_year: int = 2027) -> Tuple[Optional[str], str]:
+    """Парсит русскую дату ('23 мая 2027', '16 - 23 мая', '4 янв.', '27-29 августа 2027') -> (YYYY-MM-DD, display)."""
+    s = (text or "").strip()
+    if not s:
+        return None, ""
+    m_yr = re.search(r"\b(202[6-9])\b", s)
+    yr = int(m_yr.group(1)) if m_yr else default_year
+    m = re.search(
+        r"(\d{1,2})\s*(?:[–\-—]\s*(\d{1,2})\s*)?"
+        r"(январ[яь]?|янв\.?|феврал[яь]?|фев\.?|март[а]?|мар\.?|апрел[яь]?|апр\.?|ма[яй]|"
+        r"июн[яь]?|июн\.?|июл[яь]?|июл\.?|август[а]?|авг\.?|сентябр[яь]?|сен\.?|октябр[яь]?|окт\.?|"
+        r"ноябр[яь]?|ноя\.?|декабр[яь]?|дек\.?)",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None, ""
+    d1 = int(m.group(1))
+    d2 = int(m.group(2)) if m.group(2) else None
+    mon_raw = m.group(3).lower().rstrip(".")
+    mon = _OFFICIAL_MONTH_MAP.get(mon_raw[:3])
+    if not mon:
+        return None, ""
+    try:
+        dt = datetime.date(yr, mon, d1)
+    except ValueError:
+        return None, ""
+    disp = f"{d1}–{d2} {_OFFICIAL_MONTH_GEN[mon]} {yr}" if (d2 and d2 != d1) else f"{d1} {_OFFICIAL_MONTH_GEN[mon]} {yr}"
+    return dt.isoformat(), disp
+
+
+def _infer_region_from_place(place_text: str, fallback: str = "other") -> str:
+    low = (place_text or "").lower()
+    if any(w in low for w in ("абхаз", "гагр", "сухум", "сочи", "адлер", "сириус", "красная полян")):
+        return "sochi_abhazia"
+    if any(w in low for w in ("москв", "подмосков", "московск", "красногорск", "крылатск", "одинцов", "дмитров", "серпухов", "коломн", "тул", "калуг", "твер", "ярославл", "воронеж", "рязан", "владимир", "липецк", "гагарин", "можайск")):
+        return "msk"
+    if any(w in low for w in ("санкт-петербург", "петербург", "спб", "ленинградск", "выборг", "новгород", "псков", "карели", "калининград")):
+        return "spb"
+    if any(w in low for w in ("краснодар", "анап", "геленджик", "новоросс", "ростов", "адыге", "майкоп", "белореченск", "архипо-осиповк", "ставропол", "пятигорск", "кисловодск")):
+        return "krasnodar"
+    return fallback
+
+
+def parse_cyclingrace_html(raw_html: str) -> List[Dict[str, Any]]:
+    """Парсит https://cyclingrace.ru/races -> список событий для events_index."""
+    if not raw_html:
+        return []
+    today_d = datetime.datetime.now(MSK_TZ).date()
+    events: List[Dict[str, Any]] = []
+    seen_slugs = set()
+
+    for m in re.finditer(r'href=["\']((?:https?://cyclingrace\.ru)?/races/([a-zA-Z0-9_-]+))["\']', raw_html):
+        href = m.group(1)
+        slug = m.group(2).strip().lower()
+        if not slug or slug in ("archive", "past", "all") or slug in seen_slugs:
+            continue
+        full_url = href if href.startswith("http") else f"https://cyclingrace.ru{href}"
+        win_start = max(0, m.start() - 600)
+        win_end = min(len(raw_html), m.end() + 900)
+        chunk = _clean_html_plain(raw_html[win_start:win_end])
+        ev_iso, disp = _parse_ru_date_any(chunk, default_year=2027)
+        if not ev_iso:
+            continue
+        try:
+            if datetime.date.fromisoformat(ev_iso) < today_d:
+                continue
+        except ValueError:
+            continue
+
+        inner_m = re.search(rf'href=["\']{re.escape(href)}["\'][^>]*>(.*?)</a>', raw_html[win_start:win_end], flags=re.DOTALL | re.IGNORECASE)
+        raw_title = _clean_html_plain(inner_m.group(1)) if inner_m else ""
+        if not raw_title or len(raw_title) < 4 or raw_title.lower().startswith("подробнее"):
+            h_m = re.search(r"<h[1-4][^>]*>(.*?)</h[1-4]>", raw_html[win_start:win_end], flags=re.DOTALL | re.IGNORECASE)
+            raw_title = _clean_html_plain(h_m.group(1)) if h_m else slug.replace("-", " ").title()
+        title = re.sub(r"\s*Подробнее\s*↗?$", "", raw_title, flags=re.IGNORECASE).strip()
+        if len(title) < 3:
+            continue
+
+        seen_slugs.add(slug)
+        c_low = chunk.lower()
+        disc = "gravel" if any(w in c_low for w in ("гравел", "gravel", "велокросс")) else "road"
+        reg = _infer_region_from_place(chunk, fallback="msk")
+        sub_tag = "Трек" if "трек" in c_low else ("Гравел" if disc == "gravel" else "Шоссе")
+        summary = f"Официальный старт CyclingRace ({sub_tag}). Организатор: CyclingRace"
+
+        events.append({
+            "dedup_key": f"cyclingrace:{ev_iso}:{slug[:40]}",
+            "title": title[:160],
+            "event_date": ev_iso,
+            "date_display": disp,
+            "region": reg,
+            "discipline": disc,
+            "summary": summary[:450],
+            "source_channel": "cyclingrace",
+            "source_url": full_url,
+        })
+    return events
+
+
+def parse_horizon_html(raw_html: str) -> List[Dict[str, Any]]:
+    """Парсит https://horizoncycling.ru/calendar -> список марафонов/бреветов клуба Горизонт."""
+    if not raw_html:
+        return []
+    today_d = datetime.datetime.now(MSK_TZ).date()
+    events: List[Dict[str, Any]] = []
+    seen = set()
+
+    for m in re.finditer(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', raw_html, flags=re.DOTALL | re.IGNORECASE):
+        href = (m.group(1) or "").strip()
+        a_txt = _clean_html_plain(m.group(2))
+        if not a_txt or len(a_txt) < 5:
+            continue
+        win_start = max(0, m.start() - 250)
+        win_end = min(len(raw_html), m.end() + 350)
+        ctx = _clean_html_plain(raw_html[win_start:win_end])
+        ev_iso, disp = _parse_ru_date_any(a_txt, default_year=2027)
+        if not ev_iso:
+            ev_iso, disp = _parse_ru_date_any(ctx, default_year=2027)
+        if not ev_iso:
+            continue
+        try:
+            if datetime.date.fromisoformat(ev_iso) < today_d:
+                continue
+        except ValueError:
+            continue
+        if not any(w in f"{a_txt} {ctx}".lower() for w in ("км", "бревет", "марафон", "исток", "кольц", "путь", "200", "300", "400", "600")):
+            continue
+
+        title = re.sub(r"\s*\d{1,2}\s+[а-яё]+\.?,?\s*\d{0,2}:?\d{0,2}$", "", a_txt, flags=re.IGNORECASE).strip(" -—.,")
+        if len(title) < 4:
+            title = a_txt
+        slug = re.sub(r"[^a-zа-яё0-9]+", "", title.lower())[:28]
+        sig = (ev_iso, slug)
+        if sig in seen:
+            continue
+        seen.add(sig)
+
+        full_url = href if href.startswith("http") else f"https://horizoncycling.ru/{href.lstrip('/')}"
+        c_low = f"{title} {ctx}".lower()
+        disc = "gravel" if any(w in c_low for w in ("гравел", "грунт", "gravel")) else "road"
+        events.append({
+            "dedup_key": f"horizon:{ev_iso}:{slug}",
+            "title": title[:160],
+            "event_date": ev_iso,
+            "date_display": disp,
+            "region": "msk",
+            "discipline": disc,
+            "summary": "Веломарафон / бревет клуба «Горизонт». Организатор: Велоклуб Горизонт",
+            "source_channel": "horizoncycling",
+            "source_url": full_url,
+        })
+    return events
+
+
+def parse_fvsr_html(raw_html: str, year: int = 2027) -> List[Dict[str, Any]]:
+    """Парсит таблицу календаря ФВСР https://fvsr.ru/highway/calendar?year=2027 -> события для events_index."""
+    if not raw_html:
+        return []
+    today_d = datetime.datetime.now(MSK_TZ).date()
+    events: List[Dict[str, Any]] = []
+    seen = set()
+
+    for tr_m in re.finditer(r"<tr[^>]*>(.*?)</tr>", raw_html, flags=re.DOTALL | re.IGNORECASE):
+        tr_html = tr_m.group(1)
+        tds = re.findall(r"<td[^>]*>(.*?)</td>", tr_html, flags=re.DOTALL | re.IGNORECASE)
+        if len(tds) < 5:
+            continue
+        date_txt = _clean_html_plain(tds[0])
+        kind_txt = _clean_html_plain(tds[1])
+        title_txt = _clean_html_plain(tds[2])
+        place_txt = _clean_html_plain(tds[3])
+        cat_txt = _clean_html_plain(tds[4]) if len(tds) > 4 else ""
+        disc_txt = _clean_html_plain(tds[5]) if len(tds) > 5 else ""
+        part_txt = _clean_html_plain(tds[6]) if len(tds) > 6 else ""
+
+        if not title_txt or len(title_txt) < 4:
+            continue
+        ev_iso, disp = _parse_ru_date_any(date_txt, default_year=year)
+        if not ev_iso:
+            continue
+        try:
+            if datetime.date.fromisoformat(ev_iso) < today_d:
+                continue
+        except ValueError:
+            continue
+
+        part_low = f"{part_txt} {cat_txt} {title_txt}".lower()
+        is_youth_only = (
+            any(w in part_low for w in ("юнош", "девуш", "юниор", "мальчик", "девоч", "первенство"))
+            and not any(w in part_low for w in ("мужчин", "женщин", "любител", "мастерс", "элит"))
+        )
+        if is_youth_only:
+            continue
+
+        link_m = re.search(r'href=["\']([^"\']+)["\']', tds[2], flags=re.IGNORECASE)
+        ev_url = (
+            (link_m.group(1) if link_m.group(1).startswith("http") else f"https://fvsr.ru{link_m.group(1)}")
+            if link_m
+            else f"https://fvsr.ru/highway/calendar?year={year}"
+        )
+
+        slug = re.sub(r"[^a-zа-яё0-9]+", "", title_txt.lower())[:28]
+        sig = (ev_iso, slug)
+        if sig in seen:
+            continue
+        seen.add(sig)
+
+        reg = _infer_region_from_place(place_txt, fallback="other")
+        k_low = f"{kind_txt} {disc_txt}".lower()
+        disc = "mtb" if any(w in k_low for w in ("маунтинбайк", "мтб", "mtb")) else (
+            "gravel" if any(w in k_low for w in ("велокросс", "гравел", "gravel")) else "road"
+        )
+        meta_parts = [p for p in (cat_txt, disc_txt, part_txt) if p]
+        meta_str = " • ".join(meta_parts)
+        summary = f"{place_txt} — {meta_str}. Организатор: ФВСР" if place_txt else f"{meta_str}. Организатор: ФВСР"
+
+        events.append({
+            "dedup_key": f"fvsr:{ev_iso}:{slug}",
+            "title": title_txt[:160],
+            "event_date": ev_iso,
+            "date_display": disp,
+            "region": reg,
+            "discipline": disc,
+            "summary": summary[:450],
+            "source_channel": "fvsr",
+            "source_url": ev_url,
+        })
+    return events
+
+
+async def sync_official_race_calendars(session: ClientSession) -> Tuple[int, int, List[str]]:
+    """Прямой синхронизатор официальных календарей организаторов: CyclingRace, Горизонт, ФВСР."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; AbhazBandBot/1.0)"}
+    targets = [
+        ("CyclingRace", "https://cyclingrace.ru/races", parse_cyclingrace_html),
+        ("Горизонт", "https://horizoncycling.ru/calendar", parse_horizon_html),
+        ("ФВСР", "https://fvsr.ru/highway/calendar?year=2027&month=&day=&categories_ids=", parse_fvsr_html),
+    ]
+    sources_ok = 0
+    total_indexed = 0
+    errors: List[str] = []
+
+    for label, url, parser_fn in targets:
+        try:
+            async with session.get(url, headers=headers, timeout=20) as resp:
+                if resp.status != 200:
+                    errors.append(f"{label}: HTTP {resp.status}")
+                    continue
+                raw_html = await resp.text(errors="ignore")
+        except Exception as exc:
+            errors.append(f"{label}: {str(exc)[:100]}")
+            continue
+
+        evs = parser_fn(raw_html)
+        if evs:
+            cnt = await sb_upsert_events_index(session, evs)
+            total_indexed += cnt
+            sources_ok += 1
+        else:
+            errors.append(f"{label}: 0 предстоящих стартов")
+    return sources_ok, total_indexed, errors
+
+
 async def sync_all_ical_sources(session: ClientSession) -> Tuple[int, int, List[str]]:
-    """Обновляет все активные iCal-источники (source_type='ical') в events_index."""
+    """Обновляет все активные iCal-источники (source_type='ical') и официальные календари организаторов."""
     sources = await sb_list_sources(session, active_only=True)
     ical_srcs = [s for s in sources if (s.get("source_type") or "").strip().lower() == "ical"]
     total_indexed = 0
@@ -996,7 +1278,10 @@ async def sync_all_ical_sources(session: ClientSession) -> Tuple[int, int, List[
         if evs:
             cnt = await sb_upsert_events_index(session, evs)
             total_indexed += cnt
-    return len(ical_srcs), total_indexed, errors
+    off_ok, off_cnt, off_errs = await sync_official_race_calendars(session)
+    total_indexed += off_cnt
+    errors.extend(off_errs)
+    return len(ical_srcs) + off_ok, total_indexed, errors
 
 
 _GEMINI_LOCK = asyncio.Lock()
