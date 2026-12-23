@@ -6239,12 +6239,13 @@ def _collect_combined_races(
         "офп", "тренировк", "велоинтенсив", "клубная встреча", "коферайд",
         "кофе-райд", "беговой утренник", "утренник", "лекция", "семинар",
         "вебинар", "мастер-класс", "велокэмп", "велокемп",
+        "новогодний заезд", "праздничный заезд", "велопрогулк", "покатушк",
     )
     _AMATEUR_RACE_MARKERS = (
         "гонк", "марафон", "гран фондо", "gran fondo", "критериум", "бревет",
         "кросс-кантри", "велокросс", "циклокросс", "офф-роуд", "off-road",
-        "разделк", "фестивал", "la strada", "старт", "кубок", "чемпионат",
-        "первенство", "спринт", "hill", "трейл", "trail", "путь",
+        "разделк", "фестивал", "la strada", "кубок", "чемпионат",
+        "первенство", "спринт", "hill", "к истоку днепра",
     )
     seen_ev_sigs = set()
     sorted_indexed = sorted(
@@ -6277,6 +6278,8 @@ def _collect_combined_races(
             continue
         _GLOBAL_EXCLUDE_TITLE = (
             "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
+            "велотур", "велопутешеств", "путь самурая",
+            "онежская ледовая", "беговой трейл", "трейлран", "полумарафон",
             "велокульт", "выставк", "экспо", "expo",
         )
         _GLOBAL_EXCLUDE_ONLINE = (
@@ -6293,6 +6296,8 @@ def _collect_combined_races(
             "великобрит", "usa", "сша",
         )
         if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
+            continue
+        if any(w in blob_low for w in ("велотур", "беговой трейл", "беговая ультра", "трейлраннинг")):
             continue
         if any(w in blob_low for w in _GLOBAL_EXCLUDE_ONLINE):
             continue
@@ -6414,6 +6419,7 @@ def _shorten_race_title(title: str) -> str:
     # Фирменные сокращения длинных названий
     t = re.sub(r"Чемпионат\s+зимнего\s+кросса(?:\s+FATRACING)?", "ЧЗК", t, flags=re.IGNORECASE)
     t = re.sub(r"Весенние\s+выходные\s+велокросса", "ВВВ", t, flags=re.IGNORECASE)
+    t = re.sub(r"Зимнее\s+путешествие\s+к\s+истоку.*", "Зимний марафон", t, flags=re.IGNORECASE)
     # Убираем длинные хвосты после длинного тире (например, GRVL80 — Panteley Power Volosovo Race -> GRVL80)
     if " — " in t:
         left = t.split(" — ", 1)[0].strip()
