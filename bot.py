@@ -6206,6 +6206,28 @@ def _collect_combined_races(
             "source_label": "Abhaz Band",
         })
 
+    _PRO_NEWS_SOURCES = (
+        "velodaily", "kamikazenews", "cyclingnews", "cyclingweekly",
+        "gravelcyclist", "bikeradar", "bikerumor", "velolive", "eurosport", "gcn",
+    )
+    _PRO_RACE_STOPWORDS = (
+        "кубок мира", "world cup", "world tour", "worldtour", "uci",
+        "тур де франс", "tour de france", "джиро", "giro d", "вуэльта", "vuelta",
+        "ван арт", "ван дер пул", "погачар", "вингегор", "эвенепул", "намюр", "рубе",
+    )
+    _NON_RACE_STOPWORDS = (
+        "офп", "тренировк", "велоинтенсив", "клубная встреча", "коферайд",
+        "кофе-райд", "беговой утренник", "утренник", "лекция", "семинар",
+        "вебинар", "мастер-класс", "велокэмп", "велокемп",
+    )
+    _AMATEUR_RACE_MARKERS = (
+        "гонк", "марафон", "гран фондо", "gran fondo", "критериум", "бревет",
+        "кросс-кантри", "велокросс", "циклокросс", "офф-роуд", "off-road",
+        "разделк", "фестивал", "la strada", "старт", "кубок", "чемпионат",
+        "первенство", "спринт", "hill", "трейл", "trail", "путь",
+    )
+    seen_ev_sigs = set()
+
     for ev in indexed_events or []:
         ev_disc = (ev.get("discipline") or "all").strip().lower()
         if ev_disc == "online":
@@ -6221,18 +6243,38 @@ def _collect_combined_races(
 
         src_ch = (ev.get("source_channel") or "").strip().lower()
         src_url = (ev.get("source_url") or "").strip()
-        t_low = (ev.get("title") or "").lower()
+        title_clean = (ev.get("title") or "Старт").strip()
+        summary_clean = (ev.get("summary") or "").strip()
+        t_low = title_clean.lower()
+        blob_low = f"{t_low} {summary_clean.lower()}"
         is_fat = ("fatracing" in src_ch) or ("fatracing" in src_url.lower()) or ("fatracing" in t_low)
+
+        if not is_fat:
+            if any(p in src_ch for p in _PRO_NEWS_SOURCES):
+                continue
+            if any(w in blob_low for w in _PRO_RACE_STOPWORDS):
+                continue
+            if any(w in t_low for w in _NON_RACE_STOPWORDS):
+                continue
+            if not any(m in blob_low for m in _AMATEUR_RACE_MARKERS):
+                continue
+
+        norm_sig_title = re.sub(r"[^a-zа-яё0-9]+", "", t_low)[:22]
+        ev_sig = (str(ev_date or "")[:10], norm_sig_title)
+        if ev_sig in seen_ev_sigs:
+            continue
+        seen_ev_sigs.add(ev_sig)
+
         items.append({
             "key": f"ev_{int(ev['id'])}",
             "priority": 1 if is_fat else 2,
             "badge": "⚡" if is_fat else RACES_DISC_META.get(ev_disc, ("🏁", ""))[0],
-            "title": (ev.get("title") or "Старт").strip(),
+            "title": title_clean,
             "event_date": ev_date or "9999-12-31",
             "date_display": (ev.get("date_display") or ev_date or "дата уточняется").strip(),
             "region": ev_reg,
             "discipline": ev_disc,
-            "summary": (ev.get("summary") or "").strip(),
+            "summary": summary_clean,
             "source_url": src_url,
             "source_label": "FATRACING" if is_fat else (f"@{src_ch}" if src_ch else "Календарь"),
         })
