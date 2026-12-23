@@ -6229,11 +6229,24 @@ def _collect_combined_races(
         "первенство", "спринт", "hill", "трейл", "trail", "путь",
     )
     seen_ev_sigs = set()
+    sorted_indexed = sorted(
+        indexed_events or [],
+        key=lambda e: (0 if (e.get("source_channel") or "").strip().lower() == "fatracing" else 1),
+    )
 
-    for ev in indexed_events or []:
+    for ev in sorted_indexed:
+        src_ch = (ev.get("source_channel") or "").strip().lower()
+        src_url = (ev.get("source_url") or "").strip()
+        title_clean = (ev.get("title") or "Старт").strip()
+        summary_clean = (ev.get("summary") or "").strip()
+        t_low = title_clean.lower()
+        blob_low = f"{t_low} {summary_clean.lower()}"
+
         ev_disc = (ev.get("discipline") or "all").strip().lower()
         if ev_disc == "online":
             continue
+        if any(w in blob_low for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
+            ev_disc = "gravel"
         ev_reg = (ev.get("region") or "other").strip().lower()
         ev_date = ev.get("event_date")
         if region_filter != "all" and ev_reg != region_filter and ev_reg != "all":
@@ -6242,13 +6255,6 @@ def _collect_combined_races(
             continue
         if not _race_matches_period(ev_date, period_filter, today_d):
             continue
-
-        src_ch = (ev.get("source_channel") or "").strip().lower()
-        src_url = (ev.get("source_url") or "").strip()
-        title_clean = (ev.get("title") or "Старт").strip()
-        summary_clean = (ev.get("summary") or "").strip()
-        t_low = title_clean.lower()
-        blob_low = f"{t_low} {summary_clean.lower()}"
         _GLOBAL_EXCLUDE_TITLE = (
             "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
             "велокульт", "выставк", "экспо", "expo",
@@ -6385,10 +6391,13 @@ def _shorten_race_title(title: str) -> str:
     t = re.sub(r"\b20\d{2}\b", "", t)
     # Убираем скобки с пояснениями
     t = re.sub(r"\([^)]*\)", "", t)
-    # Убираем длинные хвосты после длинного тире, если основная часть уже достаточна (>= 8 симв.)
+    # Фирменные сокращения длинных названий
+    t = re.sub(r"Чемпионат\s+зимнего\s+кросса(?:\s+FATRACING)?", "ЧЗК", t, flags=re.IGNORECASE)
+    t = re.sub(r"Весенние\s+выходные\s+велокросса", "ВВВ", t, flags=re.IGNORECASE)
+    # Убираем длинные хвосты после длинного тире (например, GRVL80 — Panteley Power Volosovo Race -> GRVL80)
     if " — " in t:
         left = t.split(" — ", 1)[0].strip()
-        if len(left) >= 8:
+        if len(left) >= 4:
             t = left
     # Сокращаем типовые длинные префиксы
     t = re.sub(r"^(?:Зимний|Летний|Весенний|Осенний)\s+Кубок\s+", "", t, flags=re.IGNORECASE)
@@ -6541,6 +6550,8 @@ async def build_race_card_ui(
         region = (ev.get("region") or "other").strip().lower()
         disc = (ev.get("discipline") or "all").strip().lower()
         summary = (ev.get("summary") or "").strip()
+        if any(w in f"{title} {summary}".lower() for w in ("гревел", "гравел", "гравий", "gravel", "grvl")):
+            disc = "gravel"
         src_url = (ev.get("source_url") or "").strip()
         src_ch = (ev.get("source_channel") or "").strip()
         src_label = "⚡ FATRACING" if ("fatracing" in src_ch.lower() or "fatracing" in src_url.lower()) else (f"@{src_ch}" if src_ch else "Календарь")
@@ -6575,11 +6586,13 @@ async def build_race_card_ui(
         f"📅 <b>Дата:</b> {html.escape(date_disp)}",
         f"📍 <b>Регион:</b> {html.escape(reg_lbl)} • {d_em} {html.escape(d_lbl)}",
     ]
-    if real_org:
+    if not real_org and "fatracing" in title.lower():
+        real_org = "⚡ FATRACING"
+    if real_org and real_org != src_label:
         lines.append(f"🏷 <b>Организатор:</b> {html.escape(real_org)}")
         lines.append(f"📡 <b>Источник:</b> {html.escape(src_label)}")
     else:
-        lines.append(f"🏷 <b>Организатор:</b> {html.escape(src_label)}")
+        lines.append(f"🏷 <b>Организатор:</b> {html.escape(real_org or src_label)}")
     if clean_summary:
         lines.append(f"\n{html.escape(clean_summary)}")
     if src_url:
