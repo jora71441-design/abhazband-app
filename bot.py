@@ -6159,6 +6159,180 @@ def _race_matches_period(ev_iso: Optional[str], period: str, today_d: datetime.d
     return True
 
 
+_CITY_LOOKUP = (
+    (r"(?<![а-яё])гагр", "Гагра", "sochi_abhazia"),
+    (r"(?<![а-яё])сухум", "Сухум", "sochi_abhazia"),
+    (r"(?<![а-яё])пицунд", "Пицунда", "sochi_abhazia"),
+    (r"(?<![а-яё])красн(?:ая|ой)\s+полян", "Сочи", "sochi_abhazia"),
+    (r"(?<![а-яё])адлер", "Адлер", "sochi_abhazia"),
+    (r"(?<![а-яё])сириус", "Сириус", "sochi_abhazia"),
+    (r"(?<![а-яё])сочи\b", "Сочи", "sochi_abhazia"),
+    (r"(?<![а-яё])санкт-петербург", "Питер", "spb"),
+    (r"(?<![а-яё])петербург", "Питер", "spb"),
+    (r"(?<![а-яё])спб\b", "Питер", "spb"),
+    (r"(?<![а-яё])ленобл", "Питер", "spb"),
+    (r"(?<![а-яё])ленинградск", "Питер", "spb"),
+    (r"(?<![а-яё])сосновый\s+бор", "Питер", "spb"),
+    (r"(?<![а-яё])выборг", "Выборг", "spb"),
+    (r"(?<![а-яё])петяярви", "Питер", "spb"),
+    (r"(?<![а-яё])волосов", "Питер", "spb"),
+    (r"(?<![а-яё])красногорск", "МО", "msk"),
+    (r"(?<![а-яё])крылатск", "Москва", "msk"),
+    (r"(?<![а-яё])садов(?:ое|ого|ом)\s+кольц", "Москва", "msk"),
+    (r"(?<![а-яё])москв", "Москва", "msk"),
+    (r"(?<![а-яё])подмосков", "МО", "msk"),
+    (r"(?<![а-яё])московск(?:ая|ой)\s+обл", "МО", "msk"),
+    (r"(?<![а-яё])дмитров", "МО", "msk"),
+    (r"(?<![а-яё])серпухов", "МО", "msk"),
+    (r"(?<![а-яё])коломн", "МО", "msk"),
+    (r"(?<![а-яё])одинцов", "МО", "msk"),
+    (r"(?<![а-яё])химк", "МО", "msk"),
+    (r"(?<![а-яё])подольск", "МО", "msk"),
+    (r"(?<![а-яё])истр[аеу]", "МО", "msk"),
+    (r"(?<![а-яё])звенигород", "МО", "msk"),
+    (r"(?<![а-яё])краснодар", "Краснодар", "krasnodar"),
+    (r"(?<![а-яё])архипо-осиповк", "Юг", "krasnodar"),
+    (r"(?<![а-яё])геленджик", "Геленджик", "krasnodar"),
+    (r"(?<![а-яё])новоросс", "Новоросс.", "krasnodar"),
+    (r"(?<![а-яё])анап[аеу]", "Анапа", "krasnodar"),
+    (r"(?<![а-яё])горячий\s+ключ", "Юг", "krasnodar"),
+    (r"(?<![а-яё])нижн(?:ий|ем)\s+новгород", "Нижний", "other"),
+    (r"(?<![а-яё])велик(?:ий|ом)\s+новгород", "Новгород", "spb"),
+    (r"(?<![а-яё])казан[ьи]", "Казань", "other"),
+    (r"(?<![а-яё])екатеринбург", "Екб", "other"),
+    (r"(?<![а-яё])самар[аеу]", "Самара", "other"),
+    (r"(?<![а-яё])новосибирск", "Нск", "other"),
+    (r"(?<![а-яё])тул[аеуы]\b", "Тула", "msk"),
+    (r"(?<![а-яё])ярославл", "Ярославль", "msk"),
+    (r"(?<![а-яё])твер[ьи]\b", "Тверь", "msk"),
+    (r"(?<![а-яё])калуг", "Калуга", "msk"),
+    (r"(?<![а-яё])ростов(?:-на-дону)?\b", "Ростов", "krasnodar"),
+    (r"(?<![а-яё])карели", "Карелия", "spb"),
+    (r"(?<![а-яё])петрозаводск", "Карелия", "spb"),
+)
+
+_REGION_SHORT_CITY = {
+    "sochi_abhazia": "Абхазия",
+    "msk": "Москва",
+    "spb": "Питер",
+    "krasnodar": "Юг",
+}
+
+
+def _detect_race_city_and_region(title: str, summary: str, fallback_region: str = "other") -> Tuple[str, str]:
+    """Определяет город и регион по границам слов (сначала в локации до '—', затем по всему тексту)."""
+    sum_s = (summary or "").strip()
+    loc_head = sum_s.split(" — ", 1)[0].lower() if " — " in sum_s else sum_s[:90].lower()
+    title_low = (title or "").lower()
+    full_low = f"{title_low} {sum_s.lower()}"
+
+    for scope in (loc_head, title_low, full_low):
+        if not scope:
+            continue
+        for pat, city, reg in _CITY_LOOKUP:
+            if re.search(pat, scope):
+                return city, reg
+    eff_reg = fallback_region if fallback_region in REGION_LABELS else "other"
+    return _REGION_SHORT_CITY.get(eff_reg, ""), eff_reg
+
+
+_DEDUP_STOP_TOKENS = {
+    "гонка", "велогонка", "велозаезд", "заезд", "марафон", "веломарафон",
+    "кубок", "чемпионат", "первенство", "этап", "финал", "серия", "фестиваль",
+    "зимний", "зимняя", "весенний", "весенняя", "летний", "летняя", "осенний", "осенняя",
+    "новогодний", "новогодняя", "любительский", "любительская", "россии", "открытый",
+    "году", "года", "2026", "2027", "москва", "питер", "сочи", "гагра",
+}
+
+_DEDUP_ANCHOR_STEMS = (
+    "немарафон", "марзокки", "marzocchi", "садовое", "крылатск", "стрелковк",
+    "петяярви", "ёлочк", "елочк", "волосов", "grvl80", "тригор", "медн",
+    "sputnik", "спутник", "xcnews", "велокросс", "истоку",
+)
+
+
+def _race_sig_tokens(title: str) -> set:
+    words = re.findall(r"[a-zа-яё0-9]{4,}", (title or "").lower())
+    return {w for w in words if w not in _DEDUP_STOP_TOKENS}
+
+
+def _is_fatracing_own_event(title_low: str, blob_low: str) -> bool:
+    """Определяет собственные гонки FATRACING (в отличие от чужих стартов из их общего .ics-календаря)."""
+    if "fatracing" in title_low:
+        return True
+    return any(
+        k in blob_low
+        for k in (
+            "чемпионат зимнего кросса",
+            "весенние выходные велокросса",
+            "организатор: fatracing",
+            "организатор: ⚡ fatracing",
+        )
+    ) or bool(re.search(r"(?<![а-яё])чзк(?![а-яё])", title_low))
+
+
+_OFFICIAL_ORGANIZER_CHANNELS = {
+    "cyclingrace",
+    "ralanpro",
+    "ralan_pro",
+    "granfondoru",
+    "granfondo_ru",
+    "lastrada_race",
+    "lastradarace",
+    "marzocchicup",
+    "marzocchi_cup",
+    "vysshaya_liga",
+    "topliga",
+    "horizoncycling",
+    "xcnews",
+    "velogearance",
+}
+
+
+def _is_same_race_event(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Проверяет, описывают ли две записи одну и ту же гонку (та же дата, или ±1 день при точном якоре)."""
+    da = str(a.get("event_date") or "")[:10]
+    db = str(b.get("event_date") or "")[:10]
+    if not da or not db:
+        return False
+    try:
+        day_diff = abs((datetime.date.fromisoformat(da) - datetime.date.fromisoformat(db)).days)
+    except Exception:
+        day_diff = 0 if da == db else 99
+    if day_diff > 1:
+        return False
+
+    ta_low = (a.get("title") or "").lower()
+    tb_low = (b.get("title") or "").lower()
+    na = re.sub(r"[^a-zа-яё0-9]+", "", ta_low)
+    nb = re.sub(r"[^a-zа-яё0-9]+", "", tb_low)
+    if na and nb and (na[:18] == nb[:18] or (len(na) >= 8 and na in nb) or (len(nb) >= 8 and nb in na)):
+        return True
+
+    for stem in _DEDUP_ANCHOR_STEMS:
+        if stem in ta_low and stem in tb_low:
+            return True
+
+    # Для сдвига на ±1 день требуем совпадения якоря или точного названия выше
+    if day_diff > 0:
+        return False
+
+    toks_a = _race_sig_tokens(ta_low)
+    toks_b = _race_sig_tokens(tb_low)
+    if toks_a and toks_b:
+        inter = len(toks_a & toks_b)
+        min_len = min(len(toks_a), len(toks_b))
+        if inter >= 2 or (min_len > 0 and (inter / min_len) >= 0.5):
+            return True
+
+    sa_low = (a.get("summary") or "").lower()
+    sb_low = (b.get("summary") or "").lower()
+    for loc_anchor in ("сосновк", "красногорск", "крылатск", "садовое кольцо", "архипо-осиповк"):
+        if loc_anchor in f"{ta_low} {sa_low}" and loc_anchor in f"{tb_low} {sb_low}":
+            return True
+    return False
+
+
 def _collect_combined_races(
     indexed_events: List[dict],
     region_filter: str = "all",
@@ -6169,7 +6343,7 @@ def _collect_combined_races(
     Объединяет гонки/фестивали Abhaz Band и события из events_index с хитрым приоритетом:
     Tier 0: Abhaz Band (всегда первые, если есть в выбранном периоде/регионе)
     Tier 1: FATRACING (в приоритете после Abhaz Band, либо первые, если наших гонок в периоде нет)
-    Tier 2: Все остальные старты.
+    Tier 2: Все остальные старты (с умной склейкой дублей по дате и смысловым токенам).
     """
     today_d = datetime.datetime.now(MSK_TZ).date()
     items: List[Dict[str, Any]] = []
@@ -6220,6 +6394,7 @@ def _collect_combined_races(
             "event_date": dk,
             "date_display": r.get("date_display") or dk,
             "region": "sochi_abhazia",
+            "city": "Гагра",
             "discipline": ab_disc,
             "summary": (r.get("desc") or "").strip(),
             "source_url": r_url,
@@ -6231,8 +6406,13 @@ def _collect_combined_races(
         "gravelcyclist", "bikeradar", "bikerumor", "velolive", "eurosport", "gcn",
     )
     _PRO_RACE_STOPWORDS = (
-        "кубок мира", "world cup", "world tour", "worldtour", "uci",
+        "кубок мира", "world cup", "world tour", "worldtour", "proseries", "uci",
         "тур де франс", "tour de france", "джиро", "giro d", "вуэльта", "vuelta",
+        "тиррено", "адриатико", "tirreno", "париж-ницц", "париж-рубе", "милан-сан-ремо",
+        "страде бьянке", "strade bianche", "тур фландрии", "льеж", "амстел голд",
+        "дофине", "тур швейцарии", "ломбардия", "сан-себастьян", "каталонии",
+        "тур польши", "даун андер", "омлооп", "omloop", "dwars", "e3 saxo",
+        "гент-вевельгем", "флеш валлонь", "романди", "гранд-тур", "grand tour",
         "ван арт", "ван дер пул", "погачар", "вингегор", "эвенепул", "намюр", "рубе",
     )
     _NON_RACE_STOPWORDS = (
@@ -6247,12 +6427,48 @@ def _collect_combined_races(
         "разделк", "фестивал", "la strada", "кубок", "чемпионат",
         "первенство", "спринт", "hill", "к истоку днепра",
     )
-    seen_ev_sigs = set()
-    sorted_indexed = sorted(
-        indexed_events or [],
-        key=lambda e: (0 if (e.get("source_channel") or "").strip().lower() == "fatracing" else 1),
+    _GLOBAL_EXCLUDE_TITLE = (
+        "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
+        "велотур", "велопутешеств", "путь самурая",
+        "онежская ледовая", "беговой трейл", "трейлран", "полумарафон",
+        "велокульт", "выставк", "экспо", "expo",
+    )
+    _GLOBAL_EXCLUDE_ONLINE = (
+        "онлайн", "online", "zwift", "wattattack", "rouvy", "mywhoosh",
+        "крутилк", "komon", "виртуальн", "велостанок", "на станке",
+    )
+    _GLOBAL_EXCLUDE_FOREIGN = (
+        "нидерланд", "голланди", "netherlands", "europe/amsterdam", "валкенбург",
+        "испани", "spain", "итали", "italy", "франци", "france",
+        "германи", "germany", "бельги", "belgium", "австри", "austria",
+        "швейцар", "switzerland", "турци", "turkey", "китай", "china", "хайнань",
+        "оаэ", "дубай", "dubai", "таиланд", "thailand", "грузи", "georgia",
+        "армени", "armenia", "казахстан", "kazakhstan", "узбекистан", "польш", "чехи",
+        "великобрит", "usa", "сша",
     )
 
+    def _source_rank(e: dict) -> Tuple[int, int]:
+        """
+        Приоритет достоверности данных при склейке дублей:
+        0 — официальный канал/сайт организатора (или собственная гонка FATRACING)
+        1 — календарь-агрегатор FATRACING (.ics) для чужих стартов
+        2 — сторонние велоканалы и репосты
+        """
+        ch = (e.get("source_channel") or "").strip().lower()
+        u = (e.get("source_url") or "").strip().lower()
+        t_l = (e.get("title") or "").strip().lower()
+        b_l = f"{t_l} {(e.get('summary') or '').strip().lower()}"
+        if ch in _OFFICIAL_ORGANIZER_CHANNELS:
+            return (0, -len(e.get("summary") or ""))
+        if ("fatracing" in ch or "fatracing.ru" in u) and _is_fatracing_own_event(t_l, b_l):
+            return (0, -len(e.get("summary") or ""))
+        if "fatracing" in ch or "fatracing.ru" in u:
+            return (1, -len(e.get("summary") or ""))
+        return (2, -len(e.get("summary") or ""))
+
+    sorted_indexed = sorted(indexed_events or [], key=_source_rank)
+
+    ext_items: List[Dict[str, Any]] = []
     for ev in sorted_indexed:
         src_ch = (ev.get("source_channel") or "").strip().lower()
         src_url = (ev.get("source_url") or "").strip()
@@ -6261,6 +6477,12 @@ def _collect_combined_races(
         t_low = title_clean.lower()
         blob_low = f"{t_low} {summary_clean.lower()}"
 
+        # Исключаем репосты собственных событий Abhaz Band (они уже идут в Tier 0 из RIDES_DATA)
+        if src_ch == "abhazbandnews" or any(
+            k in blob_low for k in ("abhaz band", "abhazband", "мамдзыщх", "мамдзышх", "velorun")
+        ) or ("hill climb" in blob_low and "гагр" in blob_low):
+            continue
+
         ev_disc = (ev.get("discipline") or "all").strip().lower()
         if ev_disc == "online":
             continue
@@ -6268,33 +6490,7 @@ def _collect_combined_races(
             ev_disc = "gravel"
         elif any(w in blob_low for w in ("трек", "велотрек")):
             ev_disc = "road"
-        ev_reg = (ev.get("region") or "other").strip().lower()
-        ev_date = ev.get("event_date")
-        if region_filter != "all" and ev_reg != region_filter and ev_reg != "all":
-            continue
-        if disc_filter != "all" and ev_disc != "all" and ev_disc != disc_filter:
-            continue
-        if not _race_matches_period(ev_date, period_filter, today_d):
-            continue
-        _GLOBAL_EXCLUDE_TITLE = (
-            "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
-            "велотур", "велопутешеств", "путь самурая",
-            "онежская ледовая", "беговой трейл", "трейлран", "полумарафон",
-            "велокульт", "выставк", "экспо", "expo",
-        )
-        _GLOBAL_EXCLUDE_ONLINE = (
-            "онлайн", "online", "zwift", "wattattack", "rouvy", "mywhoosh",
-            "крутилк", "komon", "виртуальн", "велостанок", "на станке",
-        )
-        _GLOBAL_EXCLUDE_FOREIGN = (
-            "нидерланд", "голланди", "netherlands", "europe/amsterdam", "валкенбург",
-            "испани", "spain", "итали", "italy", "франци", "france",
-            "германи", "germany", "бельги", "belgium", "австри", "austria",
-            "швейцар", "switzerland", "турци", "turkey", "китай", "china", "хайнань",
-            "оаэ", "дубай", "dubai", "таиланд", "thailand", "грузи", "georgia",
-            "армени", "armenia", "казахстан", "kazakhstan", "узбекистан", "польш", "чехи",
-            "великобрит", "usa", "сша",
-        )
+
         if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
             continue
         if any(w in blob_low for w in ("велотур", "беговой трейл", "беговая ультра", "трейлраннинг")):
@@ -6303,42 +6499,50 @@ def _collect_combined_races(
             continue
         if any(w in blob_low for w in _GLOBAL_EXCLUDE_FOREIGN):
             continue
+        if any(w in blob_low for w in _PRO_RACE_STOPWORDS):
+            continue
 
-        is_fat = ("fatracing" in src_ch) or ("fatracing" in src_url.lower()) or ("fatracing" in t_low)
-
-        if not is_fat:
+        is_fat_feed = ("fatracing" in src_ch) or ("fatracing.ru" in src_url.lower())
+        is_fat_own = _is_fatracing_own_event(t_low, blob_low)
+        if not is_fat_feed and not is_fat_own:
             if any(p in src_ch for p in _PRO_NEWS_SOURCES):
-                continue
-            if any(w in blob_low for w in _PRO_RACE_STOPWORDS):
                 continue
             if any(w in t_low for w in _NON_RACE_STOPWORDS):
                 continue
             if not any(m in blob_low for m in _AMATEUR_RACE_MARKERS):
                 continue
 
-        norm_sig_title = re.sub(r"[^a-zа-яё0-9]+", "", t_low)[:22]
-        ev_sig = (str(ev_date or "")[:10], norm_sig_title)
-        if ev_sig in seen_ev_sigs:
+        city_det, ev_reg = _detect_race_city_and_region(title_clean, summary_clean, fallback_region=(ev.get("region") or "other").strip().lower())
+        ev_date = ev.get("event_date")
+        if region_filter != "all" and ev_reg != region_filter and ev_reg != "all":
             continue
-        seen_ev_sigs.add(ev_sig)
+        if disc_filter != "all" and ev_disc != "all" and ev_disc != disc_filter:
+            continue
+        if not _race_matches_period(ev_date, period_filter, today_d):
+            continue
 
-        items.append({
+        cand = {
             "key": f"ev_{int(ev['id'])}",
-            "priority": 1 if is_fat else 2,
-            "badge": "⚡" if is_fat else RACES_DISC_META.get(ev_disc, ("🏁", ""))[0],
+            "priority": 1 if is_fat_own else 2,
+            "badge": "⚡" if is_fat_own else RACES_DISC_META.get(ev_disc, ("🏁", ""))[0],
             "title": title_clean,
             "event_date": ev_date or "9999-12-31",
             "date_display": (ev.get("date_display") or ev_date or "дата уточняется").strip(),
             "region": ev_reg,
+            "city": city_det,
             "discipline": ev_disc,
             "summary": summary_clean,
             "source_url": src_url,
-            "source_label": "FATRACING" if is_fat else (f"@{src_ch}" if src_ch else "Календарь"),
-        })
+            "source_label": "FATRACING" if (is_fat_feed or is_fat_own) else (f"@{src_ch}" if src_ch else "Календарь"),
+        }
 
+        if any(_is_same_race_event(existing, cand) for existing in ext_items):
+            continue
+        ext_items.append(cand)
+
+    items.extend(ext_items)
     items.sort(key=lambda x: (x["priority"], x["event_date"], x["title"].lower()))
     return items
-
 
 
 _SHORT_MONTH_MAP = {
@@ -6351,11 +6555,8 @@ _SHORT_MONTH_MAP = {
 def _format_race_short_date(date_disp: str, ev_iso: str = "") -> str:
     """Оставляет только чистую компактную дату без дней недели и года: '17 апр', '18–19 сен', '9 мая'."""
     s = (date_disp or "").strip()
-    # Убираем любые скобки с днями недели: (Суббота), (воскресенье), (Сб–Вс) и т.п.
     s = re.sub(r"\([^)]*\)", "", s).strip()
-    # Убираем год (2026, 2027)
     s = re.sub(r"\b20\d{2}\b", "", s).strip(" ,.-")
-    # Сокращаем название месяца
     def _abbr_m(m: re.Match) -> str:
         w = m.group(0).lower()
         for pref, short in _SHORT_MONTH_MAP.items():
@@ -6376,56 +6577,28 @@ def _format_race_short_date(date_disp: str, ev_iso: str = "") -> str:
     return "Скоро"
 
 
-_CITY_LOOKUP = (
-    ("гагр", "Гагра"), ("сухум", "Сухум"), ("пицунд", "Пицунда"),
-    ("красная полян", "Сочи"), ("красной полян", "Сочи"), ("адлер", "Адлер"), ("сириус", "Сириус"), ("сочи", "Сочи"),
-    ("санкт-петербург", "Питер"), ("петербург", "Питер"), ("спб", "Питер"), ("ленобл", "Питер"), ("ленинградск", "Питер"),
-    ("сосновый бор", "Питер"), ("выборг", "Выборг"), ("петяярви", "Питер"),
-    ("москв", "Москва"), ("подмосков", "МО"), ("крылатск", "Москва"), ("дмитров", "МО"), ("серпухов", "МО"),
-    ("краснодар", "Краснодар"), ("геленджик", "Геленджик"), ("новоросс", "Новоросс."), ("анап", "Анапа"), ("горячий ключ", "Юг"),
-    ("нижний новгород", "Нижний"), ("нижнем новгороде", "Нижний"),
-    ("великий новгород", "Новгород"), ("великом новгороде", "Новгород"),
-    ("казан", "Казань"), ("екатеринбург", "Екб"), ("самар", "Самара"),
-    ("новосибирск", "Нск"), ("тул", "Тула"), ("ярославл", "Ярославль"),
-    ("твер", "Тверь"), ("калуг", "Калуга"), ("ростов", "Ростов"), ("соснов", "Питер"),
-    ("онежск", "Карелия"), ("карели", "Карелия"), ("петрозаводск", "Карелия"),
-)
-
-_REGION_SHORT_CITY = {
-    "sochi_abhazia": "Абхазия",
-    "msk": "Москва",
-    "spb": "Питер",
-    "krasnodar": "Юг",
-}
-
-
 def _extract_race_city(rc: Dict[str, Any]) -> str:
+    if rc.get("city"):
+        return str(rc["city"])
     if rc.get("priority") == 0:
         return "Гагра"
-    blob = f"{rc.get('title') or ''} {rc.get('summary') or ''}".lower()
-    for pat, city in _CITY_LOOKUP:
-        if pat in blob:
-            return city
-    return _REGION_SHORT_CITY.get(rc.get("region") or "", "")
+    city_det, _ = _detect_race_city_and_region(rc.get("title") or "", rc.get("summary") or "", fallback_region=rc.get("region") or "other")
+    return city_det
 
 
 def _shorten_race_title(title: str) -> str:
     t = (title or "").strip()
-    # Убираем годы и сезоны 2026-2027, 2027
     t = re.sub(r"\b20\d{2}\s*[–\-/]\s*20\d{2}\b", "", t)
     t = re.sub(r"\b20\d{2}\b", "", t)
-    # Убираем скобки с пояснениями
     t = re.sub(r"\([^)]*\)", "", t)
-    # Фирменные сокращения длинных названий
     t = re.sub(r"Чемпионат\s+зимнего\s+кросса(?:\s+FATRACING)?", "ЧЗК", t, flags=re.IGNORECASE)
     t = re.sub(r"Весенние\s+выходные\s+велокросса", "ВВВ", t, flags=re.IGNORECASE)
     t = re.sub(r"Зимнее\s+путешествие\s+к\s+истоку.*", "Зимний марафон", t, flags=re.IGNORECASE)
-    # Убираем длинные хвосты после длинного тире (например, GRVL80 — Panteley Power Volosovo Race -> GRVL80)
+    t = re.sub(r"Новогодний\s+немарафон.*", "Новогодний немарафон", t, flags=re.IGNORECASE)
     if " — " in t:
         left = t.split(" — ", 1)[0].strip()
         if len(left) >= 4:
             t = left
-    # Сокращаем типовые длинные префиксы
     t = re.sub(r"^(?:Зимний|Летний|Весенний|Осенний)\s+Кубок\s+", "", t, flags=re.IGNORECASE)
     t = re.sub(r"^Любительский\s+чемпионат\s+", "Чемп. ", t, flags=re.IGNORECASE)
     t = re.sub(r"\s{2,}", " ", t).strip(" ,.-—")
@@ -6642,13 +6815,10 @@ async def build_race_card_ui(
     page_meta = await _fetch_fatracing_page_meta(session, src_url) if src_url else {}
     full_blob_low = f"{title} {summary} {page_meta.get('race_type', '')} {page_meta.get('location', '')}".lower()
 
-    # Уточняем регион, если в тексте/локации явно указан город
-    if any(w in full_blob_low for w in ("санкт-петербург", "петербург", "спб", "ленинградск")):
-        region = "spb"
-    elif any(w in full_blob_low for w in ("абхаз", "гагр", "сухум", "сочи", "адлер", "красная полян")):
-        region = "sochi_abhazia"
-    elif any(w in full_blob_low for w in ("краснодар", "архипо-осиповк", "геленджик", "новоросс", "анап")):
-        region = "krasnodar"
+    # Уточняем регион по границам слов (включая Красногорск / Московскую область -> msk)
+    _, det_reg = _detect_race_city_and_region(title, f"{summary} {page_meta.get('location', '')}", fallback_region=region)
+    if det_reg:
+        region = det_reg
 
     # Уточняем дисциплину и подтип для шапки (Трек / Велокросс)
     disc_subtype = ""
@@ -6678,14 +6848,21 @@ async def build_race_card_ui(
             flags=re.IGNORECASE,
         )
         clean_summary = re.sub(r"\s*Тип:\s*[^\n]+?(?=\s+(?:Подробнее|Источник):|$)", "", clean_summary, flags=re.IGNORECASE)
+        clean_summary = re.sub(r"\s*Часовой пояс:\s*\S+", "", clean_summary, flags=re.IGNORECASE)
         clean_summary = re.sub(r"\s*(?:Подробнее|Источник|Календарь организатора):\s*$", "", clean_summary, flags=re.IGNORECASE)
         clean_summary = re.sub(r"[ \t]{2,}", " ", clean_summary).strip(" —-")
 
     if not real_org:
-        if page_meta.get("organizer"):
+        if any(k in full_blob_low for k in ("садовое кольцо", "крылатские холмы", "две реки", "cyclingrace", "sputnik:")):
+            real_org = "CyclingRace"
+        elif page_meta.get("organizer"):
             real_org = page_meta["organizer"]
         elif "фвср" in full_blob_low or "федерация велосипедного спорта россии" in full_blob_low:
             real_org = "ФВСР"
+        elif "высшая лига" in full_blob_low or "три горы" in full_blob_low:
+            real_org = "Высшая Лига"
+        elif "немарафон" in full_blob_low and "сосновк" in full_blob_low:
+            real_org = "Ralan.pro"
         elif "fatracing" in title.lower():
             real_org = "⚡ FATRACING"
 
