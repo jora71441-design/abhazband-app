@@ -931,8 +931,8 @@ def parse_ical_events(
                 clean_d = re.sub(r"https?://\S+", "", desc_full).strip()
                 clean_d = re.sub(r"\s+", " ", clean_d)
                 if clean_d:
-                    summary_parts.append(clean_d[:260])
-            summary = " — ".join(summary_parts)[:380]
+                    summary_parts.append(clean_d[:520])
+            summary = " — ".join(summary_parts)[:620]
 
             norm_t = re.sub(r"[^a-zа-яё0-9]+", "_", title.lower()).strip("_")[:75]
             ev_iso = d_obj.isoformat()
@@ -1349,7 +1349,6 @@ async def sync_official_race_calendars(session: ClientSession) -> Tuple[int, int
     targets = [
         ("CyclingRace", "cyclingrace", "https://cyclingrace.ru/races", parse_cyclingrace_html),
         ("Горизонт", "horizoncycling", "https://horizoncycling.ru/calendar", parse_horizon_html),
-        ("ФВСР", "fvsr", "https://fvsr.ru/highway/calendar?year=2027&month=&day=&categories_ids=", parse_fvsr_html),
     ]
     sources_ok = 0
     total_indexed = 0
