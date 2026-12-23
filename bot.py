@@ -6249,12 +6249,28 @@ def _collect_combined_races(
         summary_clean = (ev.get("summary") or "").strip()
         t_low = title_clean.lower()
         blob_low = f"{t_low} {summary_clean.lower()}"
-        _GLOBAL_EXCLUDE_WORDS = (
+        _GLOBAL_EXCLUDE_TITLE = (
             "кэмп", "кемп", "велокэмп", "велокемп", " camp", "camp ",
             "велокульт", "выставк", "экспо", "expo",
-            "онлайн", "online", "zwift", "wattattack", "rouvy", "mywhoosh",
         )
-        if any(w in t_low for w in _GLOBAL_EXCLUDE_WORDS):
+        _GLOBAL_EXCLUDE_ONLINE = (
+            "онлайн", "online", "zwift", "wattattack", "rouvy", "mywhoosh",
+            "крутилк", "komon", "виртуальн", "велостанок", "на станке",
+        )
+        _GLOBAL_EXCLUDE_FOREIGN = (
+            "нидерланд", "голланди", "netherlands", "europe/amsterdam", "валкенбург",
+            "испани", "spain", "итали", "italy", "франци", "france",
+            "германи", "germany", "бельги", "belgium", "австри", "austria",
+            "швейцар", "switzerland", "турци", "turkey", "китай", "china", "хайнань",
+            "оаэ", "дубай", "dubai", "таиланд", "thailand", "грузи", "georgia",
+            "армени", "armenia", "казахстан", "kazakhstan", "узбекистан", "польш", "чехи",
+            "великобрит", "usa", "сша",
+        )
+        if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
+            continue
+        if any(w in blob_low for w in _GLOBAL_EXCLUDE_ONLINE):
+            continue
+        if any(w in blob_low for w in _GLOBAL_EXCLUDE_FOREIGN):
             continue
 
         is_fat = ("fatracing" in src_ch) or ("fatracing" in src_url.lower()) or ("fatracing" in t_low)
@@ -6293,6 +6309,94 @@ def _collect_combined_races(
     return items
 
 
+
+_SHORT_MONTH_MAP = {
+    "январ": "янв", "феврал": "фев", "март": "мар", "апрел": "апр",
+    "ма": "мая", "июн": "июн", "июл": "июл", "август": "авг",
+    "сентябр": "сен", "октябр": "окт", "ноябр": "ноя", "декабр": "дек",
+}
+
+
+def _format_race_short_date(date_disp: str, ev_iso: str = "") -> str:
+    """Оставляет только чистую компактную дату без дней недели и года: '17 апр', '18–19 сен', '9 мая'."""
+    s = (date_disp or "").strip()
+    # Убираем любые скобки с днями недели: (Суббота), (воскресенье), (Сб–Вс) и т.п.
+    s = re.sub(r"\([^)]*\)", "", s).strip()
+    # Убираем год (2026, 2027)
+    s = re.sub(r"\b20\d{2}\b", "", s).strip(" ,.-")
+    # Сокращаем название месяца
+    def _abbr_m(m: re.Match) -> str:
+        w = m.group(0).lower()
+        for pref, short in _SHORT_MONTH_MAP.items():
+            if w.startswith(pref):
+                return short
+        return w[:3]
+    s = re.sub(r"[А-Яа-яЁё]{3,}", _abbr_m, s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    if s:
+        return s[:12]
+    if ev_iso and re.match(r"^\d{4}-\d{2}-\d{2}$", ev_iso):
+        try:
+            d = datetime.date.fromisoformat(ev_iso)
+            m_full = _RU_MONTHS_GEN[d.month]
+            return f"{d.day} {_SHORT_MONTH_MAP.get(m_full[:5], m_full[:3])}"
+        except Exception:
+            pass
+    return "Скоро"
+
+
+_CITY_LOOKUP = (
+    ("гагр", "Гагра"), ("сухум", "Сухум"), ("пицунд", "Пицунда"),
+    ("красная полян", "Сочи"), ("красной полян", "Сочи"), ("адлер", "Адлер"), ("сириус", "Сириус"), ("сочи", "Сочи"),
+    ("санкт-петербург", "Питер"), ("петербург", "Питер"), ("спб", "Питер"), ("ленобл", "Питер"), ("ленинградск", "Питер"),
+    ("сосновый бор", "Питер"), ("выборг", "Выборг"), ("петяярви", "Питер"),
+    ("москв", "Москва"), ("подмосков", "МО"), ("крылатск", "Москва"), ("дмитров", "МО"), ("серпухов", "МО"),
+    ("краснодар", "Краснодар"), ("геленджик", "Геленджик"), ("новоросс", "Новоросс."), ("анап", "Анапа"), ("горячий ключ", "Юг"),
+    ("нижний новгород", "Нижний"), ("нижнем новгороде", "Нижний"),
+    ("великий новгород", "Новгород"), ("великом новгороде", "Новгород"),
+    ("казан", "Казань"), ("екатеринбург", "Екб"), ("самар", "Самара"),
+    ("новосибирск", "Нск"), ("тул", "Тула"), ("ярославл", "Ярославль"),
+    ("твер", "Тверь"), ("калуг", "Калуга"), ("ростов", "Ростов"), ("соснов", "Питер"),
+    ("онежск", "Карелия"), ("карели", "Карелия"), ("петрозаводск", "Карелия"),
+)
+
+_REGION_SHORT_CITY = {
+    "sochi_abhazia": "Абхазия",
+    "msk": "Москва",
+    "spb": "Питер",
+    "krasnodar": "Юг",
+}
+
+
+def _extract_race_city(rc: Dict[str, Any]) -> str:
+    if rc.get("priority") == 0:
+        return "Гагра"
+    blob = f"{rc.get('title') or ''} {rc.get('summary') or ''}".lower()
+    for pat, city in _CITY_LOOKUP:
+        if pat in blob:
+            return city
+    return _REGION_SHORT_CITY.get(rc.get("region") or "", "")
+
+
+def _shorten_race_title(title: str) -> str:
+    t = (title or "").strip()
+    # Убираем годы и сезоны 2026-2027, 2027
+    t = re.sub(r"\b20\d{2}\s*[–\-/]\s*20\d{2}\b", "", t)
+    t = re.sub(r"\b20\d{2}\b", "", t)
+    # Убираем скобки с пояснениями
+    t = re.sub(r"\([^)]*\)", "", t)
+    # Убираем длинные хвосты после длинного тире, если основная часть уже достаточна (>= 8 симв.)
+    if " — " in t:
+        left = t.split(" — ", 1)[0].strip()
+        if len(left) >= 8:
+            t = left
+    # Сокращаем типовые длинные префиксы
+    t = re.sub(r"^(?:Зимний|Летний|Весенний|Осенний)\s+Кубок\s+", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"^Любительский\s+чемпионат\s+", "Чемп. ", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s{2,}", " ", t).strip(" ,.-—")
+    return t
+
+
 async def build_races_list_ui(
     session: ClientSession,
     user_id: int,
@@ -6326,8 +6430,14 @@ async def build_races_list_ui(
     kb_rows: List[List[Dict[str, Any]]] = []
     if chunk:
         for rc in chunk:
-            d_short = rc["date_display"][:18]
-            btn_lbl = f"{rc['badge']} {d_short} • {rc['title']}"[:56]
+            d_short = _format_race_short_date(rc["date_display"], rc.get("event_date", ""))
+            t_short = _shorten_race_title(rc["title"])
+            city_lbl = _extract_race_city(rc)
+            city_suffix = f". {city_lbl}" if (city_lbl and city_lbl.lower() not in t_short.lower()) else ""
+            max_t_len = max(12, 42 - len(d_short) - len(city_suffix))
+            if len(t_short) > max_t_len:
+                t_short = t_short[: max_t_len - 1].rstrip(" .,-") + "…"
+            btn_lbl = f"{rc['badge']} {d_short} • {t_short}{city_suffix}"
             kb_rows.append([
                 {"text": btn_lbl, "callback_data": f"rc_view:{rc['key']}:{region_filter}:{disc_filter}:{period_filter}:{cur_page}"}
             ])
