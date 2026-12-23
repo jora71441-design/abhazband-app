@@ -140,11 +140,13 @@ async def sb_list_sources(session: ClientSession, active_only: bool = True) -> L
 
 def format_source_label(channel_username: str, source_type: str = "channel") -> str:
     raw = (channel_username or "").strip()
-    if source_type == "rss" or raw.startswith(("http://", "https://")):
+    if source_type in ("rss", "ical") or raw.startswith(("http://", "https://")):
         parsed = urllib.parse.urlparse(raw)
         host = (parsed.netloc or "").replace("www.", "")
         if "youtube.com" in host:
             return "YouTube RSS"
+        if source_type == "ical":
+            return f"{host or raw[:32]} (iCal)"
         return host or raw[:40]
     return f"@{raw}"
 
@@ -158,11 +160,11 @@ async def sb_add_source(
 ) -> Tuple[bool, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY."
-    st = source_type if source_type in ("channel", "chat", "rss") else "channel"
-    if st == "rss":
+    st = source_type if source_type in ("channel", "chat", "rss", "ical") else "channel"
+    if st in ("rss", "ical"):
         ch = (channel_username or "").strip()
         if not ch.startswith(("http://", "https://")) or len(ch) > 250:
-            return False, f"Некорректный RSS URL: {channel_username}"
+            return False, f"Некорректный URL: {channel_username}"
     else:
         ch = normalize_channel(channel_username)
         if not ch or not re.match(r"^[a-z0-9_]{3,64}$", ch):
@@ -828,6 +830,173 @@ async def fetch_rss_posts(
             if attempt == 0:
                 await asyncio.sleep(1.5)
     return [], last_ts, last_err
+
+
+
+
+# ==================== ПАРСЕР ICAL (.ICS) КАЛЕНДАРЕЙ ГОНОК ====================
+_ICAL_RU_MONTHS = [
+    "", "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+]
+
+
+def _ical_unescape(val: str) -> str:
+    s = (val or "").replace("\\n", "\n").replace("\\N", "\n")
+    s = s.replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def _infer_ical_discipline(text_low: str) -> str:
+    if any(w in text_low for w in ("гравел", "гравий", "gravel", "cx", "циклокросс", "офф-роуд", "off-road", "байкпакинг", "бревет")):
+        return "gravel"
+    if any(w in text_low for w in ("мтб", "mtb", "кантри", "xc", "xco", "xcm", "трейл", "эндуро")):
+        return "mtb"
+    if any(w in text_low for w in ("шоссе", "road", "gran fondo", "гран фондо", "критериум", "разделк", "tt", "группов")):
+        return "road"
+    return "all"
+
+
+def _infer_ical_region(text_low: str, fallback: str = "other") -> str:
+    if any(w in text_low for w in ("абхаз", "гагр", "сухум", "сочи", "адлер", "сириус", "поляна")):
+        return "sochi_abhazia"
+    if any(w in text_low for w in ("москв", "мск", "подмосков", "крылатск", "дмитров", "серпухов", "коломн", "волоколамск", "тул", "твер", "ярославл", "калуг")):
+        return "msk"
+    if any(w in text_low for w in ("петербург", "спб", "питер", "ленобл", "выборг", "новгород", "великий новгород", "псков", "карели", "калининград")):
+        return "spb"
+    if any(w in text_low for w in ("краснодар", "геленджик", "новоросс", "анап", "горячий ключ", "адыге", "ростов", "ставропол", "пятигорск", "кисловодск")):
+        return "krasnodar"
+    return _sanitize_region_code(fallback, fallback="other")
+
+
+def parse_ical_events(
+    ics_text: str,
+    default_source_channel: str = "fatracing",
+    default_region: str = "other",
+) -> List[Dict[str, Any]]:
+    """Парсит .ics (iCalendar) без сторонних библиотек и возвращает список событий для events_index."""
+    if not ics_text or "BEGIN:VEVENT" not in ics_text:
+        return []
+    raw_lines = ics_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines: List[str] = []
+    for ln in raw_lines:
+        if ln.startswith((" ", "\t")) and lines:
+            lines[-1] += ln[1:]
+        else:
+            lines.append(ln)
+
+    today_date = datetime.datetime.now(MSK_TZ).date()
+    events_out: List[Dict[str, Any]] = []
+    in_event = False
+    cur: Dict[str, str] = {}
+
+    for ln in lines:
+        s = ln.strip()
+        if s == "BEGIN:VEVENT":
+            in_event = True
+            cur = {}
+            continue
+        if s == "END:VEVENT" and in_event:
+            in_event = False
+            title = _ical_unescape(cur.get("SUMMARY", ""))[:180]
+            dt_raw = cur.get("DTSTART", "").strip()
+            if not title or len(title) < 3 or not dt_raw:
+                continue
+            m_dt = re.search(r"(\d{4})(\d{2})(\d{2})", dt_raw)
+            if not m_dt:
+                continue
+            try:
+                d_obj = datetime.date(int(m_dt.group(1)), int(m_dt.group(2)), int(m_dt.group(3)))
+            except ValueError:
+                continue
+            if d_obj < today_date:
+                continue
+
+            desc_full = _ical_unescape(cur.get("DESCRIPTION", ""))
+            loc_str = _ical_unescape(cur.get("LOCATION", ""))
+            url_str = cur.get("URL", "").strip()
+            if not url_str:
+                m_u = re.search(r"https?://[^\s<>\"'\)\]]+", desc_full)
+                if m_u:
+                    url_str = m_u.group(0).rstrip(".,;:")
+
+            blob_low = f"{title} {loc_str} {desc_full}".lower()
+            disc = _infer_ical_discipline(blob_low)
+            reg = _infer_ical_region(blob_low, fallback=default_region)
+            date_disp = f"{d_obj.day} {_ICAL_RU_MONTHS[d_obj.month]} {d_obj.year}"
+            summary_parts = []
+            if loc_str:
+                summary_parts.append(loc_str[:100])
+            if desc_full:
+                clean_d = re.sub(r"https?://\S+", "", desc_full).strip()
+                clean_d = re.sub(r"\s+", " ", clean_d)
+                if clean_d:
+                    summary_parts.append(clean_d[:260])
+            summary = " — ".join(summary_parts)[:380]
+
+            norm_t = re.sub(r"[^a-zа-яё0-9]+", "_", title.lower()).strip("_")[:75]
+            ev_iso = d_obj.isoformat()
+            src_ch = normalize_channel(default_source_channel) or "ical"
+            if "fatracing" in blob_low or "fatracing" in url_str.lower():
+                src_ch = "fatracing"
+
+            events_out.append({
+                "dedup_key": f"{reg}:{ev_iso}:{norm_t}",
+                "source_channel": src_ch[:64],
+                "source_url": url_str[:260],
+                "region": reg,
+                "discipline": disc,
+                "event_date": ev_iso,
+                "date_display": date_disp,
+                "title": title,
+                "summary": summary,
+            })
+            continue
+
+        if in_event and ":" in ln:
+            k_part, v_part = ln.split(":", 1)
+            key_name = k_part.split(";", 1)[0].strip().upper()
+            if key_name in ("SUMMARY", "DTSTART", "DTEND", "DESCRIPTION", "LOCATION", "URL"):
+                cur[key_name] = v_part
+
+    return events_out
+
+
+async def fetch_ical_events(
+    session: ClientSession,
+    ical_url: str,
+    default_region: str = "other",
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Скачивает .ics по URL и возвращает (events_list, err_str)."""
+    try:
+        async with session.get(ical_url, headers={"User-Agent": USER_AGENT}, timeout=25) as resp:
+            if resp.status != 200:
+                return [], f"iCal HTTP {resp.status} для {ical_url[:80]}"
+            body = await resp.text()
+            src_ch = "fatracing" if "fatracing" in ical_url.lower() else (urllib.parse.urlparse(ical_url).netloc or "ical").replace("www.", "")
+            events = parse_ical_events(body, default_source_channel=src_ch, default_region=default_region)
+            return events, None
+    except Exception as exc:
+        return [], f"Ошибка чтения iCal: {exc}"
+
+
+async def sync_all_ical_sources(session: ClientSession) -> Tuple[int, int, List[str]]:
+    """Обновляет все активные iCal-источники (source_type='ical') в events_index."""
+    sources = await sb_list_sources(session, active_only=True)
+    ical_srcs = [s for s in sources if (s.get("source_type") or "").strip().lower() == "ical"]
+    total_indexed = 0
+    errors: List[str] = []
+    for s in ical_srcs:
+        url = (s.get("channel_username") or "").strip()
+        reg = (s.get("region") or "other").strip().lower()
+        evs, err = await fetch_ical_events(session, url, default_region=reg)
+        if err:
+            errors.append(err)
+            continue
+        if evs:
+            cnt = await sb_upsert_events_index(session, evs)
+            total_indexed += cnt
+    return len(ical_srcs), total_indexed, errors
 
 
 _GEMINI_LOCK = asyncio.Lock()
@@ -1683,6 +1852,8 @@ async def collect_and_draft_all(
             # @liferidelife в рубрике tech используется только для нативной склейки с мировой тех-выжимкой
             if ch_norm == "liferidelife" and src.get("topic") == "tech":
                 continue
+            if (src.get("source_type") or "").strip().lower() == "ical":
+                continue
             key = (src["topic"], src.get("region") or "all")
             grouped.setdefault(key, []).append(src)
 
@@ -2362,6 +2533,21 @@ async def sb_list_upcoming_events(
     return []
 
 
+async def sb_get_event_by_id(session: ClientSession, event_id: int) -> Optional[dict]:
+    """Возвращает одно событие из events_index по его id."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/events_index?id=eq.{int(event_id)}&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data[0] if isinstance(data, list) and data else None
+    except Exception as exc:
+        logging.warning(f"sb_get_event_by_id error: {exc}")
+    return None
+
+
 async def sb_cleanup_past_events(session: ClientSession) -> bool:
     """Удаляет из events_index события, дата которых уже прошла по МСК."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
@@ -2867,6 +3053,11 @@ async def answer_concierge_question(
         f"{name_style_rule}"
         "2. Опирайся ТОЛЬКО на факты, даты и ссылки из блоков ниже. НИКОГДА не выдумывай несуществующие выезды, даты, цены, промокоды или ссылки!\n"
         f"{geo_behavior}\n"
+        "3.0. ПРИОРИТЕТ ГОНОК И СТАРТОВ (ABHAZ BAND -> FATRACING -> ОСТАЛЬНЫЕ): "
+        "при запросе гонок/стартов на год или сезон ВСЕГДА ставь первыми события Abhaz Band (Hill Climb, KoM: VeloRun, Dour Tour), "
+        "затем гонки партнёра FATRACING (source_channel=fatracing или fatracing.ru), и только потом остальные старты. "
+        "Если пользователь спрашивает про конкретный период (месяц/сезон) и в этот период у Abhaz Band нет гонок — "
+        "ставь в приоритет гонки FATRACING (если они есть в этот период), а затем показывай остальных.\n"
         "3.1. ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND: если пользователь спрашивает про кэмпы, поездки в Абхазию, календарь или планы на сезон "
         "(весна, осень, зима и т.д.), после основного ответа добавь ниже отдельным коротким абзацем мягкое, живое упоминание "
         "про подходящие фестивали или гонки Abhaz Band (из блока «ФЕСТИВАЛИ И ГОНКИ ABHAZ BAND» или «БАЗА ЗНАНИЙ» — в первую очередь в тот же сезон, "
