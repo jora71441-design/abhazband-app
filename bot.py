@@ -6273,6 +6273,7 @@ def _is_fatracing_own_event(title_low: str, blob_low: str) -> bool:
 
 _OFFICIAL_ORGANIZER_CHANNELS = {
     "cyclingrace",
+    "fvsr",
     "ralanpro",
     "ralan_pro",
     "granfondoru",
@@ -6521,7 +6522,7 @@ def _collect_combined_races(
 
         if any(w in t_low for w in _GLOBAL_EXCLUDE_TITLE):
             continue
-        if any(w in blob_low for w in ("велотур", "беговой трейл", "беговая ультра", "трейлраннинг")):
+        if any(w in blob_low for w in ("велотур", "беговой трейл", "беговая ультра", "трейлраннинг", "edge ultra", "edge-ultra")):
             continue
         if any(w in blob_low for w in _GLOBAL_EXCLUDE_ONLINE):
             continue
@@ -6645,7 +6646,7 @@ async def build_races_list_ui(
 ) -> Tuple[str, Dict[str, Any]]:
     if not RIDES_DATA:
         await load_remote_data()
-    indexed = await aggregator.sb_list_upcoming_events(session, region=None, limit=80)
+    indexed = await aggregator.sb_list_upcoming_events(session, region=None, limit=500)
     races = _collect_combined_races(indexed, region_filter=region_filter, disc_filter=disc_filter, period_filter=period_filter)
 
     per_page = 6
@@ -8076,6 +8077,21 @@ async def handle_text(session: ClientSession, message: dict):
                     message_thread_id=thread_id,
                 )
                 return
+
+        if text.startswith("/sync_races"):
+            await send_message(session, chat_id, "⏳ Синхронизирую официальные календари (CyclingRace, Горизонт, ФВСР)...", message_thread_id=thread_id)
+            s_ok, s_cnt, s_errs = await aggregator.sync_official_race_calendars(session)
+            err_blk = ("\n⚠️ Замечания:\n" + "\n".join(f"• {html.escape(e)}" for e in s_errs)) if s_errs else ""
+            await send_message(
+                session,
+                chat_id,
+                f"🏁 <b>Синхронизация календарей организаторов завершена!</b>\n"
+                f"• Источников обновлено: <b>{s_ok}/3</b>\n"
+                f"• Загружено/обновлено стартов: <b>{s_cnt}</b>{err_blk}",
+                reply_markup={"inline_keyboard": [[{"text": "🏁 Открыть Гонки и старты", "callback_data": "rc_open"}]]},
+                message_thread_id=thread_id,
+            )
+            return
 
         if text.startswith("/test_105"):
             set_res = await setup_bot_settings(session)
