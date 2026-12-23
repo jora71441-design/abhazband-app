@@ -6000,13 +6000,19 @@ def get_digest_hours_ui(current_hour: int) -> Tuple[str, Dict[str, Any]]:
 
 
 def _build_month_events_summary(year: int, month: int) -> List[str]:
-    """Собирает список уникальных событий за выбранный месяц с согласованными цветными метками."""
+    """Собирает список уникальных предстоящих событий за выбранный месяц (прошедшие даты автоматически скрываются)."""
     prefix = f"{year}-{month:02d}-"
+    today_msk = datetime.datetime.now(MSK_TZ).date()
     seen_titles = set()
     lines: List[str] = []
     for date_key in sorted(RIDES_DATA.keys()):
         if not date_key.startswith(prefix):
             continue
+        try:
+            if datetime.date.fromisoformat(date_key) < today_msk:
+                continue
+        except ValueError:
+            pass
         item = RIDES_DATA[date_key]
         sig = (item["type"], item["title"], item.get("date_display", ""))
         if sig in seen_titles:
@@ -6044,6 +6050,7 @@ def get_calendar_ui(year: int, month: int):
 
     markup["inline_keyboard"].append([{"text": d, "callback_data": "ignore"} for d in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]])
 
+    today_msk = datetime.datetime.now(MSK_TZ).date()
     cal = calendar.monthcalendar(year, month)
     for week in cal:
         row = []
@@ -6052,7 +6059,8 @@ def get_calendar_ui(year: int, month: int):
                 row.append({"text": " ", "callback_data": "ignore"})
             else:
                 date_str = f"{year}-{month:02d}-{day:02d}"
-                if date_str in RIDES_DATA:
+                is_past = datetime.date(year, month, day) < today_msk
+                if date_str in RIDES_DATA and not is_past:
                     ride_item = RIDES_DATA[date_str]
                     btn: Dict[str, Any] = {
                         "text": f"[{day}]",
@@ -6071,7 +6079,7 @@ def get_calendar_ui(year: int, month: int):
     ])
 
     events_lines = _build_month_events_summary(year, month)
-    events_block = "\n".join(events_lines) if events_lines else "<i>В этом месяце запланированных выездов в списке пока нет.</i>"
+    events_block = "\n".join(events_lines) if events_lines else "<i>В этом месяце ближайших запланированных выездов уже нет — листай на следующий месяц ▶️</i>"
 
     text = (
         f"📅 <b>КАЛЕНДАРЬ ЗАЕЗДОВ ({MONTH_NAMES[month]} {year})</b>\n\n"
