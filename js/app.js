@@ -59,6 +59,8 @@ function openInitialTabFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const rawParam = (
       params.get('startapp') ||
+      params.get('tgWebAppStartParam') ||
+      params.get('start_param') ||
       params.get('tab') ||
       window.Telegram?.WebApp?.initDataUnsafe?.start_param ||
       ''
@@ -66,7 +68,7 @@ function openInitialTabFromUrl() {
 
     if (!rawParam || rawParam.toLowerCase() === 'overview') return;
 
-    // 1. Прямое открытие карточки заезда: startapp=ride_<ride_id>
+    // 1. Прямое открытие карточки заезда: startapp=ride_<ride_id> (например, ride_weekend_ny_2027)
     if (rawParam.startsWith('ride_')) {
       const rideId = decodeURIComponent(rawParam.slice(5)).trim();
       _activateTabByKey('calendar');

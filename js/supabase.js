@@ -202,7 +202,7 @@ async function fetchUserConfirmedSlots(telegramId) {
       .from('user_slots')
       .select('id, slot_id, slot_type, slot_title, status, total_amount, paid_amount, tariff_note, created_at')
       .eq('telegram_id', Number(telegramId))
-      .eq('status', 'confirmed')
+      .in('status', ['confirmed', 'active'])
       .order('created_at', { ascending: false });
     if (error) {
       console.warn('Ошибка чтения user_slots:', error);
@@ -212,6 +212,90 @@ async function fetchUserConfirmedSlots(telegramId) {
   } catch (e) {
     console.warn('Ошибка fetchUserConfirmedSlots:', e);
     return [];
+  }
+}
+
+// Получение всех активных и ожидающих слотов участника из Supabase (резервный источник, если BOT_API_URL не задан)
+async function fetchUserAllSlots(telegramId) {
+  if (!supabaseClient || !telegramId) return [];
+  try {
+    const { data, error } = await supabaseClient
+      .from('user_slots')
+      .select('id, slot_id, slot_type, slot_title, status, total_amount, paid_amount, tariff_note, created_at')
+      .eq('telegram_id', Number(telegramId))
+      .in('status', ['confirmed', 'active', 'pending'])
+      .order('created_at', { ascending: false });
+    if (error) {
+      console.warn('Ошибка чтения всех user_slots:', error);
+      return [];
+    }
+    return data || [];
+  } catch (e) {
+    console.warn('Ошибка fetchUserAllSlots:', e);
+    return [];
+  }
+}
+
+// Получение личного кабинета и слотов через защищённый API помощника (GET /api/cabinet)
+async function fetchCabinetFromApi() {
+  const apiBase = (typeof BOT_API_URL !== 'undefined' && BOT_API_URL) ? String(BOT_API_URL).replace(/\/+$/, '') : '';
+  const initData = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+  if (!apiBase || !initData) return null;
+
+  try {
+    const resp = await fetch(`${apiBase}/api/cabinet`, {
+      method: 'GET',
+      headers: {
+        'X-Telegram-Init-Data': initData
+      }
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return (data && data.ok) ? data : null;
+  } catch (e) {
+    console.warn('Ошибка GET /api/cabinet:', e);
+    return null;
+  }
+}
+
+// Запись на заезд в 1 клик через защищённый API помощника (POST /api/rides/register)
+async function registerRideOneClickWebApp({ rideId, group }) {
+  const apiBase = (typeof BOT_API_URL !== 'undefined' && BOT_API_URL) ? String(BOT_API_URL).replace(/\/+$/, '') : '';
+  const initData = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+  if (!apiBase || !initData) {
+    return { ok: false, fallbackToBot: true, error: 'API бэкенда не подключён или открыто вне Telegram.' };
+  }
+
+  try {
+    const resp = await fetch(`${apiBase}/api/rides/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Telegram-Init-Data': initData
+      },
+      body: JSON.stringify({
+        ride_id: String(rideId || '').trim(),
+        group: String(group || '').trim()
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data && data.ok) {
+      return {
+        ok: true,
+        alreadyExists: Boolean(data.already_exists),
+        status: data.status || 'pending',
+        slot: data.slot || null,
+        message: data.message || 'Заявка отправлена, ждём подтверждения.'
+      };
+    }
+    return {
+      ok: false,
+      fallbackToBot: resp.status >= 500,
+      error: (data && data.error) || `Ошибка сервера (${resp.status})`
+    };
+  } catch (e) {
+    console.warn('Ошибка POST /api/rides/register:', e);
+    return { ok: false, fallbackToBot: true, error: 'Не удалось связаться с сервером помощника.' };
   }
 }
 

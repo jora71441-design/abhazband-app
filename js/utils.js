@@ -55,9 +55,26 @@ function openFititi() {
 
 // Шеринг заезда (прямой переход на карточку события в Abhaz Band Hub)
 function shareRide(title, date, rideId) {
-  const startParam = rideId ? `ride_${encodeURIComponent(String(rideId).trim())}` : 'calendar';
+  const cleanId = String(rideId || '').trim();
+  const startParam = cleanId ? `ride_${encodeURIComponent(cleanId)}` : 'calendar';
   const botAppUrl = `https://t.me/AbhazBand_bot?startapp=${startParam}`;
-  const text = `🚴 Поедешь со мной на заезд?\n\n"${title}"\n📅 ${date}\n\n👉 Открыть детали и занять слот в Abhaz Band Hub:`;
+  const matchedRide = (typeof rides !== 'undefined' && Array.isArray(rides) && cleanId)
+    ? rides.find(r => r.id === cleanId)
+    : null;
+
+  let text;
+  if (cleanId === 'weekend_ny_2027') {
+    text =
+      `🚴 Поехали вместе на «${title}»!\n\n` +
+      `📅 ${date}\n` +
+      `🔥 2 дня в составе новогоднего кемпа Abhaz Band: формат «Один день — две истории» (Шоссе и Гравел), Пицунда + Мюссера и Форелевое хозяйство, техничка от границы Псоу и проживание на базе в Гагре.\n` +
+      `💰 ${matchedRide?.price || '10 000 ₽ за 2 дня'}\n\n` +
+      `👉 Открыть программу и записаться в 1 клик в помощнике Abhaz Band:`;
+  } else {
+    const priceLine = matchedRide?.price ? `\n💰 ${matchedRide.price}` : '';
+    text = `🚴 Поедешь со мной на заезд?\n\n«${title}»\n📅 ${date}${priceLine}\n\n👉 Открыть детали и занять слот в Abhaz Band Hub:`;
+  }
+
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(botAppUrl)}&text=${encodeURIComponent(text)}`;
   
   if (window.Telegram?.WebApp?.openTelegramLink) {

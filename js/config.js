@@ -19,5 +19,8 @@ const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const BROADCAST_BOT_TOKEN = "";
 const BROADCAST_ADMIN_ID = 303365656;
 
-// --- КОД ДОСТУПА В ЗАКРЫТЫЙ КЭМП ---
+// --- API БЭКЕНДА ПОМОЩНИКА (RENDER) ---
+const BOT_API_URL = "https://abhazband-app.onrender.com";
+
+// --- КОД ДОСТУПА В ЗАКРЫТЫЙ КЕМП ---
 const CAMP_SECRET_PIN = "ABHAZ2026";
