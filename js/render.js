@@ -246,10 +246,15 @@ function renderRides() {
         camp: 'event-camp'
       };
       const eventClass = classMap[ride.type] || 'event-social';
+      const hasCampOverlap = ride.type !== 'camp' && dayRides.some(r => r.type === 'camp');
+      const overlapClass = hasCampOverlap ? ' has-camp-overlap' : '';
+      const dotsHtml = dayRides.length > 1
+        ? `<div class="calendar-day-dots">${dayRides.slice(0, 2).map(r => `<div class="calendar-day-dot dot-${r.type || 'social'}"></div>`).join('')}</div>`
+        : `<div class="calendar-day-dot"></div>`;
       daysHtml += `
-        <div class="calendar-day-cell ${eventClass}" style="${todayInlineStyle}" onclick="openRideModal('${ride.id}')">
+        <div class="calendar-day-cell ${eventClass}${overlapClass}" style="${todayInlineStyle}" onclick="openRideModal('${ride.id}')">
           <span>${day}</span>
-          <div class="calendar-day-dot"></div>
+          ${dotsHtml}
         </div>
       `;
     } else {
@@ -314,7 +319,7 @@ function renderRides() {
         </div>
         <div class="legend-item">
           <span class="legend-color-dot" style="background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);"></span>
-          <span>Кэмпы</span>
+          <span>Кемпы</span>
         </div>
       </div>
     </div>
@@ -370,6 +375,233 @@ function changeCalendarMonth(delta) {
   renderRides();
 }
 
+// Состояние выбора группы при записи в 1 клик
+window.__rideRegSelectedGroup = window.__rideRegSelectedGroup || {};
+window.__openRideModalId = null;
+
+function _extractGroupFromSlotRecord(slot) {
+  if (!slot) return '';
+  const direct = String(slot.group || '').toLowerCase();
+  if (direct === 'shosse' || direct === 'gravel') return direct;
+  const note = String(slot.tariff_note || '').toLowerCase();
+  if (note.includes('шоссе') || note.includes('shosse')) return 'shosse';
+  if (note.includes('гравел') || note.includes('gravel')) return 'gravel';
+  return '';
+}
+
+function _formatGroupLabelRu(groupCode) {
+  if (groupCode === 'shosse') return 'Шоссе';
+  if (groupCode === 'gravel') return 'Гравел';
+  return '';
+}
+
+function getUserSlotStatusById(slotId) {
+  if (!slotId) return null;
+  const confirmed = (typeof userConfirmedSlots !== 'undefined' && Array.isArray(userConfirmedSlots))
+    ? userConfirmedSlots.find(s => s.slot_id === slotId)
+    : null;
+  if (confirmed) return Object.assign({ status: 'confirmed' }, confirmed);
+
+  const pending = (typeof userPendingSlots !== 'undefined' && Array.isArray(userPendingSlots))
+    ? userPendingSlots.find(s => s.slot_id === slotId)
+    : null;
+  if (pending) return Object.assign({ status: 'pending' }, pending);
+
+  return null;
+}
+
+function selectRideRegGroup(rideId, groupCode) {
+  window.__rideRegSelectedGroup[rideId] = groupCode;
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  refreshOpenRideModalRegistration();
+}
+
+function openSlotInCabinetFromModal(slotId) {
+  closeRideModal();
+  if (typeof _activateTabByKey === 'function') {
+    _activateTabByKey('my-camp');
+  } else if (typeof switchTab === 'function') {
+    switchTab('my-camp-tab', null);
+  }
+  const campBtn = document.getElementById('cab-btn-camp');
+  if (typeof switchCabinetSubTab === 'function') {
+    switchCabinetSubTab('cab-camp', campBtn || null);
+  }
+  if (typeof selectActiveUserSlot === 'function') {
+    selectActiveUserSlot(slotId);
+  }
+}
+
+function buildRideRegistrationHtml(ride) {
+  const safeTitle = ride.title.replace(/'/g, "\\'");
+  const safeDate = ride.dateDisplay.replace(/'/g, "\\'");
+
+  if (!ride.oneClickRegister) {
+    return `
+      <div style="display: flex; gap: 8px;">
+        <button onclick="bookSlotViaBot('${ride.id}')" 
+           class="btn" 
+           style="flex: 2; padding: 12px 0; font-size: 13px; text-align: center;">
+          🚴 Занять слот на этот выезд
+        </button>
+        <button onclick="shareRide('${safeTitle}', '${safeDate}', '${ride.id}')" 
+                class="btn btn-secondary" 
+                style="flex: 1; padding: 12px 0; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 4px;">
+          <span>🔗</span> Поделиться
+        </button>
+      </div>
+    `;
+  }
+
+  const slotRec = getUserSlotStatusById(ride.id);
+  const status = slotRec ? String(slotRec.status || '').toLowerCase() : '';
+  const grpCode = _extractGroupFromSlotRecord(slotRec);
+  const grpLabel = _formatGroupLabelRu(grpCode);
+  const selectedGroup = window.__rideRegSelectedGroup[ride.id] || grpCode || 'shosse';
+  window.__rideRegSelectedGroup[ride.id] = selectedGroup;
+
+  let statusBlockHtml = '';
+  if (status === 'confirmed' || status === 'active') {
+    statusBlockHtml = `
+      <div class="ride-status-banner status-confirmed">
+        <div style="font-weight: 800; margin-bottom: 4px;">✅ Слот активен</div>
+        <div style="font-size: 12px; color: #d1fae5;">
+          ${grpLabel ? `Выбранная группа: <b>${grpLabel}</b>. ` : ''}Точка базы в Гагре, GPX-треки и чек-лист подготовки открыты в твоём личном кабинете.
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button onclick="openSlotInCabinetFromModal('${ride.id}')" class="btn" style="flex: 2; padding: 12px 0; font-size: 13px; background: #10b981; color: #052e16; font-weight: 800;">
+          🏕 Открыть в личном кабинете
+        </button>
+        <button onclick="shareRide('${safeTitle}', '${safeDate}', '${ride.id}')" class="btn btn-secondary" style="flex: 1; padding: 12px 0; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 4px;">
+          <span>🔗</span> Поделиться
+        </button>
+      </div>
+    `;
+  } else if (status === 'pending') {
+    statusBlockHtml = `
+      <div class="ride-status-banner status-pending">
+        <div style="font-weight: 800; margin-bottom: 4px;">⏳ Заявка отправлена, ждём подтверждения</div>
+        <div style="font-size: 12px; color: #fef3c7;">
+          ${grpLabel ? `Выбранная группа: <b>${grpLabel}</b>. ` : ''}Как только организатор активирует слот, помощник Abhaz Band пришлёт уведомление, а точка базы и чек-лист откроются в личном кабинете.
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <a href="https://t.me/Piti4?text=${encodeURIComponent(`Привет! Оставил(а) заявку на ${ride.title} (${grpLabel || 'группа выбрана'})`)}" target="_blank" class="btn" style="flex: 2; padding: 12px 0; font-size: 13px; text-align: center; text-decoration: none;">
+          💬 Написать @Piti4
+        </a>
+        <button onclick="shareRide('${safeTitle}', '${safeDate}', '${ride.id}')" class="btn btn-secondary" style="flex: 1; padding: 12px 0; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 4px;">
+          <span>🔗</span> Поделиться
+        </button>
+      </div>
+    `;
+  } else {
+    statusBlockHtml = `
+      <div class="ride-reg-box">
+        <div style="font-size: 12px; font-weight: 700; color: #f8fafc;">Выбери свою группу:</div>
+        <div class="ride-group-picker">
+          <button type="button" class="ride-group-btn ${selectedGroup === 'shosse' ? 'active' : ''}" onclick="selectRideRegGroup('${ride.id}', 'shosse')">
+            🛣️ Шоссе
+          </button>
+          <button type="button" class="ride-group-btn ${selectedGroup === 'gravel' ? 'active' : ''}" onclick="selectRideRegGroup('${ride.id}', 'gravel')">
+            🪨 Гравел
+          </button>
+        </div>
+        <div id="ride-reg-feedback-${ride.id}" style="font-size: 12px; color: #f87171; margin-bottom: 6px; display: none;"></div>
+        <div style="display: flex; gap: 8px;">
+          <button id="ride-reg-submit-${ride.id}" onclick="submitOneClickRideRegistration('${ride.id}')" class="btn" style="flex: 2; padding: 12px 0; font-size: 13px; background: #ef4444; color: #fff; font-weight: 800;">
+            ⚡ Записаться в 1 клик
+          </button>
+          <button onclick="shareRide('${safeTitle}', '${safeDate}', '${ride.id}')" class="btn btn-secondary" style="flex: 1; padding: 12px 0; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 4px;">
+            <span>🔗</span> Поделиться
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  return statusBlockHtml;
+}
+
+function refreshOpenRideModalRegistration() {
+  const openId = window.__openRideModalId;
+  if (!openId) return;
+  const slotContainer = document.getElementById('ride-modal-reg-slot');
+  if (!slotContainer) return;
+  const ride = rides.find(r => r.id === openId);
+  if (!ride) return;
+  slotContainer.innerHTML = buildRideRegistrationHtml(ride);
+}
+
+async function submitOneClickRideRegistration(rideId) {
+  const ride = rides.find(r => r.id === rideId);
+  if (!ride) return;
+  const group = window.__rideRegSelectedGroup[rideId] || 'shosse';
+  const btn = document.getElementById(`ride-reg-submit-${rideId}`);
+  const feedback = document.getElementById(`ride-reg-feedback-${rideId}`);
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = '⏳ Отправляем заявку...';
+  }
+  if (feedback) {
+    feedback.style.display = 'none';
+    feedback.innerText = '';
+  }
+
+  if (typeof registerRideOneClickWebApp === 'function') {
+    const res = await registerRideOneClickWebApp({ rideId, group });
+    if (res && res.ok) {
+      const slotObj = res.slot || {
+        slot_id: ride.id,
+        slot_type: ride.type || 'weekend',
+        slot_title: ride.title,
+        status: res.status || 'pending',
+        group,
+        tariff_note: `Группа: ${_formatGroupLabelRu(group)}`
+      };
+      if (slotObj.status === 'confirmed' || slotObj.status === 'active') {
+        userConfirmedSlots = [slotObj, ...userConfirmedSlots.filter(s => s.slot_id !== ride.id)];
+        userPendingSlots = userPendingSlots.filter(s => s.slot_id !== ride.id);
+      } else {
+        userPendingSlots = [slotObj, ...userPendingSlots.filter(s => s.slot_id !== ride.id)];
+      }
+      if (window.Telegram?.WebApp?.HapticFeedback) {
+        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+      }
+      refreshOpenRideModalRegistration();
+      if (typeof renderPendingSlotsInLockedCard === 'function') renderPendingSlotsInLockedCard();
+      if (typeof checkCampAccessOnLoad === 'function') {
+        checkCampAccessOnLoad();
+      }
+      return;
+    }
+
+    if (res && res.fallbackToBot) {
+      bookSlotViaBot(`${ride.id}__${group}`);
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = '⚡ Записаться в 1 клик';
+      }
+      return;
+    }
+
+    if (feedback) {
+      feedback.innerText = (res && res.error) || 'Не удалось отправить заявку. Попробуй ещё раз.';
+      feedback.style.display = 'block';
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = '⚡ Записаться в 1 клик';
+    }
+    return;
+  }
+
+  bookSlotViaBot(`${ride.id}__${group}`);
+}
+
 // Открытие всплывающего окна с условиями заезда
 function openRideModal(rideId) {
   const ride = rides.find(r => r.id === rideId);
@@ -378,6 +610,8 @@ function openRideModal(rideId) {
   const modal = document.getElementById('ride-sheet-modal');
   const overlay = document.getElementById('ride-sheet-overlay');
   if (!modal || !overlay) return;
+
+  window.__openRideModalId = rideId;
 
   if (window.Telegram?.WebApp?.HapticFeedback) {
     window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
@@ -388,6 +622,41 @@ function openRideModal(rideId) {
     window.Telegram.WebApp.BackButton.show();
     window.Telegram.WebApp.BackButton.onClick(closeRideModal);
   }
+
+  const priceHtml = ride.price ? `
+    <div class="ride-price-banner">
+      <div>
+        <div class="ride-price-label">💰 Условия участия</div>
+        <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">Формат «Один день — две истории» (Шоссе / Гравел)</div>
+      </div>
+      <div class="ride-price-val">${ride.price}</div>
+    </div>
+  ` : '';
+
+  const daysTracksHtml = (Array.isArray(ride.daysTracks) && ride.daysTracks.length > 0) ? `
+    <div class="sheet-section-title">🗺️ Маршруты и GPX-треки</div>
+    <div style="margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px;">
+      ${ride.daysTracks.map(d => {
+        const shMeta = TRACKS_REGISTRY[d.shosse];
+        const grMeta = TRACKS_REGISTRY[d.gravel];
+        return `
+          <div style="background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 9px 11px;">
+            <div style="font-size: 12px; font-weight: 700; color: #f8fafc; margin-bottom: 4px;">${d.dayLabel}</div>
+            <div style="font-size: 11px; color: #94a3b8; line-height: 1.45;">
+              🛣️ Шоссе: <span style="color:#38bdf8;">${shMeta ? shMeta.label : d.shosse}</span><br>
+              🪨 Гравел: <span style="color:#f59e0b;">${grMeta ? grMeta.label : d.gravel}</span>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  ` : '';
+
+  const cabinetNoteHtml = ride.cabinetNote ? `
+    <div class="ride-cabinet-note">
+      🔒 <b>Личный кабинет участника:</b> ${ride.cabinetNote}
+    </div>
+  ` : '';
 
   modal.innerHTML = `
     <div class="bottom-sheet-handle"></div>
@@ -410,6 +679,8 @@ function openRideModal(rideId) {
     <h3 class="sheet-title">${ride.title}</h3>
     <div class="sheet-subtitle">${ride.subtitle}</div>
 
+    ${priceHtml}
+
     <!-- Метрики заезда -->
     <div class="sheet-metrics-grid">
       <div class="sheet-metric-box">
@@ -421,7 +692,7 @@ function openRideModal(rideId) {
         <span class="sheet-metric-val">${ride.stats.elevation}</span>
       </div>
       <div class="sheet-metric-box">
-        <span class="sheet-metric-label">⚡ Темп пачки</span>
+        <span class="sheet-metric-label">⚡ Темп / группы</span>
         <span class="sheet-metric-val">${ride.stats.pace}</span>
       </div>
       <div class="sheet-metric-box">
@@ -431,7 +702,7 @@ function openRideModal(rideId) {
     </div>
 
     <!-- Тайминг дня и логистика -->
-    <div class="sheet-section-title">⏰ Логистика и тайминг</div>
+    <div class="sheet-section-title">⏰ Программа и тайминги</div>
     <div style="margin-bottom: 14px;">
       ${ride.timing.map(item => `
         <div class="sheet-timing-item">
@@ -441,9 +712,11 @@ function openRideModal(rideId) {
       `).join('')}
     </div>
 
+    ${daysTracksHtml}
+
     <!-- Что входит в слот -->
-    <div class="sheet-section-title">🎒 Включено в слот</div>
-    <div style="margin-bottom: 18px;">
+    <div class="sheet-section-title">🎒 Включено в стоимость</div>
+    <div style="margin-bottom: 14px;">
       ${ride.included.map(inc => `
         <div class="sheet-included-item">
           <span class="sheet-included-icon">✓</span>
@@ -452,18 +725,11 @@ function openRideModal(rideId) {
       `).join('')}
     </div>
 
-    <!-- Кнопки действий -->
-    <div style="display: flex; gap: 8px;">
-      <button onclick="bookSlotViaBot('${ride.id}')" 
-         class="btn" 
-         style="flex: 2; padding: 12px 0; font-size: 13px; text-align: center;">
-        🚴 Занять слот на этот выезд
-      </button>
-      <button onclick="shareRide('${ride.title.replace(/'/g, "\\'")}', '${ride.dateDisplay.replace(/'/g, "\\'")}', '${ride.id}')" 
-              class="btn btn-secondary" 
-              style="flex: 1; padding: 12px 0; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 4px;">
-        <span>🔗</span> Поделиться
-      </button>
+    ${cabinetNoteHtml}
+
+    <!-- Запись / Статус слота и Шеринг -->
+    <div id="ride-modal-reg-slot">
+      ${buildRideRegistrationHtml(ride)}
     </div>
   `;
 
@@ -476,6 +742,7 @@ function closeRideModal(event) {
   if (event && event.target && event.target.closest('#ride-sheet-modal') && !event.target.closest('.sheet-back-btn') && !event.target.closest('.sheet-close-btn')) {
     return;
   }
+  window.__openRideModalId = null;
   const overlay = document.getElementById('ride-sheet-overlay');
   if (overlay) {
     overlay.classList.remove('active');
@@ -540,6 +807,8 @@ function renderVelouyutUI() {
 
 // ==================== ЛОГИКА КАБИНЕТА «МОЙ КЭМП» (СЛОТЫ + СИНХРОНИЗИРОВАННАЯ БАЗА GPX 2027) ====================
 let userConfirmedSlots = [];
+let userPendingSlots = [];
+let cabinetBaseLocation = null;
 let activeUserSlot = null;
 const activeLeafletMaps = {};
 const gpxFileCache = {};
@@ -951,41 +1220,109 @@ function closeFullscreenMap() {
   }
 }
 
+function renderPendingSlotsInLockedCard() {
+  const lockCard = document.getElementById('my-camp-locked');
+  if (!lockCard) return;
+
+  let pendingBox = document.getElementById('my-camp-pending-slots-box');
+  if (!pendingBox) {
+    pendingBox = document.createElement('div');
+    pendingBox.id = 'my-camp-pending-slots-box';
+    const header = lockCard.querySelector('.lock-header');
+    if (header && header.parentNode) {
+      header.insertAdjacentElement('afterend', pendingBox);
+    } else {
+      lockCard.prepend(pendingBox);
+    }
+  }
+
+  if (!userPendingSlots || userPendingSlots.length === 0) {
+    pendingBox.innerHTML = '';
+    return;
+  }
+
+  pendingBox.innerHTML = userPendingSlots.map(s => {
+    const grp = _formatGroupLabelRu(_extractGroupFromSlotRecord(s));
+    const title = s.slot_title || s.slot_id || 'Выезд Abhaz Band';
+    return `
+      <div class="ride-status-banner status-pending" style="text-align:left; margin: 12px 0;">
+        <div style="font-weight: 800; margin-bottom: 4px;">⏳ Заявка отправлена, ждём подтверждения</div>
+        <div style="font-size: 12px; color: #fef3c7;">
+          <b>${title}</b>${grp ? ` • группа: <b>${grp}</b>` : ''}<br>
+          Как только организатор активирует слот, помощник Abhaz Band пришлёт уведомление — здесь откроются точка базы в Гагре, треки и чек-лист подготовки.
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 async function checkCampAccessOnLoad() {
   try {
     const userId = (typeof tgUser !== 'undefined' && tgUser?.id)
       ? Number(tgUser.id)
       : Number(window.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
 
-    let slots = [];
-    if (userId && typeof fetchUserConfirmedSlots === 'function') {
-      slots = await fetchUserConfirmedSlots(userId);
+    let allSlots = [];
+    cabinetBaseLocation = null;
+
+    // 1. Приоритет: защищённый эндпоинт помощника GET /api/cabinet
+    if (typeof fetchCabinetFromApi === 'function') {
+      const apiCabinet = await fetchCabinetFromApi();
+      if (apiCabinet && Array.isArray(apiCabinet.slots)) {
+        allSlots = apiCabinet.slots;
+        if (apiCabinet.base_location) {
+          cabinetBaseLocation = apiCabinet.base_location;
+        }
+      }
     }
 
+    // 2. Резервный путь через Supabase (если BOT_API_URL не задан или открыто вне WebApp)
+    if (allSlots.length === 0 && userId) {
+      if (typeof fetchUserAllSlots === 'function') {
+        allSlots = await fetchUserAllSlots(userId);
+      } else if (typeof fetchUserConfirmedSlots === 'function') {
+        allSlots = await fetchUserConfirmedSlots(userId);
+      }
+    }
+
+    let confirmedSlots = allSlots.filter(s => {
+      const st = String(s.status || 'confirmed').toLowerCase();
+      return st === 'confirmed' || st === 'active';
+    });
+    const pendingSlots = allSlots.filter(s => String(s.status || '').toLowerCase() === 'pending');
+
     const isAdmin = typeof BROADCAST_ADMIN_ID !== 'undefined' && userId === Number(BROADCAST_ADMIN_ID);
-    if (isAdmin && slots.length === 0) {
-      slots = [
-        { slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кэмп Abhaz Band 2027' },
-        { slot_id: 'weekend_nov_28_29', slot_type: 'weekend', slot_title: 'Сухум — Очамчыра — Гал — ИнгурГЭС' },
-        { slot_id: 'social_dec_5', slot_type: 'social', slot_title: 'Псоу — Мюссера — Форелевое хозяйство' }
+    if (isAdmin && confirmedSlots.length === 0) {
+      confirmedSlots = [
+        { slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кемп Abhaz Band 2027', status: 'confirmed' },
+        { slot_id: 'weekend_ny_2027', slot_type: 'weekend', slot_title: 'Abhaz Band Weekend: New Year 2027', status: 'confirmed', tariff_note: 'Группа: Шоссе' },
+        { slot_id: 'social_dec_5', slot_type: 'social', slot_title: 'Псоу — Мюссера — Форелевое хозяйство', status: 'confirmed' }
       ];
     }
 
-    if (slots.length > 0) {
-      userConfirmedSlots = slots;
-      activeUserSlot = slots[0];
+    userPendingSlots = pendingSlots;
+    renderPendingSlotsInLockedCard();
+
+    if (confirmedSlots.length > 0) {
+      userConfirmedSlots = confirmedSlots;
+      if (!activeUserSlot || !confirmedSlots.some(s => s.slot_id === activeUserSlot.slot_id)) {
+        activeUserSlot = confirmedSlots[0];
+      }
       showUnlockedCamp();
+      refreshOpenRideModalRegistration();
       return;
     }
 
     const savedPin = localStorage.getItem('abhaz_camp_pin');
     if (savedPin === CAMP_SECRET_PIN) {
-      userConfirmedSlots = [{ slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кэмп Abhaz Band 2027' }];
+      userConfirmedSlots = [{ slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кемп Abhaz Band 2027', status: 'confirmed' }];
       activeUserSlot = userConfirmedSlots[0];
       showUnlockedCamp();
     }
+
+    refreshOpenRideModalRegistration();
   } catch (e) {
-    console.error('Ошибка проверки доступа в Мой кэмп:', e);
+    console.error('Ошибка проверки доступа в Мой кемп:', e);
   }
 }
 
@@ -999,7 +1336,7 @@ function unlockCamp() {
   if (val === CAMP_SECRET_PIN) {
     localStorage.setItem('abhaz_camp_pin', CAMP_SECRET_PIN);
     if (errorMsg) errorMsg.style.display = 'none';
-    userConfirmedSlots = [{ slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кэмп Abhaz Band 2027' }];
+    userConfirmedSlots = [{ slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кемп Abhaz Band 2027', status: 'confirmed' }];
     activeUserSlot = userConfirmedSlots[0];
     showUnlockedCamp();
   } else {
@@ -1021,6 +1358,7 @@ function selectActiveUserSlot(slotId) {
   updateCampHeaderForSlot();
   if (typeof renderSlotPaymentsSummary === 'function') renderSlotPaymentsSummary();
   renderTracksList();
+  renderChecklistUI();
 }
 
 function renderSlotSwitcher() {
@@ -1051,18 +1389,18 @@ function updateCampHeaderForSlot() {
   const matchedCamp = (typeof camps !== 'undefined') ? camps.find(c => c.id === activeUserSlot.slot_id) : null;
 
   if (sType === 'weekend') {
-    if (pill) { pill.innerText = '🔴 Weekend Camp (2 дня)'; pill.style.background = '#ef4444'; }
+    if (pill) { pill.innerText = '✅ Слот активен • Weekend Camp'; pill.style.background = '#10b981'; pill.style.color = '#052e16'; }
     if (titleEl) titleEl.innerText = matchedRide ? matchedRide.title : (activeUserSlot.slot_title || 'Abhaz Band Weekend');
     if (datesEl) datesEl.innerText = matchedRide ? `📅 ${matchedRide.dateDisplay} | ${matchedRide.stats?.distance || ''}` : '📅 2 дня | Абхазия';
   } else if (sType === 'social' || sType === 'festival') {
-    if (pill) { pill.innerText = sType === 'festival' ? '🏆 Фестиваль / Гонка' : '🟢 Social Ride (1 день)'; pill.style.background = '#10b981'; }
+    if (pill) { pill.innerText = sType === 'festival' ? '🏆 Фестиваль / Гонка' : '🟢 Social Ride (1 день)'; pill.style.background = '#10b981'; pill.style.color = '#052e16'; }
     if (titleEl) titleEl.innerText = matchedRide ? matchedRide.title : (activeUserSlot.slot_title || 'Abhaz Band Social Ride');
     if (datesEl) datesEl.innerText = matchedRide ? `📅 ${matchedRide.dateDisplay} | ${matchedRide.stats?.distance || ''}` : '📅 1 день | Абхазия';
   } else {
     const isRitsa = campState.jan5Mode === 'ritsa';
     const summaryText = isRitsa ? '🛣️ 615 км | ⛰️ +5 170 м' : '🛣️ 617 км | ⛰️ +4 900 м';
-    if (pill) { pill.innerText = '🎄 Новогодний кэмп 2027'; pill.style.background = '#38bdf8'; pill.style.color = '#0f172a'; }
-    if (titleEl) titleEl.innerText = matchedCamp ? matchedCamp.title : (activeUserSlot.slot_title || 'Новогодний кэмп Abhaz Band 2027');
+    if (pill) { pill.innerText = '🎄 Новогодний кемп 2027'; pill.style.background = '#38bdf8'; pill.style.color = '#0f172a'; }
+    if (titleEl) titleEl.innerText = matchedCamp ? matchedCamp.title : (activeUserSlot.slot_title || 'Новогодний кемп Abhaz Band 2027');
     if (datesEl) datesEl.innerText = `📅 1 – 10 января 2027 | ${summaryText}`;
   }
 }
@@ -1091,9 +1429,171 @@ function updateCampOption(key, val) {
   renderTracksList();
 }
 
+window.__weekendTrackGroup = window.__weekendTrackGroup || null;
+
+function setWeekendTrackGroup(groupCode) {
+  window.__weekendTrackGroup = groupCode === 'gravel' ? 'gravel' : 'shosse';
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+  renderTracksList();
+}
+
+function buildWeekendChecklistHtml(storageKey) {
+  const data = (typeof WEEKEND_NY_2027_CHECKLIST_DATA !== 'undefined') ? WEEKEND_NY_2027_CHECKLIST_DATA : [];
+  const savedState = JSON.parse(localStorage.getItem(storageKey) || '{}');
+  let total = 0;
+  let checked = 0;
+
+  const itemsHtml = data.map(cat => {
+    const rows = cat.items.map(item => {
+      total++;
+      const isChecked = !!savedState[item.id];
+      if (isChecked) checked++;
+      return `
+        <label class="check-item-label ${isChecked ? 'checked' : ''}">
+          <input type="checkbox" onchange="toggleWeekendCheckItem('${item.id}', this.checked)" ${isChecked ? 'checked' : ''}>
+          <span>${item.label}</span>
+        </label>
+      `;
+    }).join('');
+    return `<div class="checklist-cat-card"><div class="checklist-cat-title">${cat.category}</div>${rows}</div>`;
+  }).join('');
+
+  const pct = total > 0 ? Math.round((checked / total) * 100) : 0;
+  return { html: itemsHtml, total, checked, pct };
+}
+
+function toggleWeekendCheckItem(id, isChecked) {
+  const key = 'abhaz_weekend_ny_2027_checklist';
+  const savedState = JSON.parse(localStorage.getItem(key) || '{}');
+  savedState[id] = !!isChecked;
+  localStorage.setItem(key, JSON.stringify(savedState));
+
+  // Синхронизируем inline-чек-лист в дашборде и вкладку «Чек-лист»
+  const inlineBox = document.getElementById('weekend-inline-checklist-wrap');
+  if (inlineBox) {
+    const res = buildWeekendChecklistHtml(key);
+    inlineBox.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:#cbd5e1;">
+        <span>Прогресс сборов:</span>
+        <strong style="color:#4cd964;">${res.checked} / ${res.total} (${res.pct}%)</strong>
+      </div>
+      ${res.html}
+    `;
+  }
+  if (typeof renderChecklistUI === 'function') renderChecklistUI();
+}
+
 function renderRideSlotDashboard(container, slot) {
   const matchedRide = (typeof rides !== 'undefined') ? rides.find(r => r.id === slot.slot_id) : null;
   const title = matchedRide ? matchedRide.title : (slot.slot_title || 'Выезд Abhaz Band');
+
+  // Специальный дашборд для подтверждённого слота «Abhaz Band Weekend: New Year 2027»
+  if (slot.slot_id === 'weekend_ny_2027') {
+    const slotGroup = _extractGroupFromSlotRecord(slot) || 'shosse';
+    const activeGroup = window.__weekendTrackGroup || slotGroup;
+    window.__weekendTrackGroup = activeGroup;
+    const grpLabel = _formatGroupLabelRu(slotGroup);
+
+    const baseLoc = slot.base_location || cabinetBaseLocation || {
+      text: 'Клубная база Abhaz Band в Гагре (Абхазия) — точная точка заезда и контакты на месте: @Piti4.',
+      url: 'https://yandex.ru/maps/?text=%D0%93%D0%B0%D0%B3%D1%80%D0%B0%2C%20%D0%90%D0%B1%D1%85%D0%B0%D0%B7%D0%B8%D1%8F'
+    };
+
+    const dayConfigs = [
+      {
+        dayId: 'day1',
+        dayTitle: 'День 1 • 2 января (Пт) — Пицундский маршрут',
+        timing: '09:00 — сбор на границе Псоу (со стороны Абхазии), встреча с техничкой, погрузка вещей и сопровождение до базы в Гагре. Приветственный кофе перед стартом.',
+        trackKey: activeGroup === 'gravel' ? 'pitsunda_gravel' : 'pitsunda_shosse'
+      },
+      {
+        dayId: 'day2',
+        dayTitle: 'День 2 • 3 января (Сб) — Мюссера + Этнопарк + Форелевое хозяйство',
+        timing: 'Утренний приветственный кофе на базе, 10:00 — старт с базы в Гагре. После финиша техничка сопровождает обратно до границы Псоу.',
+        trackKey: activeGroup === 'gravel' ? 'mussera_gravel' : 'mussera_shosse'
+      }
+    ];
+
+    window.__weekendTrackMetas = {};
+    const tracksCardsHtml = dayConfigs.map((cfg) => {
+      const meta = resolveTrackMeta(cfg.trackKey, cfg.dayTitle);
+      const mapId = `wn27-map-${cfg.dayId}-${activeGroup}`;
+      const badgeId = `wn27-badge-${cfg.dayId}-${activeGroup}`;
+      window.__weekendTrackMetas[mapId] = { meta, title: `${cfg.dayTitle} (${_formatGroupLabelRu(activeGroup)})`, gpxName: cfg.trackKey };
+      return `
+        <div class="card" style="background:#1e293b; padding:12px; border-radius:12px; margin-bottom:14px; border-left:4px solid ${activeGroup === 'gravel' ? '#f59e0b' : '#38bdf8'};">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <div style="font-size:11px; color:${activeGroup === 'gravel' ? '#f59e0b' : '#38bdf8'}; font-weight:bold;">🗺️ ${meta.label}</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span id="${badgeId}" style="font-size:9px;background:rgba(56,189,248,0.15);color:#38bdf8;padding:2px 6px;border-radius:4px;font-weight:700;">GPX</span>
+              <button onclick="openFullscreenMap('${meta.label.replace(/'/g, "\\'")}', window.__weekendTrackMetas['${mapId}'].meta)" style="background:#0f172a;color:#fff;border:1px solid #475569;border-radius:6px;padding:2px 7px;font-size:10px;cursor:pointer;">⛶ На весь экран</button>
+            </div>
+          </div>
+          <h4 style="margin:0 0 6px 0; color:#fff; font-size:14px;">${cfg.dayTitle}</h4>
+          <p style="margin:0 0 10px 0; font-size:12px; color:#cbd5e1; line-height:1.45;">${cfg.timing}</p>
+          <div id="${mapId}" class="track-map-box"></div>
+          <div class="track-actions-row">
+            <a href="${meta.defaultKomoot}" target="_blank" class="btn-track-komoot">🗺️ Открыть в Komoot</a>
+            <button class="btn-track-gpx" id="dl-gpx-${mapId}">⬇️ Скачать GPX</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const checklistKey = 'abhaz_weekend_ny_2027_checklist';
+    const checklistRes = buildWeekendChecklistHtml(checklistKey);
+
+    container.innerHTML = `
+      <div class="ride-status-banner status-confirmed">
+        <div style="font-weight:800;">✅ Слот активен — ${title}</div>
+        <div style="font-size:12px;color:#d1fae5;margin-top:3px;">
+          Выбранная группа: <b>${grpLabel || 'Шоссе'}</b> • Условия: <b>10 000 ₽ за 2 дня</b>
+        </div>
+      </div>
+
+      <div class="base-location-card">
+        <div style="font-size:11px; color:#4cd964; font-weight:800; text-transform:uppercase; margin-bottom:4px;">📍 Точка базы в Гагре</div>
+        <div style="font-size:13px; color:#f8fafc; line-height:1.45; margin-bottom:10px;">${baseLoc.text}</div>
+        ${baseLoc.url ? `<a href="${baseLoc.url}" target="_blank" class="btn" style="display:block; text-align:center; padding:9px 12px; font-size:12px; background:#10b981; color:#052e16; font-weight:800; text-decoration:none;">🗺️ Открыть точку базы на карте</a>` : ''}
+      </div>
+
+      <div style="background:#0f172a; border:1px solid #334155; border-radius:12px; padding:10px 12px; margin-bottom:14px;">
+        <div style="font-size:11px; color:#94a3b8; font-weight:700; margin-bottom:6px; text-transform:uppercase;">🔀 Треки «Один день — две истории»</div>
+        <div class="ride-group-picker" style="margin:0;">
+          <button type="button" class="ride-group-btn ${activeGroup === 'shosse' ? 'active' : ''}" onclick="setWeekendTrackGroup('shosse')">🛣️ Шоссе</button>
+          <button type="button" class="ride-group-btn ${activeGroup === 'gravel' ? 'active' : ''}" onclick="setWeekendTrackGroup('gravel')">🪨 Гравел</button>
+        </div>
+      </div>
+
+      ${tracksCardsHtml}
+
+      <div class="card" style="background:#1e293b; padding:12px; border-radius:12px; margin-bottom:14px; border:1px solid #334155;">
+        <div class="sheet-section-title" style="margin-top:0;">🎒 Чек-лист «Взять с собой»</div>
+        <div id="weekend-inline-checklist-wrap">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:#cbd5e1;">
+            <span>Прогресс сборов:</span>
+            <strong style="color:#4cd964;">${checklistRes.checked} / ${checklistRes.total} (${checklistRes.pct}%)</strong>
+          </div>
+          ${checklistRes.html}
+        </div>
+      </div>
+    `;
+
+    setTimeout(() => {
+      Object.entries(window.__weekendTrackMetas).forEach(([mapId, entry]) => {
+        const badgeId = mapId.replace('wn27-map-', 'wn27-badge-');
+        initTrackMap(mapId, entry.meta, badgeId);
+        const dlBtn = document.getElementById('dl-gpx-' + mapId);
+        if (dlBtn) {
+          dlBtn.onclick = () => downloadDynamicGpx(entry.gpxName, entry.title, entry.meta);
+        }
+      });
+    }, 60);
+    return;
+  }
+
   const meta = resolveTrackMeta(matchedRide?.trackKey || slot.slot_id || title, title);
   const mapId = 'slot-track-map-' + slot.slot_id.replace(/[^a-zA-Z0-9]/g, '_');
   const badgeId = 'slot-track-badge-' + slot.slot_id.replace(/[^a-zA-Z0-9]/g, '_');
@@ -1395,16 +1895,36 @@ function renderTracksList() {
 }
 
 // ==================== ЧЕК-ЛИСТ УЧАСТНИКА ====================
+function _getActiveChecklistConfig() {
+  if (
+    activeUserSlot &&
+    activeUserSlot.slot_id === 'weekend_ny_2027' &&
+    typeof WEEKEND_NY_2027_CHECKLIST_DATA !== 'undefined'
+  ) {
+    return {
+      storageKey: 'abhaz_weekend_ny_2027_checklist',
+      data: WEEKEND_NY_2027_CHECKLIST_DATA,
+      isWeekendNy: true
+    };
+  }
+  return {
+    storageKey: 'abhaz_checklist_state',
+    data: CAMP_CHECKLIST_DATA,
+    isWeekendNy: false
+  };
+}
+
 function renderChecklistUI() {
   const container = document.getElementById('checklist-items');
   if (!container) return;
 
-  const savedState = JSON.parse(localStorage.getItem('abhaz_checklist_state') || '{}');
+  const cfg = _getActiveChecklistConfig();
+  const savedState = JSON.parse(localStorage.getItem(cfg.storageKey) || '{}');
   let html = '';
   let totalCount = 0;
   let checkedCount = 0;
 
-  CAMP_CHECKLIST_DATA.forEach(cat => {
+  cfg.data.forEach(cat => {
     html += `<div class="checklist-cat-card"><div class="checklist-cat-title">${cat.category}</div>`;
     
     cat.items.forEach(item => {
@@ -1434,10 +1954,25 @@ function renderChecklistUI() {
 }
 
 function toggleCheckItem(id, isChecked) {
-  const savedState = JSON.parse(localStorage.getItem('abhaz_checklist_state') || '{}');
-  savedState[id] = isChecked;
-  localStorage.setItem('abhaz_checklist_state', JSON.stringify(savedState));
+  const cfg = _getActiveChecklistConfig();
+  const savedState = JSON.parse(localStorage.getItem(cfg.storageKey) || '{}');
+  savedState[id] = !!isChecked;
+  localStorage.setItem(cfg.storageKey, JSON.stringify(savedState));
   renderChecklistUI();
+
+  if (cfg.isWeekendNy) {
+    const inlineBox = document.getElementById('weekend-inline-checklist-wrap');
+    if (inlineBox && typeof buildWeekendChecklistHtml === 'function') {
+      const res = buildWeekendChecklistHtml(cfg.storageKey);
+      inlineBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:#cbd5e1;">
+          <span>Прогресс сборов:</span>
+          <strong style="color:#4cd964;">${res.checked} / ${res.total} (${res.pct}%)</strong>
+        </div>
+        ${res.html}
+      `;
+    }
+  }
 }
 
 // ==================== ПАМЯТКА УЧАСТНИКА ====================
