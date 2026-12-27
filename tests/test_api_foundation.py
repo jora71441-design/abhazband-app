@@ -28,8 +28,12 @@ def _install_minimal_aiohttp_stub():
     aiohttp_mod = types.ModuleType("aiohttp")
     web_mod = types.ModuleType("aiohttp.web")
 
-    class ClientSession:  # pragma: no cover - not used in unit tests
-        pass
+    class ClientSession:  # pragma: no cover - lightweight stub for stdlib-only test runs
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
 
     class HTTPException(Exception):
         def __init__(self, status=500, text="", headers=None):
@@ -57,10 +61,20 @@ def _install_minimal_aiohttp_stub():
         return Response(text=payload, status=status, headers=merged, content_type="application/json")
 
     class Request:
-        def __init__(self, method="GET", path="/", headers=None):
+        def __init__(self, method="GET", path="/", headers=None, body=None):
             self.method = method
             self.path = path
             self.headers = dict(headers or {})
+            self._body = body
+
+        async def json(self):
+            if isinstance(self._body, (bytes, bytearray)):
+                return json.loads(self._body.decode("utf-8"))
+            if isinstance(self._body, str):
+                return json.loads(self._body)
+            if self._body is None:
+                raise ValueError("Empty body")
+            return self._body
 
     class _Router:
         def __init__(self):

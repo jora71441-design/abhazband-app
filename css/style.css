@@ -593,6 +593,44 @@ input:checked + .slider::before {
   margin-top: 3px;
 }
 
+.calendar-day-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  margin-top: 3px;
+}
+
+.calendar-day-dots .calendar-day-dot {
+  margin-top: 0;
+}
+
+.calendar-day-dot.dot-festival {
+  background: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.9);
+}
+
+.calendar-day-dot.dot-weekend {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.85);
+}
+
+.calendar-day-dot.dot-social {
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.8);
+}
+
+.calendar-day-dot.dot-camp {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
+}
+
+.calendar-day-cell.event-weekend.has-camp-overlap {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.26) 0%, rgba(245, 158, 11, 0.16) 100%);
+  border: 1.5px solid #ef4444;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.35);
+}
+
 .calendar-day-cell.event-festival .calendar-day-dot {
   background: #10b981;
   box-shadow: 0 0 6px rgba(16, 185, 129, 0.9);
@@ -1085,3 +1123,103 @@ input:checked + .slider::before {
   background: #38bdf8;
   color: #0f172a;
 }
+
+/* ==================== СТИЛИ: ЗАПИСЬ В 1 КЛИК И СТАТУС СЛОТА ==================== */
+.ride-price-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(15, 23, 42, 0.92) 100%);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.ride-price-label {
+  font-size: 11px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.ride-price-val {
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.ride-cabinet-note {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 11px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.ride-reg-box {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 13px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.ride-group-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 8px 0 10px 0;
+}
+
+.ride-group-btn {
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1.5px solid #334155;
+  background: #1e293b;
+  color: #cbd5e1;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ride-group-btn.active {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.25);
+}
+
+.ride-status-banner {
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.ride-status-banner.status-pending {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  color: #fde68a;
+}
+
+.ride-status-banner.status-confirmed {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  color: #a7f3d0;
+}
+
+.base-location-card {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, #0f172a 100%);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
