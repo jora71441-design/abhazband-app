@@ -2,6 +2,8 @@ import asyncio
 import base64
 import calendar
 import datetime
+import hashlib
+import hmac
 import html
 import json
 import logging
@@ -13827,9 +13829,135 @@ async def polling_loop(app: web.Application):
 
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, Authorization",
 }
+
+
+def verify_telegram_webapp_init_data(
+    init_data: str,
+    bot_token: Optional[str] = None,
+    max_age_sec: Optional[int] = 86400,
+) -> Optional[Dict[str, Any]]:
+    """
+    Проверяет подпись Telegram.WebApp.initData по алгоритму HMAC-SHA256 (WebAppData).
+    При успешной проверке возвращает {"telegram_id", "username", "first_name"}, иначе None.
+    """
+    if not isinstance(init_data, str) or not init_data.strip():
+        return None
+
+    token = (
+        bot_token
+        if bot_token is not None
+        else (BOT_TOKEN or os.getenv("TELEGRAM_BOT_TOKEN", ""))
+    ).strip()
+    if not token:
+        return None
+
+    raw_pairs = urllib.parse.parse_qsl(init_data.strip(), keep_blank_values=True, strict_parsing=False)
+    if not raw_pairs:
+        return None
+
+    pairs: Dict[str, str] = dict(raw_pairs)
+    received_hash = (pairs.pop("hash", "") or "").strip().lower()
+    if not received_hash or not pairs:
+        return None
+
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret_key = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
+    expected_hash = hmac.new(
+        secret_key,
+        data_check_string.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected_hash, received_hash):
+        return None
+
+    if "auth_date" in pairs and pairs["auth_date"] != "":
+        try:
+            auth_date = int(pairs["auth_date"])
+        except (TypeError, ValueError):
+            return None
+        if auth_date <= 0:
+            return None
+        if max_age_sec is not None and (time.time() - auth_date) > max_age_sec:
+            return None
+
+    raw_user = pairs.get("user")
+    if not raw_user:
+        return None
+    try:
+        user_data = json.loads(raw_user)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(user_data, dict):
+        return None
+
+    raw_uid = user_data.get("id")
+    if isinstance(raw_uid, bool) or raw_uid is None:
+        return None
+    try:
+        telegram_id = int(raw_uid)
+    except (TypeError, ValueError):
+        return None
+    if telegram_id <= 0:
+        return None
+
+    username = str(user_data.get("username") or "").strip().lstrip("@")
+    first_name = str(user_data.get("first_name") or "").strip()
+    return {
+        "telegram_id": telegram_id,
+        "username": username,
+        "first_name": first_name,
+    }
+
+
+def extract_webapp_init_data(request: web.Request) -> str:
+    """Извлекает строку Telegram.WebApp.initData из заголовков X-Telegram-Init-Data или Authorization."""
+    init_data = (request.headers.get("X-Telegram-Init-Data") or "").strip()
+    if init_data:
+        return init_data
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header:
+        lower = auth_header.lower()
+        if lower.startswith("tma "):
+            return auth_header[4:].strip()
+        if lower.startswith("bearer "):
+            return auth_header[7:].strip()
+        return auth_header
+    return ""
+
+
+@web.middleware
+async def api_cors_middleware(request: web.Request, handler):
+    if request.path != "/api" and not request.path.startswith("/api/"):
+        return await handler(request)
+
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=CORS_HEADERS)
+
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        for header_name, header_value in CORS_HEADERS.items():
+            exc.headers[header_name] = header_value
+        raise
+
+    for header_name, header_value in CORS_HEADERS.items():
+        response.headers[header_name] = header_value
+    return response
+
+
+async def api_options_handler(request: web.Request):
+    return web.Response(status=204, headers=CORS_HEADERS)
+
+
+async def api_health(request: web.Request):
+    return web.json_response(
+        {"status": "ok", "service": "abhazband-app"},
+        status=200,
+        headers=CORS_HEADERS,
+    )
 
 
 async def api_kit_order_options(request: web.Request):
@@ -13965,14 +14093,23 @@ async def on_cleanup(app: web.Application):
             await task
 
 
-def main():
-    app = web.Application()
+def create_web_app(include_lifecycle: bool = True) -> web.Application:
+    app = web.Application(middlewares=[api_cors_middleware])
     app.router.add_get("/", healthcheck)
     app.router.add_get("/health", healthcheck)
+    app.router.add_get("/api/health", api_health)
+    app.router.add_options("/api/health", api_options_handler)
     app.router.add_options("/api/kit-order", api_kit_order_options)
     app.router.add_post("/api/kit-order", api_kit_order_post)
-    app.on_startup.append(on_startup)
-    app.on_cleanup.append(on_cleanup)
+    app.router.add_options("/api/{tail:.*}", api_options_handler)
+    if include_lifecycle:
+        app.on_startup.append(on_startup)
+        app.on_cleanup.append(on_cleanup)
+    return app
+
+
+def main():
+    app = create_web_app(include_lifecycle=True)
     web.run_app(app, host="0.0.0.0", port=PORT)
 
 
