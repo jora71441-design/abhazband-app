@@ -194,42 +194,110 @@ async function startBroadcast() {
   }
 }
 
+// Единая нормализация записи слота (одинаковая для GET /api/cabinet и резервного чтения из Supabase)
+function normalizeSlotRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const status = String(raw.status || 'confirmed').trim().toLowerCase();
+  const note = String(raw.tariff_note || '');
+  const noteLow = note.toLowerCase();
+
+  let group = String(raw.group || '').trim().toLowerCase();
+  if (group !== 'shosse' && group !== 'gravel') {
+    if (noteLow.includes('шоссе') || noteLow.includes('shosse')) group = 'shosse';
+    else if (noteLow.includes('гравел') || noteLow.includes('gravel')) group = 'gravel';
+    else group = '';
+  }
+  const groupLabel = group === 'shosse' ? 'Шоссе' : (group === 'gravel' ? 'Гравел' : '');
+
+  const paymentExempt = Boolean(
+    raw.payment_exempt === true ||
+    noteLow.includes('без оплаты') ||
+    noteLow.includes('payment_exempt')
+  );
+
+  let totalAmount = Number(raw.total_amount || 0);
+  let paidAmount = Number(raw.paid_amount || 0);
+  if (totalAmount === 0 && paidAmount === 0 && !paymentExempt) {
+    const m = noteLow.match(/оплата\s*:\s*(\d+)\s*\/\s*(\d+)/);
+    if (m) {
+      paidAmount = Number(m[1]) || 0;
+      totalAmount = Number(m[2]) || 0;
+    }
+  }
+
+  return Object.assign({}, raw, {
+    slot_id: String(raw.slot_id || ''),
+    slot_type: String(raw.slot_type || 'social'),
+    slot_title: String(raw.slot_title || raw.slot_id || ''),
+    status,
+    group,
+    group_label: groupLabel,
+    payment_exempt: paymentExempt,
+    total_amount: paymentExempt ? 0 : totalAmount,
+    paid_amount: paymentExempt ? 0 : paidAmount,
+    tariff_note: note
+  });
+}
+
+function _dedupeNormalizedSlots(rows) {
+  const byId = new Map();
+  for (const row of rows) {
+    const norm = normalizeSlotRecord(row);
+    if (!norm || !norm.slot_id) continue;
+    const prev = byId.get(norm.slot_id);
+    if (!prev) {
+      byId.set(norm.slot_id, norm);
+      continue;
+    }
+    const prevConf = prev.status === 'confirmed' || prev.status === 'active';
+    const curConf = norm.status === 'confirmed' || norm.status === 'active';
+    if (curConf && !prevConf) {
+      byId.set(norm.slot_id, norm);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 // Получение подтверждённых слотов участника из Supabase
 async function fetchUserConfirmedSlots(telegramId) {
   if (!supabaseClient || !telegramId) return [];
   try {
     const { data, error } = await supabaseClient
       .from('user_slots')
-      .select('id, slot_id, slot_type, slot_title, status, total_amount, paid_amount, tariff_note, created_at')
-      .eq('telegram_id', Number(telegramId))
-      .in('status', ['confirmed', 'active'])
-      .order('created_at', { ascending: false });
+      .select('*')
+      .eq('telegram_id', Number(telegramId));
     if (error) {
       console.warn('Ошибка чтения user_slots:', error);
       return [];
     }
-    return data || [];
+    const filtered = (data || []).filter(r => {
+      const st = String(r.status || '').trim().toLowerCase();
+      return st === 'confirmed' || st === 'active';
+    });
+    return _dedupeNormalizedSlots(filtered);
   } catch (e) {
     console.warn('Ошибка fetchUserConfirmedSlots:', e);
     return [];
   }
 }
 
-// Получение всех активных и ожидающих слотов участника из Supabase (резервный источник, если BOT_API_URL не задан)
+// Получение всех активных и ожидающих слотов участника из Supabase (резервный источник, если Render недоступен)
 async function fetchUserAllSlots(telegramId) {
   if (!supabaseClient || !telegramId) return [];
   try {
     const { data, error } = await supabaseClient
       .from('user_slots')
-      .select('id, slot_id, slot_type, slot_title, status, total_amount, paid_amount, tariff_note, created_at')
-      .eq('telegram_id', Number(telegramId))
-      .in('status', ['confirmed', 'active', 'pending'])
-      .order('created_at', { ascending: false });
+      .select('*')
+      .eq('telegram_id', Number(telegramId));
     if (error) {
       console.warn('Ошибка чтения всех user_slots:', error);
       return [];
     }
-    return data || [];
+    const filtered = (data || []).filter(r => {
+      const st = String(r.status || '').trim().toLowerCase();
+      return st === 'confirmed' || st === 'active' || st === 'pending';
+    });
+    return _dedupeNormalizedSlots(filtered);
   } catch (e) {
     console.warn('Ошибка fetchUserAllSlots:', e);
     return [];
@@ -242,19 +310,28 @@ async function fetchCabinetFromApi() {
   const initData = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
   if (!apiBase || !initData) return null;
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
   try {
     const resp = await fetch(`${apiBase}/api/cabinet`, {
       method: 'GET',
       headers: {
         'X-Telegram-Init-Data': initData
-      }
+      },
+      signal: controller ? controller.signal : undefined
     });
     if (!resp.ok) return null;
     const data = await resp.json();
-    return (data && data.ok) ? data : null;
+    if (data && data.ok) {
+      data.slots = _dedupeNormalizedSlots(Array.isArray(data.slots) ? data.slots : []);
+      return data;
+    }
+    return null;
   } catch (e) {
     console.warn('Ошибка GET /api/cabinet:', e);
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -284,7 +361,7 @@ async function registerRideOneClickWebApp({ rideId, group }) {
         ok: true,
         alreadyExists: Boolean(data.already_exists),
         status: data.status || 'pending',
-        slot: data.slot || null,
+        slot: data.slot ? normalizeSlotRecord(data.slot) : null,
         message: data.message || 'Заявка отправлена, ждём подтверждения.'
       };
     }
@@ -297,6 +374,38 @@ async function registerRideOneClickWebApp({ rideId, group }) {
     console.warn('Ошибка POST /api/rides/register:', e);
     return { ok: false, fallbackToBot: true, error: 'Не удалось связаться с сервером помощника.' };
   }
+}
+
+// Смена выбранной группы (Шоссе / Гравел) через защищённый API помощника (POST /api/slots/group)
+async function updateSlotGroupWebApp({ slotId, group }) {
+  const apiBase = (typeof BOT_API_URL !== 'undefined' && BOT_API_URL) ? String(BOT_API_URL).replace(/\/+$/, '') : '';
+  const initData = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+  if (apiBase && initData) {
+    try {
+      const resp = await fetch(`${apiBase}/api/slots/group`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Init-Data': initData
+        },
+        body: JSON.stringify({
+          slot_id: String(slotId || '').trim(),
+          group: String(group || '').trim()
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data && data.ok) {
+        return {
+          ok: true,
+          slot: data.slot ? normalizeSlotRecord(data.slot) : null
+        };
+      }
+      return { ok: false, error: (data && data.error) || `Ошибка сервера (${resp.status})` };
+    } catch (e) {
+      console.warn('Ошибка POST /api/slots/group:', e);
+    }
+  }
+  return { ok: false, error: 'Не удалось обновить группу через API помощника.' };
 }
 
 

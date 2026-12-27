@@ -1769,6 +1769,8 @@ def parse_js_data(js_text: str):
             dist = re.search(r"[\"\x27]?distance[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
             elev = re.search(r"[\"\x27]?elevation[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
             pace = re.search(r"[\"\x27]?pace[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
+            cover_match = re.search(r"[\"\x27]?coverImage[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
+            price_match = re.search(r"[\"\x27]?price[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
 
             if title and dates_match:
                 rtype = type_match.group(1) if type_match else "social"
@@ -1792,7 +1794,8 @@ def parse_js_data(js_text: str):
                     desc_parts.append(date_disp.group(1))
 
                 desc_header = " • ".join(desc_parts)
-                desc_full = f"{desc_header}\n{subtitle.group(1) if subtitle else ''}".strip()
+                sub_text = subtitle.group(1) if subtitle else ""
+                desc_full = f"{desc_header}\n{sub_text}".strip()
 
                 rid_match = re.search(r'[\"\x27]?id[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]', chunk)
                 ride_id = rid_match.group(1) if rid_match else f"ride_{date_keys[0] if date_keys else 'x'}"
@@ -1810,7 +1813,11 @@ def parse_js_data(js_text: str):
                         "style": btn_style,
                         "rtype": rtype,
                         "title": title.group(1),
+                        "subtitle": sub_text,
                         "date_display": date_disp.group(1) if date_disp else date_key,
+                        "dates": list(date_keys),
+                        "price": price_match.group(1) if price_match else "",
+                        "cover_image": cover_match.group(1) if cover_match else "",
                         "desc": desc_full,
                     }
 
@@ -2091,25 +2098,26 @@ def admin_panel_keyboard() -> Dict[str, Any]:
             ],
             [
                 {"text": "📣 Общая рассылка", "callback_data": "bc_start"},
+                {"text": "📢 Анонс мероприятия", "callback_data": "ev_bc_start"},
+            ],
+            [
                 {"text": "📊 Лиды партнёров", "callback_data": "nt_admin_leads"},
-            ],
-            [
                 {"text": "👥 Райдеры и бонусы", "callback_data": "adm_usr_home"},
+            ],
+            [
                 {"text": "🤝 Попутчики", "callback_data": "adm_bd_list"},
-            ],
-            [
                 {"text": "🧠 Память и обучение", "callback_data": "mem_home"},
+            ],
+            [
                 {"text": "📚 Последние выпуски", "callback_data": "dg_sent_list"},
-            ],
-            [
                 {"text": "🎲 Розыгрыши", "callback_data": "gw_adm_home"},
+            ],
+            [
                 {"text": "📤 Анкета формы", "url": kit_order.get_kit_share_url(BOT_USERNAME)},
-            ],
-            [
                 {"text": "🛒 Магазины", "callback_data": "adm_sh_list"},
-                {"text": "🆕 Что нового", "callback_data": "cl_home"},
             ],
             [
+                {"text": "🆕 Что нового", "callback_data": "cl_home"},
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
@@ -2177,13 +2185,26 @@ def build_admin_commands_text() -> str:
 
 
 # ==================== SUPABASE: ПОДТВЕРЖДЁННЫЕ И ОЖИДАЮЩИЕ СЛОТЫ ====================
+DEFAULT_EVENT_COVERS: Dict[str, str] = {
+    "weekend": "img/weekend_cover.jpg",
+    "social": "img/social_ride_cover.jpg",
+}
+
 KNOWN_RIDE_SLOTS: Dict[str, Dict[str, Any]] = {
     "weekend_ny_2027": {
         "slot_id": "weekend_ny_2027",
         "slot_type": "weekend",
         "slot_title": "Abhaz Band Weekend: New Year 2027",
         "total_amount": 10000,
-        "dates": "2–3 января 2027 (Пт–Сб)",
+        "price": "10 000 ₽ за 2 дня",
+        "dates": "2–3 января 2027 (Сб–Вс)",
+        "date_keys": ["2027-01-02", "2027-01-03"],
+        "cover_image": "img/weekend_NY_cover.jpeg",
+        "subtitle": (
+            "Двухдневный мини-кемп в составе новогоднего сбора. Универсальный Weekend для шоссе и гравела "
+            "с общей пачкой, но разными петлями. Пицундский расширенный маршрут и шикарная Мюссера "
+            "с Этно парком и Форелевым хозяйством."
+        ),
     },
 }
 
@@ -2198,6 +2219,30 @@ WEEKEND_NY_2027_CHECKLIST: List[str] = [
 ]
 
 CONFIRMED_SLOT_STATUSES = {"confirmed", "active"}
+REPO_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def get_event_cover_rel_path(ride_id: str = "", rtype: str = "", explicit_cover: str = "") -> str:
+    """Возвращает относительный путь к обложке 16:9 события (explicit -> KNOWN_RIDE_SLOTS -> дефолт по типу)."""
+    cov = (explicit_cover or "").strip().lstrip("/")
+    if cov:
+        return cov
+    known = KNOWN_RIDE_SLOTS.get((ride_id or "").strip(), {})
+    if known.get("cover_image"):
+        return str(known["cover_image"]).strip().lstrip("/")
+    return DEFAULT_EVENT_COVERS.get((rtype or "").strip().lower(), "")
+
+
+def get_event_cover_url(ride_id: str = "", rtype: str = "", explicit_cover: str = "", require_local_file: bool = True) -> Optional[str]:
+    """Возвращает публичный URL обложки 16:9 события (если файл существует при require_local_file=True)."""
+    rel = get_event_cover_rel_path(ride_id=ride_id, rtype=rtype, explicit_cover=explicit_cover)
+    if not rel:
+        return None
+    if require_local_file:
+        local_path = os.path.join(REPO_BASE_DIR, rel)
+        if not os.path.isfile(local_path):
+            return None
+    return f"{PAGES_BASE_URL}/{rel}"
 
 
 def get_base_location_info() -> Dict[str, str]:
@@ -2244,6 +2289,48 @@ def _extract_slot_group(slot: Optional[dict]) -> str:
     return ""
 
 
+def _extract_slot_payment_exempt(slot: Optional[dict]) -> bool:
+    if not isinstance(slot, dict):
+        return False
+    if slot.get("payment_exempt") is True:
+        return True
+    note = str(slot.get("tariff_note") or "").lower()
+    return ("без оплаты" in note) or ("payment_exempt" in note)
+
+
+def build_slot_tariff_note(
+    group_code: str = "",
+    payment_exempt: bool = False,
+    existing_note: str = "",
+) -> str:
+    """Формирует совместимую строку tariff_note (хранит группу и флаг «Без оплаты» без доп. колонок в Supabase)."""
+    parts: List[str] = []
+    grp_lbl = _format_group_label(_normalize_ride_group(group_code))
+    if grp_lbl:
+        parts.append(f"Группа: {grp_lbl}")
+    if payment_exempt:
+        parts.append("Без оплаты")
+
+    # Сохраняем пользовательские пометки тарифа (если были), убирая старые служебные сегменты
+    raw_segments = [seg.strip() for seg in re.split(r"[•|]", str(existing_note or "")) if seg.strip()]
+    for seg in raw_segments:
+        low = seg.lower()
+        if low.startswith("группа:") or low.startswith("оплата:") or "без оплаты" in low or "payment_exempt" in low:
+            continue
+        if seg not in parts:
+            parts.append(seg)
+
+    return " • ".join(parts)[:160]
+
+
+def _extract_fallback_payment_from_note(note: str) -> Tuple[Optional[int], Optional[int]]:
+    """Резервное извлечение (paid, total) из tariff_note, если колонки paid_amount/total_amount отсутствуют."""
+    m = re.search(r"оплата\s*:\s*(\d+)\s*/\s*(\d+)", str(note or "").lower())
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return None, None
+
+
 def _is_slot_confirmed(slot: Optional[dict]) -> bool:
     if not isinstance(slot, dict):
         return False
@@ -2253,6 +2340,16 @@ def _is_slot_confirmed(slot: Optional[dict]) -> bool:
 def _serialize_cabinet_slot(slot: dict) -> Dict[str, Any]:
     status = str(slot.get("status") or "").strip().lower()
     group_code = _extract_slot_group(slot)
+    payment_exempt = _extract_slot_payment_exempt(slot)
+    tariff_note = str(slot.get("tariff_note") or "")
+    tot = int(slot.get("total_amount") or 0)
+    paid = int(slot.get("paid_amount") or 0)
+    if tot == 0 and paid == 0 and not payment_exempt:
+        fb_paid, fb_tot = _extract_fallback_payment_from_note(tariff_note)
+        if fb_tot is not None:
+            tot = fb_tot
+            paid = fb_paid or 0
+
     item: Dict[str, Any] = {
         "id": slot.get("id"),
         "slot_id": str(slot.get("slot_id") or ""),
@@ -2261,9 +2358,10 @@ def _serialize_cabinet_slot(slot: dict) -> Dict[str, Any]:
         "status": status,
         "group": group_code,
         "group_label": _format_group_label(group_code),
-        "total_amount": int(slot.get("total_amount") or 0),
-        "paid_amount": int(slot.get("paid_amount") or 0),
-        "tariff_note": str(slot.get("tariff_note") or ""),
+        "payment_exempt": payment_exempt,
+        "total_amount": 0 if payment_exempt else tot,
+        "paid_amount": 0 if payment_exempt else paid,
+        "tariff_note": tariff_note,
         "created_at": slot.get("created_at"),
     }
     if status in CONFIRMED_SLOT_STATUSES:
@@ -2290,7 +2388,12 @@ async def supabase_upsert_slot(
     status: str = "confirmed",
     tariff_note: Optional[str] = None,
     total_amount: Optional[int] = None,
+    paid_amount: Optional[int] = None,
 ) -> Tuple[bool, str]:
+    """
+    Надёжная запись слота в Supabase user_slots с защитой от отсутствующих опциональных колонок
+    и резервным PATCH/POST при отсутствии уникального индекса on_conflict.
+    """
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return False, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY на Render."
     url = f"{SUPABASE_URL}/rest/v1/user_slots?on_conflict=telegram_id,slot_id"
@@ -2306,14 +2409,83 @@ async def supabase_upsert_slot(
         payload["tariff_note"] = str(tariff_note).strip()[:160]
     if total_amount is not None:
         payload["total_amount"] = max(0, int(total_amount))
-    try:
-        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
-            if resp.status in (200, 201):
-                return True, "OK"
-            txt = await resp.text()
-            return False, f"Supabase {resp.status}: {txt[:200]}"
-    except Exception as exc:
-        return False, str(exc)
+    if paid_amount is not None:
+        payload["paid_amount"] = max(0, int(paid_amount))
+
+    optional_cols = ("paid_amount", "total_amount", "tariff_note")
+    current_payload = dict(payload)
+
+    for _attempt in range(len(optional_cols) + 2):
+        try:
+            async with session.post(url, headers=_sb_headers(), json=current_payload, timeout=15) as resp:
+                if resp.status in (200, 201):
+                    return True, "OK"
+                txt = await resp.text()
+                txt_low = txt.lower()
+                # Если в схеме user_slots отсутствует какая-то опциональная колонка — убираем её и повторяем запись
+                if resp.status == 400 and ("pgrst204" in txt_low or "column" in txt_low):
+                    removed_any = False
+                    for opt_col in optional_cols:
+                        if opt_col in current_payload and opt_col in txt_low:
+                            current_payload.pop(opt_col, None)
+                            removed_any = True
+                            if opt_col in ("paid_amount", "total_amount") and "tariff_note" in current_payload:
+                                note_cur = str(current_payload.get("tariff_note") or "")
+                                if "без оплаты" not in note_cur.lower() and "оплата:" not in note_cur.lower():
+                                    fb_paid = max(0, int(paid_amount or 0))
+                                    fb_tot = max(0, int(total_amount or 0))
+                                    if fb_tot > 0 or fb_paid > 0:
+                                        seg = f"Оплата: {fb_paid}/{fb_tot}"
+                                        current_payload["tariff_note"] = (f"{note_cur} • {seg}" if note_cur else seg)[:160]
+                    if removed_any:
+                        logging.warning(f"supabase_upsert_slot retrying without unsupported column: {txt[:180]}")
+                        continue
+                # Если нет unique constraint на (telegram_id, slot_id) — обновляем через PATCH или вставляем обычным POST
+                if resp.status == 400 and ("42p10" in txt_low or "on conflict" in txt_low or "unique" in txt_low):
+                    logging.warning(f"supabase_upsert_slot on_conflict fallback: {txt[:180]}")
+                    patch_url = (
+                        f"{SUPABASE_URL}/rest/v1/user_slots"
+                        f"?telegram_id=eq.{int(telegram_id)}&slot_id=eq.{urllib.parse.quote(str(slot_id))}"
+                    )
+                    patch_headers = dict(_sb_headers())
+                    patch_headers["Prefer"] = "return=representation"
+                    async with session.patch(patch_url, headers=patch_headers, json=current_payload, timeout=15) as presp:
+                        if presp.status in (200, 204):
+                            pdata = await presp.json() if presp.status == 200 else []
+                            if isinstance(pdata, list) and len(pdata) > 0:
+                                return True, "OK"
+                    ins_url = f"{SUPABASE_URL}/rest/v1/user_slots"
+                    ins_headers = dict(_sb_headers())
+                    ins_headers["Prefer"] = "return=representation"
+                    async with session.post(ins_url, headers=ins_headers, json=current_payload, timeout=15) as iresp:
+                        if iresp.status in (200, 201):
+                            return True, "OK"
+                        itxt = await iresp.text()
+                        return False, f"Supabase insert {iresp.status}: {itxt[:200]}"
+                logging.warning(f"supabase_upsert_slot HTTP {resp.status}: {txt[:200]}")
+                return False, f"Supabase {resp.status}: {txt[:200]}"
+        except Exception as exc:
+            logging.warning(f"supabase_upsert_slot exception: {exc}")
+            return False, str(exc)
+
+    return False, "Не удалось сохранить слот в Supabase после повторных попыток."
+
+
+def _slot_sort_key(row: dict) -> Tuple[int, str]:
+    raw_id = row.get("id")
+    num_id = int(raw_id) if str(raw_id or "").isdigit() else 0
+    return (num_id, str(row.get("created_at") or ""))
+
+
+def _pick_preferred_slot_row(rows: List[dict]) -> Optional[dict]:
+    if not rows:
+        return None
+    confirmed = [r for r in rows if _is_slot_confirmed(r)]
+    if confirmed:
+        confirmed.sort(key=_slot_sort_key, reverse=True)
+        return confirmed[0]
+    ordered = sorted(rows, key=_slot_sort_key, reverse=True)
+    return ordered[0]
 
 
 async def supabase_get_user_slot(
@@ -2321,18 +2493,22 @@ async def supabase_get_user_slot(
     telegram_id: int,
     slot_id: str,
 ) -> Optional[dict]:
-    """Возвращает конкретную запись слота пользователя из user_slots (любой статус)."""
+    """Возвращает конкретную запись слота пользователя из user_slots (приоритет у confirmed/active)."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return None
     url = (
         f"{SUPABASE_URL}/rest/v1/user_slots"
-        f"?telegram_id=eq.{int(telegram_id)}&slot_id=eq.{urllib.parse.quote(str(slot_id))}&limit=1"
+        f"?telegram_id=eq.{int(telegram_id)}&slot_id=eq.{urllib.parse.quote(str(slot_id))}&select=*"
     )
     try:
         async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
             if resp.status == 200:
                 data = await resp.json()
-                return data[0] if isinstance(data, list) and data else None
+                if isinstance(data, list) and data:
+                    return _pick_preferred_slot_row(data)
+            else:
+                txt = await resp.text()
+                logging.warning(f"supabase_get_user_slot HTTP {resp.status}: {txt[:200]}")
     except Exception as exc:
         logging.warning(f"supabase_get_user_slot error: {exc}")
     return None
@@ -2343,19 +2519,36 @@ async def supabase_list_user_slots_all(
     telegram_id: int,
     limit: int = 20,
 ) -> List[dict]:
-    """Возвращает активные, подтверждённые и ожидающие слоты пользователя из user_slots."""
+    """Возвращает активные, подтверждённые и ожидающие слоты пользователя из user_slots (без зависимости от order=id)."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return []
-    url = (
-        f"{SUPABASE_URL}/rest/v1/user_slots"
-        f"?telegram_id=eq.{int(telegram_id)}&status=in.(confirmed,active,pending)"
-        f"&order=id.desc&limit={int(limit)}"
-    )
+    url = f"{SUPABASE_URL}/rest/v1/user_slots?telegram_id=eq.{int(telegram_id)}&select=*"
     try:
         async with session.get(url, headers=_sb_headers(), timeout=15) as resp:
             if resp.status == 200:
                 data = await resp.json()
-                return data if isinstance(data, list) else []
+                if not isinstance(data, list):
+                    return []
+                grouped: Dict[str, List[dict]] = {}
+                for row in data:
+                    if not isinstance(row, dict):
+                        continue
+                    st = str(row.get("status") or "").strip().lower()
+                    if st not in ("confirmed", "active", "pending"):
+                        continue
+                    sid = str(row.get("slot_id") or "").strip()
+                    if not sid:
+                        continue
+                    grouped.setdefault(sid, []).append(row)
+                deduped = [
+                    picked
+                    for rows in grouped.values()
+                    if (picked := _pick_preferred_slot_row(rows)) is not None
+                ]
+                deduped.sort(key=_slot_sort_key, reverse=True)
+                return deduped[: int(limit)]
+            txt = await resp.text()
+            logging.warning(f"supabase_list_user_slots_all HTTP {resp.status}: {txt[:200]}")
     except Exception as exc:
         logging.warning(f"supabase_list_user_slots_all error: {exc}")
     return []
@@ -2366,8 +2559,14 @@ async def supabase_activate_slot(
     telegram_id: int,
     slot_id: str,
     fallback_meta: Optional[Dict[str, Any]] = None,
+    payment_mode: str = "full",
 ) -> Tuple[bool, Optional[dict], str]:
-    """Переводит слот пользователя в статус confirmed с сохранением выбранной группы и метаданных."""
+    """
+    Переводит слот пользователя в статус confirmed в одном из 3 режимов оплаты:
+    - 'full': 100% оплачено (paid_amount = total_amount)
+    - 'half': предоплата 50% (paid_amount = total_amount // 2)
+    - 'free': без оплаты / свой (payment_exempt = True, total_amount = 0, paid_amount = 0)
+    """
     meta = fallback_meta or {}
     existing = await supabase_get_user_slot(session, telegram_id, slot_id)
     known = KNOWN_RIDE_SLOTS.get(slot_id, {})
@@ -2386,10 +2585,35 @@ async def supabase_activate_slot(
         or full_slot_id
     )
     username = str((existing or {}).get("username") or meta.get("username") or "")
-    tariff_note = (existing or {}).get("tariff_note") or meta.get("tariff_note")
-    total_amount = (existing or {}).get("total_amount")
-    if total_amount is None:
-        total_amount = meta.get("total_amount", known.get("total_amount"))
+    existing_note = str((existing or {}).get("tariff_note") or meta.get("tariff_note") or "")
+    group_code = _extract_slot_group(existing) or _extract_slot_group(meta)
+
+    base_total = int(
+        (existing or {}).get("total_amount")
+        or meta.get("total_amount")
+        or known.get("total_amount")
+        or 0
+    )
+
+    mode = (payment_mode or "full").strip().lower()
+    if mode == "free":
+        payment_exempt = True
+        final_total = 0
+        final_paid = 0
+    elif mode == "half":
+        payment_exempt = False
+        final_total = base_total if base_total > 0 else 10000
+        final_paid = final_total // 2
+    else:
+        payment_exempt = False
+        final_total = base_total
+        final_paid = base_total
+
+    tariff_note = build_slot_tariff_note(
+        group_code=group_code,
+        payment_exempt=payment_exempt,
+        existing_note=existing_note,
+    )
 
     ok, err = await supabase_upsert_slot(
         session=session,
@@ -2400,7 +2624,8 @@ async def supabase_activate_slot(
         slot_title=slot_title,
         status="confirmed",
         tariff_note=tariff_note,
-        total_amount=int(total_amount) if total_amount is not None else None,
+        total_amount=final_total,
+        paid_amount=final_paid,
     )
     if not ok:
         return False, existing, err
@@ -2414,10 +2639,115 @@ async def supabase_activate_slot(
             "slot_type": slot_type,
             "slot_title": slot_title,
             "status": "confirmed",
-            "tariff_note": tariff_note or "",
-            "total_amount": int(total_amount or 0),
-            "paid_amount": int((existing or {}).get("paid_amount") or 0),
+            "tariff_note": tariff_note,
+            "total_amount": final_total,
+            "paid_amount": final_paid,
+            "payment_exempt": payment_exempt,
         }
+    return True, updated, "OK"
+
+
+async def supabase_mark_slot_paid_full(
+    session: ClientSession,
+    telegram_id: int,
+    slot_id: str,
+) -> Tuple[bool, Optional[dict], str]:
+    """Закрывает остаток оплаты по слоту до 100% (paid_amount = total_amount)."""
+    existing = await supabase_get_user_slot(session, telegram_id, slot_id)
+    known = KNOWN_RIDE_SLOTS.get(slot_id, {})
+    if not existing and not known:
+        return False, None, "Слот не найден."
+
+    full_slot_id = str((existing or {}).get("slot_id") or slot_id)
+    slot_type = str((existing or {}).get("slot_type") or known.get("slot_type") or "weekend")
+    slot_title = str((existing or {}).get("slot_title") or known.get("slot_title") or full_slot_id)
+    username = str((existing or {}).get("username") or "")
+    group_code = _extract_slot_group(existing)
+    existing_note = str((existing or {}).get("tariff_note") or "")
+    total_amount = int((existing or {}).get("total_amount") or known.get("total_amount") or 10000)
+
+    tariff_note = build_slot_tariff_note(
+        group_code=group_code,
+        payment_exempt=False,
+        existing_note=existing_note,
+    )
+
+    ok, err = await supabase_upsert_slot(
+        session=session,
+        telegram_id=telegram_id,
+        username=username,
+        slot_id=full_slot_id,
+        slot_type=slot_type,
+        slot_title=slot_title,
+        status="confirmed",
+        tariff_note=tariff_note,
+        total_amount=total_amount,
+        paid_amount=total_amount,
+    )
+    if not ok:
+        return False, existing, err
+
+    updated = await supabase_get_user_slot(session, telegram_id, full_slot_id)
+    if not updated:
+        updated = {
+            "telegram_id": int(telegram_id),
+            "username": username,
+            "slot_id": full_slot_id,
+            "slot_type": slot_type,
+            "slot_title": slot_title,
+            "status": "confirmed",
+            "tariff_note": tariff_note,
+            "total_amount": total_amount,
+            "paid_amount": total_amount,
+        }
+    return True, updated, "OK"
+
+
+async def supabase_update_slot_group(
+    session: ClientSession,
+    telegram_id: int,
+    slot_id: str,
+    group_code: str,
+) -> Tuple[bool, Optional[dict], str]:
+    """Обновляет выбранную группу (Шоссе/Гравел) по существующему слоту, сохраняя статус и оплату."""
+    norm_group = _normalize_ride_group(group_code)
+    if not norm_group:
+        return False, None, "Некорректная группа."
+
+    existing = await supabase_get_user_slot(session, telegram_id, slot_id)
+    if not existing:
+        return False, None, "Слот не найден."
+
+    status = str(existing.get("status") or "confirmed").strip().lower()
+    if status == "rejected":
+        return False, existing, "Слот отклонён."
+
+    payment_exempt = _extract_slot_payment_exempt(existing)
+    new_note = build_slot_tariff_note(
+        group_code=norm_group,
+        payment_exempt=payment_exempt,
+        existing_note=str(existing.get("tariff_note") or ""),
+    )
+
+    ok, err = await supabase_upsert_slot(
+        session=session,
+        telegram_id=telegram_id,
+        username=str(existing.get("username") or ""),
+        slot_id=str(existing.get("slot_id") or slot_id),
+        slot_type=str(existing.get("slot_type") or "weekend"),
+        slot_title=str(existing.get("slot_title") or slot_id),
+        status=status,
+        tariff_note=new_note,
+        total_amount=int(existing.get("total_amount") or 0),
+        paid_amount=int(existing.get("paid_amount") or 0),
+    )
+    if not ok:
+        return False, existing, err
+
+    updated = await supabase_get_user_slot(session, telegram_id, str(existing.get("slot_id") or slot_id))
+    if not updated:
+        updated = dict(existing)
+        updated["tariff_note"] = new_note
     return True, updated, "OK"
 
 
@@ -3406,6 +3736,414 @@ async def broadcast_digest_announce_all(session: ClientSession) -> Tuple[int, in
             blocked += 1
         await asyncio.sleep(0.05)
     return sent, blocked
+
+
+# ==================== РАССЫЛКА АНОНСОВ МЕРОПРИЯТИЙ ====================
+PENDING_EVENT_BROADCAST: Dict[int, Dict[str, Any]] = {}
+
+EVENT_AUDIENCE_LABELS: Dict[str, str] = {
+    "all": "🌍 Всем пользователям",
+    "sochi_abhazia": "🌴 Сочи / Адлер / Абхазия",
+}
+
+
+def _load_local_rides_fallback() -> Dict[str, dict]:
+    """Читает локальный js/data.js, если RIDES_DATA ещё не загружен из GitHub."""
+    local_data_js = os.path.join(REPO_BASE_DIR, "js", "data.js")
+    if not os.path.isfile(local_data_js):
+        return {}
+    try:
+        with open(local_data_js, "r", encoding="utf-8") as fh:
+            _, parsed_rides = parse_js_data(fh.read())
+            return parsed_rides
+    except Exception as exc:
+        logging.warning(f"_load_local_rides_fallback error: {exc}")
+        return {}
+
+
+def get_upcoming_events_for_broadcast(limit: int = 10, today_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Возвращает актуальный список мероприятий (без прошедших) для выбора в рассылке анонсов."""
+    today_str = today_iso or datetime.datetime.now(MSK_TZ).strftime("%Y-%m-%d")
+    source_rides = RIDES_DATA if RIDES_DATA else _load_local_rides_fallback()
+    by_id: Dict[str, Dict[str, Any]] = {}
+
+    for date_key, r in source_rides.items():
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()
+        if not rid:
+            continue
+        dates = [str(d) for d in (r.get("dates") or [date_key]) if d]
+        entry = by_id.get(rid)
+        if not entry:
+            by_id[rid] = {
+                "id": rid,
+                "title": str(r.get("title") or rid),
+                "rtype": str(r.get("rtype") or "social"),
+                "date_display": str(r.get("date_display") or date_key),
+                "dates": sorted(set(dates)),
+                "subtitle": str(r.get("subtitle") or ""),
+                "price": str(r.get("price") or ""),
+                "cover_image": str(r.get("cover_image") or ""),
+                "desc": str(r.get("desc") or ""),
+            }
+        else:
+            entry["dates"] = sorted(set(entry["dates"] + dates))
+
+    # Гарантируем наличие ключевых событий из KNOWN_RIDE_SLOTS (например, weekend_ny_2027)
+    for sid, known in KNOWN_RIDE_SLOTS.items():
+        if sid not in by_id:
+            by_id[sid] = {
+                "id": sid,
+                "title": str(known.get("slot_title") or sid),
+                "rtype": str(known.get("slot_type") or "weekend"),
+                "date_display": str(known.get("dates") or ""),
+                "dates": list(known.get("date_keys") or []),
+                "subtitle": str(known.get("subtitle") or ""),
+                "price": str(known.get("price") or ""),
+                "cover_image": str(known.get("cover_image") or ""),
+                "desc": str(known.get("subtitle") or ""),
+            }
+        else:
+            if not by_id[sid].get("cover_image") and known.get("cover_image"):
+                by_id[sid]["cover_image"] = str(known["cover_image"])
+            if not by_id[sid].get("price") and known.get("price"):
+                by_id[sid]["price"] = str(known["price"])
+
+    upcoming: List[Dict[str, Any]] = []
+    for ev in by_id.values():
+        dates = ev.get("dates") or []
+        if dates and max(dates) < today_str:
+            continue
+        upcoming.append(ev)
+
+    upcoming.sort(key=lambda e: ((e.get("dates") or ["9999-12-31"])[0], e.get("id") or ""))
+    return upcoming[: int(limit)]
+
+
+def build_event_announcement_payload(event: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Формирует превью и боевой payload рассылки анонса мероприятия:
+    обложка 16:9 (если файл доступен), текст анонса и inline-кнопка «📅 Открыть и записаться».
+    """
+    ev_id = str(event.get("id") or "").strip()
+    title = str(event.get("title") or ev_id).strip()
+    date_disp = str(event.get("date_display") or "").strip()
+    subtitle = str(event.get("subtitle") or "").strip()
+    price = str(event.get("price") or "").strip()
+    rtype = str(event.get("rtype") or "social").strip().lower()
+    explicit_cover = str(event.get("cover_image") or "").strip()
+
+    type_badges = {
+        "weekend": "🔴 WEEKEND ABHAZ BAND",
+        "camp": "🏕 КЕМП ABHAZ BAND",
+        "festival": "🏆 ФЕСТИВАЛЬ ABHAZ BAND",
+        "social": "🚴 SOCIAL RIDE ABHAZ BAND",
+    }
+    badge = type_badges.get(rtype, "🚴 СОБЫТИЕ ABHAZ BAND")
+
+    lines = [
+        f"<b>{badge}</b>",
+        f"🔥 <b>{html.escape(title)}</b>",
+    ]
+    if date_disp:
+        lines.append(f"📅 <b>{html.escape(date_disp)}</b>")
+    if subtitle:
+        lines.append(f"\n{html.escape(subtitle)}")
+    elif event.get("desc"):
+        lines.append(f"\n{html.escape(str(event['desc']))}")
+    if price:
+        lines.append(f"\n💰 <b>Условия участия:</b> {html.escape(price)}")
+    lines.append("\n👇 Подробности, маршруты и запись в 1 клик — в помощнике Abhaz Band:")
+
+    deep_link = f"https://t.me/{BOT_USERNAME}?startapp=ride_{urllib.parse.quote(ev_id)}"
+    cover_url = get_event_cover_url(ride_id=ev_id, rtype=rtype, explicit_cover=explicit_cover, require_local_file=True)
+
+    return {
+        "event_id": ev_id,
+        "text": "\n".join(lines),
+        "cover_url": cover_url,
+        "deep_link": deep_link,
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "📅 Открыть и записаться", "url": deep_link}],
+            ]
+        },
+    }
+
+
+def _matches_event_audience(subscriber: dict, audience: str) -> bool:
+    if audience == "all":
+        return True
+    if audience == "sochi_abhazia":
+        reg = str(subscriber.get("region") or "").strip().lower()
+        city = str(subscriber.get("city") or "").strip().lower()
+        combined = f"{reg} {city}".strip()
+        if reg == "sochi_abhazia":
+            return True
+        return any(kw in combined for kw in ("сочи", "адлер", "абхаз", "гагр", "сухум", "сириус", "sochi", "abhaz"))
+    return True
+
+
+async def sb_get_event_broadcast_recipients(
+    session: ClientSession,
+    audience: str = "all",
+) -> List[dict]:
+    """Возвращает активных подписчиков из Supabase с фильтрацией по выбранной аудитории."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/subscribers?is_blocked=eq.false&select=user_id,region"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=20) as resp:
+            if resp.status == 200:
+                rows = await resp.json()
+                if not isinstance(rows, list):
+                    return []
+                return [
+                    r for r in rows
+                    if isinstance(r, dict) and r.get("user_id") and _matches_event_audience(r, audience)
+                ]
+            txt = await resp.text()
+            logging.warning(f"sb_get_event_broadcast_recipients HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_get_event_broadcast_recipients error: {exc}")
+    return []
+
+
+async def send_event_announcement_to_user(
+    session: ClientSession,
+    chat_id: int,
+    payload: Dict[str, Any],
+) -> Tuple[bool, bool]:
+    """Отправляет анонс мероприятия одному пользователю (с обложкой 16:9 при наличии). Возвращает (ok, is_blocked)."""
+    text = str(payload.get("text") or "")
+    cover_url = payload.get("cover_url")
+    kb = payload.get("reply_markup")
+
+    if cover_url and len(_strip_html_tags(text)) <= 1000:
+        res = await send_photo(session, chat_id, cover_url, caption=text, reply_markup=kb)
+        if res.get("ok"):
+            return True, False
+        err_code = res.get("error_code")
+        desc_low = str(res.get("description") or "").lower()
+        if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
+            return False, True
+        logging.warning(f"send_event_announcement photo fallback ({chat_id}): {res}")
+
+    res_txt = await send_message(session, chat_id, text, reply_markup=kb)
+    if res_txt.get("ok"):
+        return True, False
+    err_code = res_txt.get("error_code")
+    desc_low = str(res_txt.get("description") or "").lower()
+    if err_code == 403 or (err_code == 400 and "chat not found" in desc_low):
+        return False, True
+    logging.warning(f"send_event_announcement error ({chat_id}): {res_txt}")
+    return False, False
+
+
+async def broadcast_event_announcement(
+    session: ClientSession,
+    event: Dict[str, Any],
+    audience: str = "all",
+    sleep_sec: float = 0.05,
+) -> Dict[str, int]:
+    """Рассылает анонс мероприятия выбранной аудитории с паузой ~0.05с и пропуском заблокировавших."""
+    users = await sb_get_event_broadcast_recipients(session, audience=audience)
+    payload = build_event_announcement_payload(event)
+    sent = 0
+    blocked = 0
+    errors = 0
+
+    for u in users:
+        uid = int(u["user_id"])
+        ok, is_blk = await send_event_announcement_to_user(session, uid, payload)
+        if ok:
+            sent += 1
+        elif is_blk:
+            await sb_update_subscriber(session, uid, {"is_blocked": True})
+            blocked += 1
+        else:
+            errors += 1
+        if sleep_sec > 0:
+            await asyncio.sleep(sleep_sec)
+
+    return {
+        "total": len(users),
+        "sent": sent,
+        "blocked": blocked,
+        "errors": errors,
+    }
+
+
+async def handle_event_broadcast_callback(
+    session: ClientSession,
+    chat_id: int,
+    msg_id: int,
+    cb_id: str,
+    user_id: int,
+    data: str,
+) -> bool:
+    """Обработчик админ-сценария «📢 Анонс мероприятия» (выбор события → аудитория → превью → рассылка)."""
+    if user_id != ADMIN_ID:
+        return False
+
+    if data == "ev_bc_start":
+        events = get_upcoming_events_for_broadcast(limit=12)
+        if not events:
+            kb = {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]}
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                "📢 <b>Анонс мероприятия</b>\n\nАктуальных предстоящих событий не найдено.",
+                kb,
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+            return True
+
+        rows = []
+        for ev in events:
+            ev_id = str(ev.get("id") or "")
+            label = f"{ev.get('title') or ev_id}"
+            date_d = str(ev.get("date_display") or "").strip()
+            if date_d:
+                label = f"{label} ({date_d})"
+            rows.append([{"text": label[:60], "callback_data": f"ev_bc_pick:{ev_id[:48]}"}])
+        rows.append([{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "📢 <b>Рассылка анонса мероприятия</b>\n\nШаг 1 из 3: выбери событие из актуального календаря:",
+            {"inline_keyboard": rows},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("ev_bc_pick:"):
+        ev_id = data.split(":", 1)[1].strip()
+        events = get_upcoming_events_for_broadcast(limit=20)
+        selected = next((e for e in events if str(e.get("id") or "") == ev_id), None)
+        if not selected:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Событие не найдено", "show_alert": True})
+            return True
+
+        PENDING_EVENT_BROADCAST[user_id] = {"event": selected, "audience": "all"}
+        kb = {
+            "inline_keyboard": [
+                [{"text": EVENT_AUDIENCE_LABELS["all"], "callback_data": "ev_bc_aud:all"}],
+                [{"text": EVENT_AUDIENCE_LABELS["sochi_abhazia"], "callback_data": "ev_bc_aud:sochi_abhazia"}],
+                [{"text": "⬅️ Назад к событиям", "callback_data": "ev_bc_start"}],
+            ]
+        }
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                f"📢 <b>Рассылка анонса мероприятия</b>\n\n"
+                f"Событие: <b>{html.escape(str(selected.get('title') or ev_id))}</b>\n"
+                f"Даты: {html.escape(str(selected.get('date_display') or '—'))}\n\n"
+                f"Шаг 2 из 3: выбери аудиторию получателей:"
+            ),
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("ev_bc_aud:"):
+        aud = data.split(":", 1)[1].strip()
+        if aud not in EVENT_AUDIENCE_LABELS:
+            aud = "all"
+        draft = PENDING_EVENT_BROADCAST.get(user_id)
+        if not draft or not draft.get("event"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Сначала выбери событие", "show_alert": True})
+            return True
+
+        draft["audience"] = aud
+        selected = draft["event"]
+        payload = build_event_announcement_payload(selected)
+        recipients = await sb_get_event_broadcast_recipients(session, audience=aud)
+        aud_label = EVENT_AUDIENCE_LABELS.get(aud, aud)
+        cover_note = "✅ обложка 16:9 прикреплена" if payload.get("cover_url") else "ℹ️ без обложки (только текст)"
+
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"👀 <b>Превью анонса сформировано</b>\nСобытие: <b>{html.escape(str(selected.get('title') or ''))}</b>\nАудитория: {aud_label}",
+        )
+        await send_event_announcement_to_user(session, chat_id, payload)
+
+        confirm_kb = {
+            "inline_keyboard": [
+                [{"text": f"✅ Запустить рассылку ({len(recipients)} чел.)", "callback_data": "ev_bc_send"}],
+                [
+                    {"text": "🔄 Сменить аудиторию", "callback_data": f"ev_bc_pick:{selected.get('id')}"},
+                    {"text": "❌ Отмена", "callback_data": "ev_bc_cancel"},
+                ],
+            ]
+        }
+        await send_message(
+            session,
+            chat_id,
+            (
+                f"📋 <b>Шаг 3 из 3 — Подтверждение рассылки</b>\n"
+                f"• Событие: <b>{html.escape(str(selected.get('title') or ''))}</b>\n"
+                f"• Аудитория: <b>{aud_label}</b>\n"
+                f"• Получателей: <b>{len(recipients)}</b>\n"
+                f"• Медиа: {cover_note}\n\n"
+                f"Проверь превью выше и нажми «✅ Запустить рассылку»:"
+            ),
+            reply_markup=confirm_kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data == "ev_bc_send":
+        draft = PENDING_EVENT_BROADCAST.pop(user_id, None)
+        if not draft or not draft.get("event"):
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик рассылки не найден", "show_alert": True})
+            return True
+
+        selected = draft["event"]
+        aud = str(draft.get("audience") or "all")
+        aud_label = EVENT_AUDIENCE_LABELS.get(aud, aud)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"⏳ Запускаю рассылку анонса <b>{html.escape(str(selected.get('title') or ''))}</b> ({aud_label})…",
+        )
+        stats = await broadcast_event_announcement(session, selected, audience=aud)
+        kb = {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                f"✅ <b>Рассылка анонса завершена!</b>\n\n"
+                f"Событие: <b>{html.escape(str(selected.get('title') or ''))}</b>\n"
+                f"Аудитория: {aud_label}\n"
+                f"• Всего получателей: <b>{stats['total']}</b>\n"
+                f"• Доставлено: <b>{stats['sent']}</b>\n"
+                f"• Заблокировали помощник: <b>{stats['blocked']}</b>\n"
+                f"• Ошибок отправки: <b>{stats['errors']}</b>"
+            ),
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Доставлено: {stats['sent']}"})
+        return True
+
+    if data == "ev_bc_cancel":
+        PENDING_EVENT_BROADCAST.pop(user_id, None)
+        kb = {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]}
+        await edit_message(session, chat_id, msg_id, "❌ Рассылка анонса отменена.", kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отменено"})
+        return True
+
+    return False
+
 
 
 async def digest_scheduler_loop():
@@ -4452,8 +5190,8 @@ async def build_profile_ui(
         else ""
     )
 
-    tot_sum = sum(int(s.get("total_amount") or 0) for s in slots)
-    paid_sum = sum(int(s.get("paid_amount") or 0) for s in slots)
+    tot_sum = sum(int(s.get("total_amount") or 0) for s in slots if not _extract_slot_payment_exempt(s))
+    paid_sum = sum(int(s.get("paid_amount") or 0) for s in slots if not _extract_slot_payment_exempt(s))
     pay_line = ""
     if tot_sum > 0:
         rem_sum = max(0, tot_sum - paid_sum)
@@ -4584,21 +5322,23 @@ async def build_profile_slots_ui(session: ClientSession, user_id: int) -> Tuple[
                 tot = int(s.get("total_amount") or 0)
                 paid = int(s.get("paid_amount") or 0)
                 tariff = (s.get("tariff_note") or "").strip()
+                is_exempt = _extract_slot_payment_exempt(s)
                 grp_lbl = _format_group_label(_extract_slot_group(s))
                 lines.append(f"• <b>{title}</b> ({stype}) — ✅ Слот активен")
                 if grp_lbl:
                     lines.append(f"  🚴 Группа: <b>{html.escape(grp_lbl)}</b>")
-                elif tariff:
+                elif tariff and not is_exempt:
                     lines.append(f"  🏷 Примечание: <i>{html.escape(tariff)}</i>")
-                if tot > 0:
-                    rem = max(0, tot - paid)
-                    if rem == 0:
-                        lines.append(f"  💳 Оплачено полностью: <b>{_fmt_rub(paid)} ₽</b> ✅")
-                    else:
-                        lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b> из <b>{_fmt_rub(tot)} ₽</b>")
-                        lines.append(f"  ⏳ Остаток к доплате: <b>{_fmt_rub(rem)} ₽</b>")
-                elif paid > 0:
-                    lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b>")
+                if not is_exempt:
+                    if tot > 0:
+                        rem = max(0, tot - paid)
+                        if rem == 0:
+                            lines.append(f"  💳 Оплачено полностью: <b>{_fmt_rub(paid)} ₽</b> ✅")
+                        else:
+                            lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b> из <b>{_fmt_rub(tot)} ₽</b>")
+                            lines.append(f"  ⏳ Остаток к доплате: <b>{_fmt_rub(rem)} ₽</b>")
+                    elif paid > 0:
+                        lines.append(f"  💳 Внесено: <b>{_fmt_rub(paid)} ₽</b>")
 
             base_loc = get_base_location_info()
             lines.append("\n📍 <b>Точка базы в Гагре:</b>")
@@ -7384,13 +8124,18 @@ async def register_user_ride_slot(
     uname_disp = f"@{clean_uname}" if clean_uname else html.escape(clean_fname or f"ID {telegram_id}")
     name_extra = f" ({html.escape(clean_fname)})" if clean_uname and clean_fname else ""
     bal_lead = await aggregator.sb_get_bonus_balance(session, int(telegram_id))
+    slot_cb_key = slot_id[:28]
+    eff_total = int(total_amount or 10000)
+    half_amt = eff_total // 2
     admin_rows: List[List[Dict[str, Any]]] = [
-        [{"text": "✅ Активировать слот", "callback_data": f"slot_activate:{int(telegram_id)}:{slot_id[:28]}"}],
+        [{"text": "✅ Активировать (100% оплачено)", "callback_data": f"slot_act_full:{int(telegram_id)}:{slot_cb_key}"}],
+        [{"text": f"💳 Предоплата 50% ({_fmt_rub(half_amt)} ₽)", "callback_data": f"slot_act_half:{int(telegram_id)}:{slot_cb_key}"}],
+        [{"text": "🎁 Без оплаты / Свой", "callback_data": f"slot_act_free:{int(telegram_id)}:{slot_cb_key}"}],
         [{"text": "👤 Карточка райдера / бонусы", "callback_data": f"adm_usr_lead:{int(telegram_id)}"}],
-        [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{int(telegram_id)}:{slot_id[:28]}"}],
+        [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{int(telegram_id)}:{slot_cb_key}"}],
     ]
     if clean_uname:
-        admin_rows.insert(1, [{"text": f"💬 Написать @{clean_uname}", "url": f"https://t.me/{clean_uname}"}])
+        admin_rows.insert(3, [{"text": f"💬 Написать @{clean_uname}", "url": f"https://t.me/{clean_uname}"}])
 
     await send_message(
         session,
@@ -7422,7 +8167,134 @@ async def handle_slot_activate_callback(
     data: str,
     orig_text: str = "",
 ) -> bool:
-    """Обработчик inline-кнопки администратора «✅ Активировать слот» (slot_activate:<uid>:<slot_id>)."""
+    """
+    Обработчик inline-кнопок активации слота администратором:
+    - slot_act_full:<uid>:<slot_id> (и legacy slot_activate:<uid>:<slot_id>) -> 100% оплачено
+    - slot_act_half:<uid>:<slot_id> -> предоплата 50% + кнопка «✅ Доплачено 100%»
+    - slot_act_free:<uid>:<slot_id> -> без оплаты / свой (payment_exempt=True)
+    """
+    if int(actor_user_id) != int(ADMIN_ID):
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "Доступно только администратору.", "show_alert": True},
+        )
+        return False
+
+    parts = data.split(":", 2)
+    if len(parts) != 3 or not parts[1].isdigit():
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "Некорректные данные слота.", "show_alert": True},
+        )
+        return False
+
+    prefix, req_uid_s, s_id = parts[0], parts[1], parts[2].strip()
+    mode_map = {
+        "slot_act_full": "full",
+        "slot_activate": "full",
+        "slot_act_half": "half",
+        "slot_act_free": "free",
+    }
+    payment_mode = mode_map.get(prefix, "full")
+
+    req_uid = int(req_uid_s)
+    meta = PENDING_INPUT.pop(f"slot_meta:{req_uid}:{s_id}", None) or {}
+    ok, activated_slot, err = await supabase_activate_slot(
+        session,
+        req_uid,
+        s_id,
+        fallback_meta=meta,
+        payment_mode=payment_mode,
+    )
+    if not ok:
+        await tg_request(
+            session,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": f"Ошибка Supabase: {err[:100]}", "show_alert": True},
+        )
+        return False
+
+    slot_title = str((activated_slot or {}).get("slot_title") or s_id)
+    full_slot_id = str((activated_slot or {}).get("slot_id") or s_id)
+    grp_lbl = _format_group_label(_extract_slot_group(activated_slot))
+    grp_line = f"\n• Группа: <b>{html.escape(grp_lbl)}</b>" if grp_lbl else ""
+    tot = int((activated_slot or {}).get("total_amount") or 0)
+    paid = int((activated_slot or {}).get("paid_amount") or 0)
+    rem = max(0, tot - paid)
+
+    admin_markup: Optional[Dict[str, Any]] = None
+    if payment_mode == "half":
+        admin_status_line = (
+            f"💳 <b>Слот активирован (предоплата 50%: {_fmt_rub(paid)} ₽ из {_fmt_rub(tot)} ₽, "
+            f"остаток {_fmt_rub(rem)} ₽).</b>"
+        )
+        admin_markup = {
+            "inline_keyboard": [
+                [{"text": "✅ Доплачено 100%", "callback_data": f"slot_pay_full:{req_uid}:{full_slot_id[:28]}"}],
+            ]
+        }
+        pay_user_line = f"\n• Оплата: внесено <b>{_fmt_rub(paid)} ₽</b> из <b>{_fmt_rub(tot)} ₽</b> (остаток: <b>{_fmt_rub(rem)} ₽</b>)"
+        cb_toast = "💳 Активирован (предоплата 50%)!"
+    elif payment_mode == "free":
+        admin_status_line = "🎁 <b>Слот активирован (Без оплаты / Свой)!</b>"
+        pay_user_line = ""
+        cb_toast = "🎁 Активирован (Без оплаты)!"
+    else:
+        admin_status_line = (
+            f"✅ <b>Слот активирован (100% оплачено: {_fmt_rub(paid)} ₽)!</b>"
+            if paid > 0
+            else "✅ <b>Слот активирован (100% оплачено)!</b>"
+        )
+        pay_user_line = f"\n• Оплата: <b>{_fmt_rub(paid)} ₽ — оплачено полностью ✅</b>" if paid > 0 else ""
+        cb_toast = "✅ Слот активирован (100%)!"
+
+    await edit_message(
+        session,
+        chat_id,
+        msg_id,
+        f"{html.escape(orig_text)}\n\n{admin_status_line}",
+        reply_markup=admin_markup,
+    )
+    await tg_request(
+        session,
+        "answerCallbackQuery",
+        {"callback_query_id": cb_id, "text": cb_toast},
+    )
+
+    try:
+        await send_message_to_user_topic(
+            session,
+            req_uid,
+            "slots",
+            f"✅ <b>Слот активирован!</b>\n\n"
+            f"• Событие: <b>{html.escape(slot_title)}</b>{grp_line}{pay_user_line}\n\n"
+            "Точка базы в Гагре, GPX-треки и чек-лист подготовки теперь доступны в твоём личном кабинете — "
+            "как здесь в помощнике Abhaz Band, так и в Mini App (раздел «Мой кемп»).",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "🏕 Открыть «Мой кемп» в Mini App", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}}],
+                    [{"text": "👤 Мои слоты в помощнике", "callback_data": "pf_slots"}],
+                ]
+            },
+        )
+    except Exception as exc:
+        logging.warning(f"Не удалось уведомить участника {req_uid} об активации слота: {exc}")
+
+    return True
+
+
+async def handle_slot_pay_full_callback(
+    session: ClientSession,
+    actor_user_id: int,
+    chat_id: int,
+    msg_id: int,
+    cb_id: str,
+    data: str,
+    orig_text: str = "",
+) -> bool:
+    """Обработчик inline-кнопки администратора «✅ Доплачено 100%» (slot_pay_full:<uid>:<slot_id>)."""
     if int(actor_user_id) != int(ADMIN_ID):
         await tg_request(
             session,
@@ -7442,8 +8314,7 @@ async def handle_slot_activate_callback(
 
     req_uid = int(parts[1])
     s_id = parts[2].strip()
-    meta = PENDING_INPUT.pop(f"slot_meta:{req_uid}:{s_id}", None) or {}
-    ok, activated_slot, err = await supabase_activate_slot(session, req_uid, s_id, fallback_meta=meta)
+    ok, updated_slot, err = await supabase_mark_slot_paid_full(session, req_uid, s_id)
     if not ok:
         await tg_request(
             session,
@@ -7452,20 +8323,21 @@ async def handle_slot_activate_callback(
         )
         return False
 
-    slot_title = str((activated_slot or {}).get("slot_title") or s_id)
-    grp_lbl = _format_group_label(_extract_slot_group(activated_slot))
-    grp_line = f"\n• Группа: <b>{html.escape(grp_lbl)}</b>" if grp_lbl else ""
+    slot_title = str((updated_slot or {}).get("slot_title") or s_id)
+    tot = int((updated_slot or {}).get("total_amount") or 0)
+    paid = int((updated_slot or {}).get("paid_amount") or tot)
 
     await edit_message(
         session,
         chat_id,
         msg_id,
-        f"{html.escape(orig_text)}\n\n✅ <b>Слот активирован — доступ в личный кабинет открыт!</b>",
+        f"{html.escape(orig_text)}\n\n✅ <b>Доплачено 100% ({_fmt_rub(paid)} ₽ из {_fmt_rub(tot)} ₽) — оплачено полностью!</b>",
+        reply_markup=None,
     )
     await tg_request(
         session,
         "answerCallbackQuery",
-        {"callback_query_id": cb_id, "text": "✅ Слот активирован!"},
+        {"callback_query_id": cb_id, "text": "✅ Доплата 100% зафиксирована!"},
     )
 
     try:
@@ -7473,10 +8345,9 @@ async def handle_slot_activate_callback(
             session,
             req_uid,
             "slots",
-            f"✅ <b>Слот активирован!</b>\n\n"
-            f"• Событие: <b>{html.escape(slot_title)}</b>{grp_line}\n\n"
-            "Точка базы в Гагре, GPX-треки и чек-лист подготовки теперь доступны в твоём личном кабинете — "
-            "как здесь в помощнике Abhaz Band, так и в Mini App (раздел «Мой кемп»).",
+            f"💳 <b>Оплата по слоту закрыта на 100%!</b>\n\n"
+            f"• Событие: <b>{html.escape(slot_title)}</b>\n"
+            f"• Статус оплаты: <b>{_fmt_rub(paid)} ₽ — оплачено полностью ✅</b>",
             reply_markup={
                 "inline_keyboard": [
                     [{"text": "🏕 Открыть «Мой кемп» в Mini App", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}}],
@@ -7485,7 +8356,7 @@ async def handle_slot_activate_callback(
             },
         )
     except Exception as exc:
-        logging.warning(f"Не удалось уведомить участника {req_uid} об активации слота: {exc}")
+        logging.warning(f"Не удалось уведомить участника {req_uid} о полной оплате: {exc}")
 
     return True
 
@@ -12005,8 +12876,19 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
             else:
                 await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Ошибка Supabase: {err[:100]}", "show_alert": True})
         return
-    elif data.startswith("slot_activate:"):
+    elif data.startswith(("slot_act_full:", "slot_act_half:", "slot_act_free:", "slot_activate:")):
         await handle_slot_activate_callback(
+            session=session,
+            actor_user_id=user_id,
+            chat_id=chat_id,
+            msg_id=msg_id,
+            cb_id=cb_id,
+            data=data,
+            orig_text=msg.get("text", ""),
+        )
+        return
+    elif data.startswith("slot_pay_full:"):
+        await handle_slot_pay_full_callback(
             session=session,
             actor_user_id=user_id,
             chat_id=chat_id,
@@ -14226,6 +15108,10 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         )
         await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Готово!"})
         return
+    elif user_id == ADMIN_ID and data.startswith("ev_bc_"):
+        handled = await handle_event_broadcast_callback(session, chat_id, msg_id, cb_id, user_id, data)
+        if handled:
+            return
 
     await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
 
@@ -14549,6 +15435,63 @@ async def api_rides_register_post(request: web.Request):
     return web.json_response({"ok": True, **result}, status=200, headers=CORS_HEADERS)
 
 
+async def api_slot_group_post(request: web.Request):
+    """Защищённый эндпоинт POST /api/slots/group: смена выбранной группы (shosse / gravel) в слоте пользователя."""
+    init_data = extract_webapp_init_data(request)
+    auth_user = verify_telegram_webapp_init_data(init_data)
+    if not auth_user:
+        return web.json_response(
+            {"ok": False, "error": "Unauthorized: invalid Telegram WebApp initData"},
+            status=401,
+            headers=CORS_HEADERS,
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Invalid payload"}, status=400, headers=CORS_HEADERS)
+
+    slot_id = str(body.get("slot_id") or body.get("ride_id") or "").strip()
+    if not slot_id or not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", slot_id):
+        return web.json_response({"ok": False, "error": "Invalid or missing slot_id"}, status=400, headers=CORS_HEADERS)
+
+    group_code = _normalize_ride_group(body.get("group"))
+    if not group_code:
+        return web.json_response(
+            {"ok": False, "error": "Invalid group: expected 'shosse' or 'gravel'"},
+            status=400,
+            headers=CORS_HEADERS,
+        )
+
+    async with ClientSession() as session:
+        ok, updated_slot, err = await supabase_update_slot_group(
+            session=session,
+            telegram_id=int(auth_user["telegram_id"]),
+            slot_id=slot_id,
+            group_code=group_code,
+        )
+
+    if not ok:
+        status_code = 404 if "не найден" in err.lower() else 500
+        return web.json_response(
+            {"ok": False, "error": err or "Group update failed"},
+            status=status_code,
+            headers=CORS_HEADERS,
+        )
+
+    return web.json_response(
+        {
+            "ok": True,
+            "slot": _serialize_cabinet_slot(updated_slot or {}),
+        },
+        status=200,
+        headers=CORS_HEADERS,
+    )
+
+
 async def api_kit_order_options(request: web.Request):
     return web.Response(status=204, headers=CORS_HEADERS)
 
@@ -14690,6 +15633,7 @@ def create_web_app(include_lifecycle: bool = True) -> web.Application:
     app.router.add_options("/api/health", api_options_handler)
     app.router.add_get("/api/cabinet", api_cabinet_get)
     app.router.add_post("/api/rides/register", api_rides_register_post)
+    app.router.add_post("/api/slots/group", api_slot_group_post)
     app.router.add_options("/api/kit-order", api_kit_order_options)
     app.router.add_post("/api/kit-order", api_kit_order_post)
     app.router.add_options("/api/{tail:.*}", api_options_handler)

@@ -528,11 +528,16 @@ function buildRideRegistrationHtml(ride) {
 function refreshOpenRideModalRegistration() {
   const openId = window.__openRideModalId;
   if (!openId) return;
-  const slotContainer = document.getElementById('ride-modal-reg-slot');
-  if (!slotContainer) return;
   const ride = rides.find(r => r.id === openId);
   if (!ride) return;
-  slotContainer.innerHTML = buildRideRegistrationHtml(ride);
+  const slotContainer = document.getElementById('ride-modal-reg-slot');
+  if (slotContainer) {
+    slotContainer.innerHTML = buildRideRegistrationHtml(ride);
+  }
+  const tracksContainer = document.getElementById('ride-modal-tracks-slot');
+  if (tracksContainer && typeof buildRideDaysTracksHtml === 'function') {
+    tracksContainer.innerHTML = buildRideDaysTracksHtml(ride);
+  }
 }
 
 async function submitOneClickRideRegistration(rideId) {
@@ -602,6 +607,77 @@ async function submitOneClickRideRegistration(rideId) {
   bookSlotViaBot(`${ride.id}__${group}`);
 }
 
+function getRideCoverSrc(ride) {
+  if (!ride) return '';
+  if (ride.coverImage) return ride.coverImage;
+  if (ride.type === 'weekend') return 'img/weekend_cover.jpg';
+  if (ride.type === 'social') return 'img/social_ride_cover.jpg';
+  return '';
+}
+
+function buildRideDaysTracksHtml(ride) {
+  if (!ride || !Array.isArray(ride.daysTracks) || ride.daysTracks.length === 0) return '';
+  const slotRec = getUserSlotStatusById(ride.id);
+  const st = slotRec ? String(slotRec.status || '').toLowerCase() : '';
+  const isSlotActive = (st === 'confirmed' || st === 'active');
+  const gpxBtnText = isSlotActive ? '🗺 Открыть GPX' : '🔒 Получить GPX';
+  const gpxBtnCls = isSlotActive ? 'ride-gpx-btn unlocked' : 'ride-gpx-btn';
+
+  return `
+    <div class="sheet-section-title">🗺️ Маршруты и GPX-треки</div>
+    <div style="margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px;">
+      ${ride.daysTracks.map(d => {
+        const shMeta = TRACKS_REGISTRY[d.shosse];
+        const grMeta = TRACKS_REGISTRY[d.gravel];
+        return `
+          <div style="background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 9px 11px;">
+            <div style="font-size: 12px; font-weight: 700; color: #f8fafc; margin-bottom: 6px;">${d.dayLabel}</div>
+            <div class="ride-track-row">
+              <span style="font-size: 11px; color: #cbd5e1;">🛣️ <span style="color:#38bdf8; font-weight:600;">${shMeta ? shMeta.label : d.shosse}</span></span>
+              <button type="button" class="${gpxBtnCls}" onclick="handleRideGpxFunnelClick('${ride.id}', 'shosse')">${gpxBtnText}</button>
+            </div>
+            <div class="ride-track-row">
+              <span style="font-size: 11px; color: #cbd5e1;">🪨 <span style="color:#f59e0b; font-weight:600;">${grMeta ? grMeta.label : d.gravel}</span></span>
+              <button type="button" class="${gpxBtnCls}" onclick="handleRideGpxFunnelClick('${ride.id}', 'gravel')">${gpxBtnText}</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function handleRideGpxFunnelClick(rideId, groupCode) {
+  const slotRec = getUserSlotStatusById(rideId);
+  const st = slotRec ? String(slotRec.status || '').toLowerCase() : '';
+  const isSlotActive = (st === 'confirmed' || st === 'active');
+
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch (e) {}
+  }
+
+  if (isSlotActive) {
+    openSlotInCabinetFromModal(rideId);
+    return;
+  }
+
+  if (groupCode === 'shosse' || groupCode === 'gravel') {
+    window.__rideRegSelectedGroup[rideId] = groupCode;
+    refreshOpenRideModalRegistration();
+  }
+
+  const hintBox = document.getElementById('ride-gpx-funnel-hint');
+  if (hintBox) {
+    hintBox.style.display = 'block';
+    hintBox.innerText = '🔒 GPX-треки откроются в личном кабинете после активации слота.';
+  }
+
+  const regSlot = document.getElementById('ride-modal-reg-slot');
+  if (regSlot && typeof regSlot.scrollIntoView === 'function') {
+    regSlot.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
 // Открытие всплывающего окна с условиями заезда
 function openRideModal(rideId) {
   const ride = rides.find(r => r.id === rideId);
@@ -623,6 +699,13 @@ function openRideModal(rideId) {
     window.Telegram.WebApp.BackButton.onClick(closeRideModal);
   }
 
+  const coverSrc = getRideCoverSrc(ride);
+  const coverHtml = coverSrc ? `
+    <div class="sheet-cover-wrap">
+      <img src="${coverSrc}" alt="${ride.title.replace(/"/g, '&quot;')}" class="sheet-cover-img" onerror="var w=this.closest('.sheet-cover-wrap');if(w)w.style.display='none';" />
+    </div>
+  ` : '';
+
   const priceHtml = ride.price ? `
     <div class="ride-price-banner">
       <div>
@@ -633,24 +716,7 @@ function openRideModal(rideId) {
     </div>
   ` : '';
 
-  const daysTracksHtml = (Array.isArray(ride.daysTracks) && ride.daysTracks.length > 0) ? `
-    <div class="sheet-section-title">🗺️ Маршруты и GPX-треки</div>
-    <div style="margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px;">
-      ${ride.daysTracks.map(d => {
-        const shMeta = TRACKS_REGISTRY[d.shosse];
-        const grMeta = TRACKS_REGISTRY[d.gravel];
-        return `
-          <div style="background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 9px 11px;">
-            <div style="font-size: 12px; font-weight: 700; color: #f8fafc; margin-bottom: 4px;">${d.dayLabel}</div>
-            <div style="font-size: 11px; color: #94a3b8; line-height: 1.45;">
-              🛣️ Шоссе: <span style="color:#38bdf8;">${shMeta ? shMeta.label : d.shosse}</span><br>
-              🪨 Гравел: <span style="color:#f59e0b;">${grMeta ? grMeta.label : d.gravel}</span>
-            </div>
-          </div>
-        `;
-      }).join('')}
-    </div>
-  ` : '';
+  const daysTracksHtml = buildRideDaysTracksHtml(ride);
 
   const cabinetNoteHtml = ride.cabinetNote ? `
     <div class="ride-cabinet-note">
@@ -668,6 +734,8 @@ function openRideModal(rideId) {
       </button>
       <button class="sheet-close-btn" onclick="closeRideModal()" title="Закрыть">✕</button>
     </div>
+
+    ${coverHtml}
 
     <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
       <span class="sheet-badge" style="background: ${ride.badgeColor}22; color: ${ride.badgeColor}; border: 1px solid ${ride.badgeColor};">
@@ -712,7 +780,7 @@ function openRideModal(rideId) {
       `).join('')}
     </div>
 
-    ${daysTracksHtml}
+    <div id="ride-modal-tracks-slot">${daysTracksHtml}</div>
 
     <!-- Что входит в слот -->
     <div class="sheet-section-title">🎒 Включено в стоимость</div>
@@ -726,6 +794,8 @@ function openRideModal(rideId) {
     </div>
 
     ${cabinetNoteHtml}
+
+    <div id="ride-gpx-funnel-hint" class="ride-gpx-hint" style="display: none;"></div>
 
     <!-- Запись / Статус слота и Шеринг -->
     <div id="ride-modal-reg-slot">
@@ -1256,34 +1326,63 @@ function renderPendingSlotsInLockedCard() {
   }).join('');
 }
 
+function _mergeSlotsPreferConfirmed(primarySlots, fallbackSlots) {
+  const byId = new Map();
+  const add = (raw, isPrimary) => {
+    if (!raw || !raw.slot_id) return;
+    const norm = (typeof normalizeSlotRecord === 'function') ? normalizeSlotRecord(raw) : raw;
+    if (!norm || !norm.slot_id) return;
+    const prev = byId.get(norm.slot_id);
+    if (!prev) {
+      byId.set(norm.slot_id, norm);
+      return;
+    }
+    const prevConf = prev.status === 'confirmed' || prev.status === 'active';
+    const curConf = norm.status === 'confirmed' || norm.status === 'active';
+    if (curConf && !prevConf) {
+      byId.set(norm.slot_id, norm);
+    } else if (isPrimary && curConf === prevConf) {
+      byId.set(norm.slot_id, norm);
+    }
+  };
+  (fallbackSlots || []).forEach(s => add(s, false));
+  (primarySlots || []).forEach(s => add(s, true));
+  return Array.from(byId.values());
+}
+
 async function checkCampAccessOnLoad() {
   try {
     const userId = (typeof tgUser !== 'undefined' && tgUser?.id)
       ? Number(tgUser.id)
       : Number(window.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
 
-    let allSlots = [];
+    let apiSlots = [];
+    let sbSlots = [];
     cabinetBaseLocation = null;
 
-    // 1. Приоритет: защищённый эндпоинт помощника GET /api/cabinet
-    if (typeof fetchCabinetFromApi === 'function') {
-      const apiCabinet = await fetchCabinetFromApi();
-      if (apiCabinet && Array.isArray(apiCabinet.slots)) {
-        allSlots = apiCabinet.slots;
-        if (apiCabinet.base_location) {
-          cabinetBaseLocation = apiCabinet.base_location;
-        }
+    // 1. Загружаем защищённый API помощника GET /api/cabinet и резервный Supabase user_slots параллельно,
+    // чтобы подтверждённые слоты никогда не пропадали при холодном старте Render.
+    const apiPromise = (typeof fetchCabinetFromApi === 'function')
+      ? fetchCabinetFromApi().catch(() => null)
+      : Promise.resolve(null);
+    const sbPromise = userId
+      ? (typeof fetchUserAllSlots === 'function'
+          ? fetchUserAllSlots(userId).catch(() => [])
+          : (typeof fetchUserConfirmedSlots === 'function' ? fetchUserConfirmedSlots(userId).catch(() => []) : Promise.resolve([])))
+      : Promise.resolve([]);
+
+    const [apiCabinet, sbRes] = await Promise.all([apiPromise, sbPromise]);
+    if (apiCabinet && Array.isArray(apiCabinet.slots)) {
+      apiSlots = apiCabinet.slots;
+      if (apiCabinet.base_location) {
+        cabinetBaseLocation = apiCabinet.base_location;
       }
+    }
+    if (Array.isArray(sbRes)) {
+      sbSlots = sbRes;
     }
 
-    // 2. Резервный путь через Supabase (если BOT_API_URL не задан или открыто вне WebApp)
-    if (allSlots.length === 0 && userId) {
-      if (typeof fetchUserAllSlots === 'function') {
-        allSlots = await fetchUserAllSlots(userId);
-      } else if (typeof fetchUserConfirmedSlots === 'function') {
-        allSlots = await fetchUserConfirmedSlots(userId);
-      }
-    }
+    const allSlots = _mergeSlotsPreferConfirmed(apiSlots, sbSlots);
 
     let confirmedSlots = allSlots.filter(s => {
       const st = String(s.status || 'confirmed').toLowerCase();
@@ -1295,7 +1394,7 @@ async function checkCampAccessOnLoad() {
     if (isAdmin && confirmedSlots.length === 0) {
       confirmedSlots = [
         { slot_id: 'camp_ny_2027', slot_type: 'camp', slot_title: 'Новогодний кемп Abhaz Band 2027', status: 'confirmed' },
-        { slot_id: 'weekend_ny_2027', slot_type: 'weekend', slot_title: 'Abhaz Band Weekend: New Year 2027', status: 'confirmed', tariff_note: 'Группа: Шоссе' },
+        { slot_id: 'weekend_ny_2027', slot_type: 'weekend', slot_title: 'Abhaz Band Weekend: New Year 2027', status: 'confirmed', tariff_note: 'Группа: Шоссе', group: 'shosse' },
         { slot_id: 'social_dec_5', slot_type: 'social', slot_title: 'Псоу — Мюссера — Форелевое хозяйство', status: 'confirmed' }
       ];
     }
@@ -1305,9 +1404,8 @@ async function checkCampAccessOnLoad() {
 
     if (confirmedSlots.length > 0) {
       userConfirmedSlots = confirmedSlots;
-      if (!activeUserSlot || !confirmedSlots.some(s => s.slot_id === activeUserSlot.slot_id)) {
-        activeUserSlot = confirmedSlots[0];
-      }
+      const existingAct = activeUserSlot && confirmedSlots.find(s => s.slot_id === activeUserSlot.slot_id);
+      activeUserSlot = existingAct || confirmedSlots[0];
       showUnlockedCamp();
       refreshOpenRideModalRegistration();
       return;
@@ -1389,7 +1487,12 @@ function updateCampHeaderForSlot() {
   const matchedCamp = (typeof camps !== 'undefined') ? camps.find(c => c.id === activeUserSlot.slot_id) : null;
 
   if (sType === 'weekend') {
-    if (pill) { pill.innerText = '✅ Слот активен • Weekend Camp'; pill.style.background = '#10b981'; pill.style.color = '#052e16'; }
+    const grpLbl = _formatGroupLabelRu(_extractGroupFromSlotRecord(activeUserSlot));
+    if (pill) {
+      pill.innerText = grpLbl ? `✅ Слот активен • ${grpLbl}` : '✅ Слот активен • Weekend Camp';
+      pill.style.background = '#10b981';
+      pill.style.color = '#052e16';
+    }
     if (titleEl) titleEl.innerText = matchedRide ? matchedRide.title : (activeUserSlot.slot_title || 'Abhaz Band Weekend');
     if (datesEl) datesEl.innerText = matchedRide ? `📅 ${matchedRide.dateDisplay} | ${matchedRide.stats?.distance || ''}` : '📅 2 дня | Абхазия';
   } else if (sType === 'social' || sType === 'festival') {
@@ -1429,14 +1532,47 @@ function updateCampOption(key, val) {
   renderTracksList();
 }
 
-window.__weekendTrackGroup = window.__weekendTrackGroup || null;
-
-function setWeekendTrackGroup(groupCode) {
-  window.__weekendTrackGroup = groupCode === 'gravel' ? 'gravel' : 'shosse';
-  if (window.Telegram?.WebApp?.HapticFeedback) {
-    try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
+async function changeCabinetSlotGroup(slotId, targetGroup) {
+  const cleanGroup = targetGroup === 'gravel' ? 'gravel' : 'shosse';
+  const btn = document.getElementById('cab-switch-group-btn');
+  const statusEl = document.getElementById('cab-switch-group-status');
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.style.color = '#94a3b8';
+    statusEl.innerText = 'Сохраняем выбранную группу...';
   }
+
+  let updatedSlot = null;
+  if (typeof updateSlotGroupWebApp === 'function') {
+    const res = await updateSlotGroupWebApp({ slotId, group: cleanGroup });
+    if (res && res.ok && res.slot) {
+      updatedSlot = res.slot;
+    } else if (res && !res.ok) {
+      console.warn('changeCabinetSlotGroup API warning:', res.error);
+    }
+  }
+
+  const grpLabel = _formatGroupLabelRu(cleanGroup);
+  userConfirmedSlots = userConfirmedSlots.map(s => {
+    if (s.slot_id !== slotId) return s;
+    if (updatedSlot) return Object.assign({}, s, updatedSlot);
+    const keepExempt = Boolean(s.payment_exempt);
+    const nextNote = keepExempt ? `Группа: ${grpLabel} • Без оплаты` : `Группа: ${grpLabel}`;
+    return Object.assign({}, s, { group: cleanGroup, group_label: grpLabel, tariff_note: nextNote });
+  });
+  if (activeUserSlot && activeUserSlot.slot_id === slotId) {
+    activeUserSlot = userConfirmedSlots.find(s => s.slot_id === slotId) || activeUserSlot;
+  }
+
+  if (window.Telegram?.WebApp?.HapticFeedback) {
+    try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+  }
+
+  updateCampHeaderForSlot();
+  if (typeof renderSlotPaymentsSummary === 'function') renderSlotPaymentsSummary();
   renderTracksList();
+  refreshOpenRideModalRegistration();
 }
 
 function buildWeekendChecklistHtml(storageKey) {
@@ -1491,10 +1627,9 @@ function renderRideSlotDashboard(container, slot) {
 
   // Специальный дашборд для подтверждённого слота «Abhaz Band Weekend: New Year 2027»
   if (slot.slot_id === 'weekend_ny_2027') {
-    const slotGroup = _extractGroupFromSlotRecord(slot) || 'shosse';
-    const activeGroup = window.__weekendTrackGroup || slotGroup;
-    window.__weekendTrackGroup = activeGroup;
-    const grpLabel = _formatGroupLabelRu(slotGroup);
+    const activeGroup = _extractGroupFromSlotRecord(slot) || 'shosse';
+    const otherGroup = activeGroup === 'gravel' ? 'shosse' : 'gravel';
+    const otherGroupLabel = _formatGroupLabelRu(otherGroup);
 
     const baseLoc = slot.base_location || cabinetBaseLocation || {
       text: 'Клубная база Abhaz Band в Гагре (Абхазия) — точная точка заезда и контакты на месте: @Piti4.',
@@ -1504,14 +1639,14 @@ function renderRideSlotDashboard(container, slot) {
     const dayConfigs = [
       {
         dayId: 'day1',
-        dayTitle: 'День 1 • 2 января (Пт) — Пицундский маршрут',
-        timing: '09:00 — сбор на границе Псоу (со стороны Абхазии), встреча с техничкой, погрузка вещей и сопровождение до базы в Гагре. Приветственный кофе перед стартом.',
+        dayTitle: 'День 1 • 2 января (Сб) — Пицундский маршрут',
+        timing: '09:00 — сбор на границе Псоу (со стороны Абхазии)',
         trackKey: activeGroup === 'gravel' ? 'pitsunda_gravel' : 'pitsunda_shosse'
       },
       {
         dayId: 'day2',
-        dayTitle: 'День 2 • 3 января (Сб) — Мюссера + Этнопарк + Форелевое хозяйство',
-        timing: 'Утренний приветственный кофе на базе, 10:00 — старт с базы в Гагре. После финиша техничка сопровождает обратно до границы Псоу.',
+        dayTitle: 'День 2 • 3 января (Вс) — Мюссера + Этнопарк + Форелевое хозяйство',
+        timing: '10:00 — старт с базы в Гагре. После финиша техничка сопровождает ребят обратно до границы Псоу.',
         trackKey: activeGroup === 'gravel' ? 'mussera_gravel' : 'mussera_shosse'
       }
     ];
@@ -1546,28 +1681,20 @@ function renderRideSlotDashboard(container, slot) {
     const checklistRes = buildWeekendChecklistHtml(checklistKey);
 
     container.innerHTML = `
-      <div class="ride-status-banner status-confirmed">
-        <div style="font-weight:800;">✅ Слот активен — ${title}</div>
-        <div style="font-size:12px;color:#d1fae5;margin-top:3px;">
-          Выбранная группа: <b>${grpLabel || 'Шоссе'}</b> • Условия: <b>10 000 ₽ за 2 дня</b>
-        </div>
-      </div>
-
       <div class="base-location-card">
         <div style="font-size:11px; color:#4cd964; font-weight:800; text-transform:uppercase; margin-bottom:4px;">📍 Точка базы в Гагре</div>
         <div style="font-size:13px; color:#f8fafc; line-height:1.45; margin-bottom:10px;">${baseLoc.text}</div>
-        ${baseLoc.url ? `<a href="${baseLoc.url}" target="_blank" class="btn" style="display:block; text-align:center; padding:9px 12px; font-size:12px; background:#10b981; color:#052e16; font-weight:800; text-decoration:none;">🗺️ Открыть точку базы на карте</a>` : ''}
-      </div>
-
-      <div style="background:#0f172a; border:1px solid #334155; border-radius:12px; padding:10px 12px; margin-bottom:14px;">
-        <div style="font-size:11px; color:#94a3b8; font-weight:700; margin-bottom:6px; text-transform:uppercase;">🔀 Треки «Один день — две истории»</div>
-        <div class="ride-group-picker" style="margin:0;">
-          <button type="button" class="ride-group-btn ${activeGroup === 'shosse' ? 'active' : ''}" onclick="setWeekendTrackGroup('shosse')">🛣️ Шоссе</button>
-          <button type="button" class="ride-group-btn ${activeGroup === 'gravel' ? 'active' : ''}" onclick="setWeekendTrackGroup('gravel')">🪨 Гравел</button>
-        </div>
+        ${baseLoc.url ? `<a href="${baseLoc.url}" target="_blank" class="base-location-btn" style="box-sizing:border-box; width:100%; max-width:100%;">🗺️ Открыть точку базы на карте</a>` : ''}
       </div>
 
       ${tracksCardsHtml}
+
+      <div style="text-align:center; margin: -4px 0 14px 0;">
+        <button id="cab-switch-group-btn" type="button" class="cabinet-group-switch-btn" onclick="changeCabinetSlotGroup('${slot.slot_id}', '${otherGroup}')">
+          Сменить группу на ${otherGroupLabel}
+        </button>
+        <div id="cab-switch-group-status" style="display:none; font-size:11px; margin-top:4px;"></div>
+      </div>
 
       <div class="card" style="background:#1e293b; padding:12px; border-radius:12px; margin-bottom:14px; border:1px solid #334155;">
         <div class="sheet-section-title" style="margin-top:0;">🎒 Чек-лист «Взять с собой»</div>
@@ -2769,10 +2896,20 @@ function renderSlotPaymentsSummary() {
     box.innerHTML = '';
     return;
   }
+  const tariffRaw = (activeUserSlot.tariff_note || '').trim();
+  const isExempt = Boolean(
+    activeUserSlot.payment_exempt === true ||
+    tariffRaw.toLowerCase().includes('без оплаты') ||
+    tariffRaw.toLowerCase().includes('payment_exempt')
+  );
+  if (isExempt) {
+    box.innerHTML = '';
+    return;
+  }
+
   const tot = Number(activeUserSlot.total_amount || 0);
   const paid = Number(activeUserSlot.paid_amount || 0);
-  const tariff = (activeUserSlot.tariff_note || '').trim();
-  if (tot <= 0 && paid <= 0 && !tariff) {
+  if (tot <= 0 && paid <= 0) {
     box.innerHTML = '';
     return;
   }
@@ -2798,12 +2935,14 @@ function renderSlotPaymentsSummary() {
     <div style="background:#1e293b;border:1px solid ${rem === 0 && tot > 0 ? '#10b981' : '#334155'};border-radius:12px;padding:12px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <span style="font-size:12px;font-weight:700;color:#fff;">💳 Оплата по слоту</span>
-        ${tariff ? `<span style="font-size:10px;color:#38bdf8;background:rgba(56,189,248,0.12);padding:2px 7px;border-radius:6px;">${_escHtmlCab(tariff)}</span>` : ''}
+        ${tariffRaw ? `<span style="font-size:10px;color:#38bdf8;background:rgba(56,189,248,0.12);padding:2px 7px;border-radius:6px;">${_escHtmlCab(tariffRaw)}</span>` : ''}
       </div>
       ${tot > 0 ? `
-        <div style="display:flex;justify-content:space-between;font-size:12px;color:#cbd5e1;margin-bottom:6px;">
-          <span>Внесено: <b style="color:#4cd964;">${paid.toLocaleString('ru-RU')} ₽</b> из <b>${tot.toLocaleString('ru-RU')} ₽</b></span>
-          <span>${rem === 0 ? '<b style="color:#4cd964;">Оплачено ✅</b>' : `Остаток: <b style="color:#fbbf24;">${rem.toLocaleString('ru-RU')} ₽</b>`}</span>
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;font-size:12px;color:#cbd5e1;margin-bottom:6px;">
+          ${rem === 0
+            ? `<span>Статус: <b style="color:#4cd964;">Оплачено полностью ✅</b></span><span><b>${paid.toLocaleString('ru-RU')} ₽</b></span>`
+            : `<span>Внесено: <b style="color:#4cd964;">${paid.toLocaleString('ru-RU')} ₽</b> из <b>${tot.toLocaleString('ru-RU')} ₽</b> • Остаток: <b style="color:#fbbf24;">${rem.toLocaleString('ru-RU')} ₽</b></span>`
+          }
         </div>
         <div style="height:6px;background:#0f172a;border-radius:999px;overflow:hidden;">
           <div style="height:100%;width:${pct}%;background:${rem === 0 ? '#10b981' : '#38bdf8'};"></div>
