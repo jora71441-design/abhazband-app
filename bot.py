@@ -1771,6 +1771,7 @@ def parse_js_data(js_text: str):
             pace = re.search(r"[\"\x27]?pace[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
             cover_match = re.search(r"[\"\x27]?coverImage[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
             price_match = re.search(r"[\"\x27]?price[\"\x27]?\s*:\s*[\"\x27]([^\"\x27]+)[\"\x27]", chunk)
+            price_amt_match = re.search(r"[\"\x27]?priceAmount[\"\x27]?\s*:\s*(\d+)", chunk)
 
             if title and dates_match:
                 rtype = type_match.group(1) if type_match else "social"
@@ -1817,6 +1818,7 @@ def parse_js_data(js_text: str):
                         "date_display": date_disp.group(1) if date_disp else date_key,
                         "dates": list(date_keys),
                         "price": price_match.group(1) if price_match else "",
+                        "price_amount": int(price_amt_match.group(1)) if price_amt_match else None,
                         "cover_image": cover_match.group(1) if cover_match else "",
                         "desc": desc_full,
                     }
@@ -2121,6 +2123,7 @@ def admin_panel_keyboard() -> Dict[str, Any]:
                 {"text": "📖 Команды админа", "callback_data": "sys_cmds"},
             ],
             [
+                {"text": "⚙️ Быстрые правки", "callback_data": "qe_home"},
                 {"text": "🏠 Виджет событий", "callback_data": "nav_overview"},
             ],
         ]
@@ -2195,8 +2198,8 @@ KNOWN_RIDE_SLOTS: Dict[str, Dict[str, Any]] = {
         "slot_id": "weekend_ny_2027",
         "slot_type": "weekend",
         "slot_title": "Abhaz Band Weekend: New Year 2027",
-        "total_amount": 10000,
-        "price": "10 000 ₽ за 2 дня",
+        "total_amount": 8000,
+        "price": "8 000 ₽ за 2 дня",
         "dates": "2–3 января 2027 (Сб–Вс)",
         "date_keys": ["2027-01-02", "2027-01-03"],
         "cover_image": "img/weekend_NY_cover.jpeg",
@@ -2207,6 +2210,370 @@ KNOWN_RIDE_SLOTS: Dict[str, Dict[str, Any]] = {
         ),
     },
 }
+
+DEFAULT_TRACKS_CATALOG: Dict[str, Dict[str, str]] = {
+    "pitsunda_shosse": {
+        "title": "Пицунда — Шоссе",
+        "gpx_path": "Gpx/Pitsunda_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/1321206568?ref=aso&share_token=aWG49MO64K7t5GSiGNmAO1VJh65xzwAj6ZUwJvUiWkaopf7otl&t_s=referral&t_cid=route_share",
+    },
+    "pitsunda_gravel": {
+        "title": "Пицунда — Гравел",
+        "gpx_path": "Gpx/Pitsunda_gravel.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2920620509?ref=aso&share_token=aTotm7kS6lV8x1pozOTdf6P2gedqgBybX6Gpf6NE1f5rRHTT59&t_s=referral&t_cid=route_share",
+    },
+    "mussera_shosse": {
+        "title": "Мюссера — Шоссе",
+        "gpx_path": "Gpx/Mussera_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/3229725192?ref=aso&share_token=a5dp3vGaOcX5tgL0cilnYV8zEH57L34BeFNf0MOvoFGjqvRzzX&t_s=referral&t_cid=route_share",
+    },
+    "mussera_gravel": {
+        "title": "Мюссера — Гравел",
+        "gpx_path": "Gpx/Mussera_gravel.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2666494537?ref=aso&share_token=aVXqttvbkrJIxZkkeeT73LtG1Ly4BilW0gCo6c0BxgokxrRnlT&t_s=referral&t_cid=route_share",
+    },
+    "lychny_mussera_shosse": {
+        "title": "Лыхны / Мюссера — Шоссе",
+        "gpx_path": "Gpx/Lychny_Mussera_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/3229725192?ref=aso&share_token=a5dp3vGaOcX5tgL0cilnYV8zEH57L34BeFNf0MOvoFGjqvRzzX&t_s=referral&t_cid=route_share",
+    },
+    "lychny_mussera_gravel": {
+        "title": "Лыхны / Мюссера — Гравел",
+        "gpx_path": "Gpx/Lychny_Mussera_gravel.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2666494537?ref=aso&share_token=aVXqttvbkrJIxZkkeeT73LtG1Ly4BilW0gCo6c0BxgokxrRnlT&t_s=referral&t_cid=route_share",
+    },
+    "khashupse_shosse": {
+        "title": "Хашупсинский каньон — Шоссе",
+        "gpx_path": "Gpx/khashupse_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2007571282?ref=aso&share_token=aj8F9wH1K5myg1aMjSzHpuKfilaUzAmfAP5Wb2H5nj0dnHYLNG&t_s=referral&t_cid=route_share",
+    },
+    "khashupse_gravel": {
+        "title": "Хашупсинский каньон — Гравел",
+        "gpx_path": "Gpx/khashupse_gravel.gpx",
+        "komoot_url": "https://www.komoot.com/tour/3405384462?ref=aso&share_token=av8P6Fv1yfh4SIUnZFQCoAl2qTlpK53bRqmML6l35Mz4Q0qQq6&t_s=referral&t_cid=route_share",
+    },
+    "ritsa_shosse": {
+        "title": "Рицинский заповедник — Шоссе",
+        "gpx_path": "Gpx/ritsa_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2163164931?ref=aso&share_token=am16MyeqIuonAwi1Zh2WT8TyeaoCEqAbKODb5gr9ftyqcG1M5u&t_s=referral&t_cid=route_share",
+    },
+    "sukhum_teschin_yazyk": {
+        "title": "На Сухум через Тёщин язык",
+        "gpx_path": "Gpx/sukhum_teschin_yazyk.gpx",
+        "komoot_url": "https://www.komoot.com/tour/1547984937?ref=aso&share_token=azdhzg0HqYqn8zn5dJE8cDYbAbq41EddkEu82Xzbp1RCHL0bje&t_s=referral&t_cid=route_share",
+    },
+    "sukhum_eshera": {
+        "title": "На Сухум через Эшеру",
+        "gpx_path": "Gpx/sukhum_eshera.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2937858989?ref=aso&share_token=ayAUkQ0SCYWdcB3s4g4TLrTXBTYo1v47mSENkGy1h7pQWPnr2d&t_s=referral&t_cid=route_share",
+    },
+    "gal_city": {
+        "title": "Дорога на Гал",
+        "gpx_path": "Gpx/gal_city.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2188906729?ref=aso&share_token=axKRfsfjKifyn6Q5M3Q6G83ptb0Fdga1qggsvNoXKpsaVxPQjC&t_s=referral&t_cid=route_share",
+    },
+    "gal_ingur_ges_shosse": {
+        "title": "Дорога к ИнгурГЭС — Шоссе",
+        "gpx_path": "Gpx/Gal_ingur_ges_shosse.gpx",
+        "komoot_url": "https://www.komoot.com/tour/2212290644?ref=aso&share_token=ayB4F6gE56jhOjZ0oKxo5v4SbBecoxVl3f9q6RLZnPz5R2LGv3&t_s=referral&t_cid=route_share",
+    },
+    "gal_ingur_ges_gravel": {
+        "title": "Дорога к ИнгурГЭС — Гравел",
+        "gpx_path": "Gpx/Gal_ingur_ges_gravel.gpx",
+        "komoot_url": "https://www.komoot.com/tour/3405405743?ref=aso&share_token=a9haR61gQ8Qjv6ftVyqGotZHCpXc52I88kWgMDhvUugXRLkkGJ&t_s=referral&t_cid=route_share",
+    },
+}
+
+OVERRIDES_CACHE_TTL_SEC = 60.0
+OVERRIDES_CACHE: Dict[str, Any] = {
+    "events": {},
+    "tracks": {},
+    "loaded_at": 0.0,
+}
+
+
+def invalidate_overrides_cache(clear_values: bool = False) -> None:
+    """Сбрасывает TTL кэша переопределений (и опционально очищает значения)."""
+    OVERRIDES_CACHE["loaded_at"] = 0.0
+    if clear_values:
+        OVERRIDES_CACHE["events"] = {}
+        OVERRIDES_CACHE["tracks"] = {}
+
+
+def build_price_label_with_suffix(new_amount: int, current_label: str = "", default_suffix: str = "") -> str:
+    """Форматирует цену в рублях с сохранением суффикса формата (например, «8 000 ₽ за 2 дня»)."""
+    amt = max(0, int(new_amount))
+    cur = str(current_label or "").strip()
+    suffix = ""
+    if cur:
+        m = re.search(r"\d[\d\s\u00a0]*\s*₽(.*)$", cur)
+        if m:
+            suffix = m.group(1).rstrip()
+    if not suffix and default_suffix:
+        clean_def = str(default_suffix).strip()
+        suffix = f" {clean_def}" if clean_def else ""
+    return f"{_fmt_rub(amt)} ₽{suffix}".strip()
+
+
+def _parse_amount_from_price_text(price_text: str) -> int:
+    m = re.search(r"(\d[\d\s\u00a0]*)\s*₽", str(price_text or ""))
+    if not m:
+        return 0
+    digits = re.sub(r"\D+", "", m.group(1))
+    return int(digits) if digits else 0
+
+
+async def sb_fetch_overrides_table(
+    session: ClientSession,
+    table_name: str,
+    key_col: str,
+) -> Dict[str, dict]:
+    """Безопасно читает таблицу overrides из Supabase; при отсутствии таблицы возвращает {} без ошибки."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return {}
+    url = f"{SUPABASE_URL}/rest/v1/{table_name}?select=*"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=10) as resp:
+            if resp.status == 200:
+                rows = await resp.json()
+                if not isinstance(rows, list):
+                    return {}
+                out: Dict[str, dict] = {}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    k = str(row.get(key_col) or "").strip()
+                    if k:
+                        out[k] = row
+                return out
+            txt = await resp.text()
+            txt_low = txt.lower()
+            if resp.status in (400, 404) and (
+                "42p01" in txt_low
+                or "pgrst205" in txt_low
+                or "does not exist" in txt_low
+                or "could not find the table" in txt_low
+            ):
+                return {}
+            logging.warning(f"sb_fetch_overrides_table({table_name}) HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_fetch_overrides_table({table_name}) error: {exc}")
+    return {}
+
+
+async def get_overrides_cached(
+    session: Optional[ClientSession] = None,
+    force_refresh: bool = False,
+) -> Dict[str, Dict[str, dict]]:
+    """Возвращает актуальные overrides {events, tracks} из кэша или Supabase с фоллбэком на дефолты."""
+    now_ts = time.monotonic()
+    loaded_at = float(OVERRIDES_CACHE.get("loaded_at") or 0.0)
+    if not force_refresh and loaded_at > 0.0 and (now_ts - loaded_at) < OVERRIDES_CACHE_TTL_SEC:
+        return {
+            "events": dict(OVERRIDES_CACHE.get("events") or {}),
+            "tracks": dict(OVERRIDES_CACHE.get("tracks") or {}),
+        }
+
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY or session is None:
+        return {
+            "events": dict(OVERRIDES_CACHE.get("events") or {}),
+            "tracks": dict(OVERRIDES_CACHE.get("tracks") or {}),
+        }
+
+    events_map = await sb_fetch_overrides_table(session, "events_overrides", "event_id")
+    tracks_map = await sb_fetch_overrides_table(session, "tracks_overrides", "track_id")
+    OVERRIDES_CACHE["events"] = events_map
+    OVERRIDES_CACHE["tracks"] = tracks_map
+    OVERRIDES_CACHE["loaded_at"] = time.monotonic()
+    return {"events": dict(events_map), "tracks": dict(tracks_map)}
+
+
+async def sb_upsert_event_override(
+    session: ClientSession,
+    event_id: str,
+    price_amount: Optional[int] = None,
+    price_label: Optional[str] = None,
+    prepay_amount: Optional[int] = None,
+    cover_image: Optional[str] = None,
+) -> Tuple[bool, Optional[dict], str]:
+    """Сохраняет переопределение события в Supabase events_overrides и мгновенно сбрасывает кэш."""
+    ev_id = str(event_id or "").strip()
+    if not ev_id:
+        return False, None, "Не указан event_id."
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY на Render."
+
+    payload: Dict[str, Any] = {
+        "event_id": ev_id,
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    if price_amount is not None:
+        amt = max(0, int(price_amount))
+        payload["price_amount"] = amt
+        payload["prepay_amount"] = max(0, int(prepay_amount)) if prepay_amount is not None else (amt // 2)
+    elif prepay_amount is not None:
+        payload["prepay_amount"] = max(0, int(prepay_amount))
+    if price_label is not None:
+        payload["price_label"] = str(price_label).strip()[:160]
+    if cover_image is not None:
+        payload["cover_image"] = str(cover_image).strip()[:300]
+
+    url = f"{SUPABASE_URL}/rest/v1/events_overrides?on_conflict=event_id"
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                saved = data[0] if isinstance(data, list) and data else dict(payload)
+                cur_events = dict(OVERRIDES_CACHE.get("events") or {})
+                cur_events[ev_id] = saved
+                OVERRIDES_CACHE["events"] = cur_events
+                invalidate_overrides_cache(clear_values=False)
+                return True, saved, "OK"
+            txt = await resp.text()
+            txt_low = txt.lower()
+            if resp.status in (400, 404) and ("42p01" in txt_low or "pgrst205" in txt_low or "does not exist" in txt_low):
+                return False, None, "Таблица events_overrides ещё не создана в Supabase (примени sql/overrides_migration.sql)."
+            return False, None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_upsert_event_override error: {exc}")
+        return False, None, str(exc)
+
+
+async def sb_upsert_track_override(
+    session: ClientSession,
+    track_id: str,
+    komoot_url: Optional[str] = None,
+    gpx_path: Optional[str] = None,
+    title: Optional[str] = None,
+) -> Tuple[bool, Optional[dict], str]:
+    """Сохраняет переопределение трека в Supabase tracks_overrides и мгновенно сбрасывает кэш."""
+    tid = str(track_id or "").strip()
+    if not tid:
+        return False, None, "Не указан track_id."
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY на Render."
+
+    payload: Dict[str, Any] = {
+        "track_id": tid,
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    if komoot_url is not None:
+        payload["komoot_url"] = str(komoot_url).strip()[:500]
+    if gpx_path is not None:
+        payload["gpx_path"] = str(gpx_path).strip()[:200]
+    if title is not None:
+        payload["title"] = str(title).strip()[:160]
+
+    url = f"{SUPABASE_URL}/rest/v1/tracks_overrides?on_conflict=track_id"
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                saved = data[0] if isinstance(data, list) and data else dict(payload)
+                cur_tracks = dict(OVERRIDES_CACHE.get("tracks") or {})
+                cur_tracks[tid] = saved
+                OVERRIDES_CACHE["tracks"] = cur_tracks
+                invalidate_overrides_cache(clear_values=False)
+                return True, saved, "OK"
+            txt = await resp.text()
+            txt_low = txt.lower()
+            if resp.status in (400, 404) and ("42p01" in txt_low or "pgrst205" in txt_low or "does not exist" in txt_low):
+                return False, None, "Таблица tracks_overrides ещё не создана в Supabase (примени sql/overrides_migration.sql)."
+            return False, None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_upsert_track_override error: {exc}")
+        return False, None, str(exc)
+
+
+def get_effective_event_pricing(
+    event_id: str,
+    event_dict: Optional[Dict[str, Any]] = None,
+    existing_slot: Optional[Dict[str, Any]] = None,
+    event_overrides: Optional[Dict[str, dict]] = None,
+) -> Dict[str, Any]:
+    """
+    Возвращает актуальные параметры цены и обложки события с учётом events_overrides:
+    {price_amount, prepay_amount, price_label, cover_image, has_override}.
+    """
+    ev_id = str(event_id or "").strip()
+    ov_map = event_overrides if event_overrides is not None else (OVERRIDES_CACHE.get("events") or {})
+    ov = ov_map.get(ev_id) if isinstance(ov_map, dict) else None
+    known = KNOWN_RIDE_SLOTS.get(ev_id, {})
+
+    ride_meta: Dict[str, Any] = dict(event_dict) if isinstance(event_dict, dict) else {}
+    if not ride_meta and ev_id:
+        for r in (RIDES_DATA or {}).values():
+            if isinstance(r, dict) and str(r.get("id") or "") == ev_id:
+                ride_meta = r
+                break
+
+    base_label = str(ride_meta.get("price") or known.get("price") or "").strip()
+    base_amount = int(
+        ride_meta.get("price_amount")
+        or known.get("total_amount")
+        or _parse_amount_from_price_text(base_label)
+        or (existing_slot or {}).get("total_amount")
+        or 0
+    )
+    base_cover = str(ride_meta.get("cover_image") or known.get("cover_image") or "").strip()
+
+    has_ov = isinstance(ov, dict) and bool(ov)
+    ov_amount = None
+    if has_ov and ov.get("price_amount") is not None:
+        try:
+            ov_amount = max(0, int(ov["price_amount"]))
+        except (TypeError, ValueError):
+            ov_amount = None
+
+    price_amount = ov_amount if (ov_amount is not None and ov_amount > 0) else base_amount
+    prepay_amount = price_amount // 2 if price_amount > 0 else 0
+    if has_ov and ov.get("prepay_amount") is not None:
+        try:
+            cand_prep = int(ov["prepay_amount"])
+            if cand_prep > 0:
+                prepay_amount = cand_prep
+        except (TypeError, ValueError):
+            pass
+
+    if has_ov and str(ov.get("price_label") or "").strip():
+        price_label = str(ov["price_label"]).strip()
+    elif ov_amount is not None and ov_amount > 0:
+        default_suf = "за 2 дня" if len(ride_meta.get("dates") or known.get("date_keys") or []) == 2 else ""
+        price_label = build_price_label_with_suffix(ov_amount, base_label, default_suffix=default_suf)
+    else:
+        price_label = base_label or (f"{_fmt_rub(price_amount)} ₽" if price_amount > 0 else "")
+
+    cover_image = (
+        str(ov.get("cover_image") or "").strip()
+        if has_ov and str(ov.get("cover_image") or "").strip()
+        else base_cover
+    )
+
+    return {
+        "price_amount": price_amount,
+        "prepay_amount": prepay_amount,
+        "price_label": price_label,
+        "cover_image": cover_image,
+        "has_override": has_ov and (ov_amount is not None or bool(str((ov or {}).get("price_label") or "").strip())),
+    }
+
+
+def get_effective_track_info(
+    track_id: str,
+    track_overrides: Optional[Dict[str, dict]] = None,
+) -> Dict[str, str]:
+    """Возвращает актуальные параметры трека (title, gpx_path, komoot_url) с учётом tracks_overrides."""
+    tid = str(track_id or "").strip()
+    base = DEFAULT_TRACKS_CATALOG.get(tid, {})
+    ov_map = track_overrides if track_overrides is not None else (OVERRIDES_CACHE.get("tracks") or {})
+    ov = ov_map.get(tid) if isinstance(ov_map, dict) else None
+    ov = ov if isinstance(ov, dict) else {}
+    return {
+        "track_id": tid,
+        "title": str(ov.get("title") or base.get("title") or tid),
+        "gpx_path": str(ov.get("gpx_path") or base.get("gpx_path") or ""),
+        "komoot_url": str(ov.get("komoot_url") or base.get("komoot_url") or ""),
+    }
 
 WEEKEND_NY_2027_CHECKLIST: List[str] = [
     "Паспорт РФ (для границы Псоу)",
@@ -2337,8 +2704,9 @@ def _is_slot_confirmed(slot: Optional[dict]) -> bool:
     return str(slot.get("status") or "").strip().lower() in CONFIRMED_SLOT_STATUSES
 
 
-def _serialize_cabinet_slot(slot: dict) -> Dict[str, Any]:
+def _serialize_cabinet_slot(slot: dict, event_overrides: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     status = str(slot.get("status") or "").strip().lower()
+    slot_id = str(slot.get("slot_id") or "")
     group_code = _extract_slot_group(slot)
     payment_exempt = _extract_slot_payment_exempt(slot)
     tariff_note = str(slot.get("tariff_note") or "")
@@ -2350,17 +2718,35 @@ def _serialize_cabinet_slot(slot: dict) -> Dict[str, Any]:
             tot = fb_tot
             paid = fb_paid or 0
 
+    if not payment_exempt and slot_id:
+        ov_map = event_overrides if event_overrides is not None else (OVERRIDES_CACHE.get("events") or {})
+        ov_row = ov_map.get(slot_id) if isinstance(ov_map, dict) else None
+        if isinstance(ov_row, dict) and ov_row.get("price_amount"):
+            try:
+                ov_amt = int(ov_row["price_amount"])
+                if ov_amt > 0:
+                    tot = ov_amt
+            except (TypeError, ValueError):
+                pass
+        elif tot == 0:
+            pricing = get_effective_event_pricing(slot_id, existing_slot=slot, event_overrides=ov_map)
+            if pricing["price_amount"] > 0:
+                tot = pricing["price_amount"]
+
+    eff_tot = 0 if payment_exempt else tot
+    eff_paid = 0 if payment_exempt else paid
     item: Dict[str, Any] = {
         "id": slot.get("id"),
-        "slot_id": str(slot.get("slot_id") or ""),
+        "slot_id": slot_id,
         "slot_type": str(slot.get("slot_type") or "social"),
-        "slot_title": str(slot.get("slot_title") or slot.get("slot_id") or ""),
+        "slot_title": str(slot.get("slot_title") or slot_id or ""),
         "status": status,
         "group": group_code,
         "group_label": _format_group_label(group_code),
         "payment_exempt": payment_exempt,
-        "total_amount": 0 if payment_exempt else tot,
-        "paid_amount": 0 if payment_exempt else paid,
+        "total_amount": eff_tot,
+        "paid_amount": eff_paid,
+        "remaining_amount": max(0, eff_tot - eff_paid),
         "tariff_note": tariff_note,
         "created_at": slot.get("created_at"),
     }
@@ -2588,12 +2974,24 @@ async def supabase_activate_slot(
     existing_note = str((existing or {}).get("tariff_note") or meta.get("tariff_note") or "")
     group_code = _extract_slot_group(existing) or _extract_slot_group(meta)
 
-    base_total = int(
-        (existing or {}).get("total_amount")
-        or meta.get("total_amount")
-        or known.get("total_amount")
-        or 0
+    ov_data = await get_overrides_cached(session)
+    pricing = get_effective_event_pricing(
+        full_slot_id,
+        existing_slot=existing or meta,
+        event_overrides=ov_data.get("events"),
     )
+    if pricing["has_override"] and pricing["price_amount"] > 0:
+        base_total = pricing["price_amount"]
+        half_amount = pricing["prepay_amount"]
+    else:
+        base_total = int(
+            (existing or {}).get("total_amount")
+            or meta.get("total_amount")
+            or pricing["price_amount"]
+            or known.get("total_amount")
+            or 0
+        )
+        half_amount = base_total // 2 if base_total > 0 else 0
 
     mode = (payment_mode or "full").strip().lower()
     if mode == "free":
@@ -2602,8 +3000,8 @@ async def supabase_activate_slot(
         final_paid = 0
     elif mode == "half":
         payment_exempt = False
-        final_total = base_total if base_total > 0 else 10000
-        final_paid = final_total // 2
+        final_total = base_total
+        final_paid = half_amount if half_amount > 0 else (final_total // 2)
     else:
         payment_exempt = False
         final_total = base_total
@@ -2664,7 +3062,17 @@ async def supabase_mark_slot_paid_full(
     username = str((existing or {}).get("username") or "")
     group_code = _extract_slot_group(existing)
     existing_note = str((existing or {}).get("tariff_note") or "")
-    total_amount = int((existing or {}).get("total_amount") or known.get("total_amount") or 10000)
+
+    ov_data = await get_overrides_cached(session)
+    pricing = get_effective_event_pricing(
+        full_slot_id,
+        existing_slot=existing,
+        event_overrides=ov_data.get("events"),
+    )
+    if pricing["has_override"] and pricing["price_amount"] > 0:
+        total_amount = pricing["price_amount"]
+    else:
+        total_amount = int((existing or {}).get("total_amount") or pricing["price_amount"] or known.get("total_amount") or 0)
 
     tariff_note = build_slot_tariff_note(
         group_code=group_code,
@@ -3784,6 +4192,7 @@ def get_upcoming_events_for_broadcast(limit: int = 10, today_iso: Optional[str] 
                 "dates": sorted(set(dates)),
                 "subtitle": str(r.get("subtitle") or ""),
                 "price": str(r.get("price") or ""),
+                "price_amount": r.get("price_amount"),
                 "cover_image": str(r.get("cover_image") or ""),
                 "desc": str(r.get("desc") or ""),
             }
@@ -3801,6 +4210,7 @@ def get_upcoming_events_for_broadcast(limit: int = 10, today_iso: Optional[str] 
                 "dates": list(known.get("date_keys") or []),
                 "subtitle": str(known.get("subtitle") or ""),
                 "price": str(known.get("price") or ""),
+                "price_amount": known.get("total_amount"),
                 "cover_image": str(known.get("cover_image") or ""),
                 "desc": str(known.get("subtitle") or ""),
             }
@@ -3809,6 +4219,8 @@ def get_upcoming_events_for_broadcast(limit: int = 10, today_iso: Optional[str] 
                 by_id[sid]["cover_image"] = str(known["cover_image"])
             if not by_id[sid].get("price") and known.get("price"):
                 by_id[sid]["price"] = str(known["price"])
+            if not by_id[sid].get("price_amount") and known.get("total_amount"):
+                by_id[sid]["price_amount"] = known["total_amount"]
 
     upcoming: List[Dict[str, Any]] = []
     for ev in by_id.values():
@@ -3821,7 +4233,10 @@ def get_upcoming_events_for_broadcast(limit: int = 10, today_iso: Optional[str] 
     return upcoming[: int(limit)]
 
 
-def build_event_announcement_payload(event: Dict[str, Any]) -> Dict[str, Any]:
+def build_event_announcement_payload(
+    event: Dict[str, Any],
+    event_overrides: Optional[Dict[str, dict]] = None,
+) -> Dict[str, Any]:
     """
     Формирует превью и боевой payload рассылки анонса мероприятия:
     обложка 16:9 (если файл доступен), текст анонса и inline-кнопка «📅 Открыть и записаться».
@@ -3830,9 +4245,11 @@ def build_event_announcement_payload(event: Dict[str, Any]) -> Dict[str, Any]:
     title = str(event.get("title") or ev_id).strip()
     date_disp = str(event.get("date_display") or "").strip()
     subtitle = str(event.get("subtitle") or "").strip()
-    price = str(event.get("price") or "").strip()
     rtype = str(event.get("rtype") or "social").strip().lower()
-    explicit_cover = str(event.get("cover_image") or "").strip()
+
+    pricing = get_effective_event_pricing(ev_id, event_dict=event, event_overrides=event_overrides)
+    price = str(pricing.get("price_label") or event.get("price") or "").strip()
+    explicit_cover = str(pricing.get("cover_image") or event.get("cover_image") or "").strip()
 
     type_badges = {
         "weekend": "🔴 WEEKEND ABHAZ BAND",
@@ -3949,7 +4366,8 @@ async def broadcast_event_announcement(
 ) -> Dict[str, int]:
     """Рассылает анонс мероприятия выбранной аудитории с паузой ~0.05с и пропуском заблокировавших."""
     users = await sb_get_event_broadcast_recipients(session, audience=audience)
-    payload = build_event_announcement_payload(event)
+    ov_data = await get_overrides_cached(session)
+    payload = build_event_announcement_payload(event, event_overrides=ov_data.get("events"))
     sent = 0
     blocked = 0
     errors = 0
@@ -4062,7 +4480,8 @@ async def handle_event_broadcast_callback(
 
         draft["audience"] = aud
         selected = draft["event"]
-        payload = build_event_announcement_payload(selected)
+        ov_data = await get_overrides_cached(session)
+        payload = build_event_announcement_payload(selected, event_overrides=ov_data.get("events"))
         recipients = await sb_get_event_broadcast_recipients(session, audience=aud)
         aud_label = EVENT_AUDIENCE_LABELS.get(aud, aud)
         cover_note = "✅ обложка 16:9 прикреплена" if payload.get("cover_url") else "ℹ️ без обложки (только текст)"
@@ -4143,6 +4562,341 @@ async def handle_event_broadcast_callback(
         return True
 
     return False
+
+
+# ==================== /panel: БЫСТРЫЕ ПРАВКИ (OVERRIDES) ====================
+def _get_events_for_quick_edits(limit: int = 12) -> List[Dict[str, Any]]:
+    """Возвращает основные и ближайшие события (Weekend / Social / Camp) для редактора цен."""
+    events = get_upcoming_events_for_broadcast(limit=limit)
+    # Приоритет: weekend_ny_2027 первым, затем ближайшие weekend / social
+    events.sort(
+        key=lambda e: (
+            0 if e.get("id") == "weekend_ny_2027" else (1 if e.get("rtype") in ("weekend", "social") else 2),
+            (e.get("dates") or ["9999-12-31"])[0],
+            e.get("id") or "",
+        )
+    )
+    return events[: int(limit)]
+
+
+def _parse_quick_edit_price_input(raw_text: str) -> Optional[int]:
+    """Валидирует текстовый ввод новой цены события (целое положительное число в рублях)."""
+    cleaned = re.sub(r"[\s\u00a0₽рР.]+", "", str(raw_text or "").strip())
+    if not cleaned or not cleaned.isdigit():
+        return None
+    val = int(cleaned)
+    if val < 1 or val > 10_000_000:
+        return None
+    return val
+
+
+def _validate_quick_edit_komoot_url(raw_text: str) -> Optional[str]:
+    """Валидирует URL трека Komoot: обязателен префикс https:// и отсутствие пробелов."""
+    url = str(raw_text or "").strip()
+    if not url.startswith("https://"):
+        return None
+    if len(url) < 12 or any(ch.isspace() for ch in url):
+        return None
+    return url
+
+
+async def handle_quick_edits_callback(
+    session: ClientSession,
+    chat_id: int,
+    msg_id: int,
+    cb_id: str,
+    user_id: int,
+    data: str,
+) -> bool:
+    """Обработчик админ-раздела «⚙️ Быстрые правки» (цены событий и ссылки Komoot)."""
+    if int(user_id) != int(ADMIN_ID):
+        return False
+
+    if data == "qe_home":
+        cur_pending = PENDING_INPUT.get(user_id)
+        if isinstance(cur_pending, dict) and str(cur_pending.get("mode") or "").startswith("qe_"):
+            PENDING_INPUT.pop(user_id, None)
+        kb = {
+            "inline_keyboard": [
+                [{"text": "💰 Цена события", "callback_data": "qe_prices"}],
+                [{"text": "🗺 Ссылка Komoot / трек", "callback_data": "qe_tracks"}],
+                [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+            ]
+        }
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                "⚙️ <b>Быстрые правки Abhaz Band</b>\n\n"
+                "Изменения сохраняются в Supabase и сразу применяются в помощнике и Mini App без перезалива кода.\n\n"
+                "Выбери раздел:"
+            ),
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data == "qe_prices":
+        ov_data = await get_overrides_cached(session, force_refresh=True)
+        events = _get_events_for_quick_edits(limit=12)
+        rows: List[List[Dict[str, Any]]] = []
+        for ev in events:
+            ev_id = str(ev.get("id") or "")
+            pricing = get_effective_event_pricing(ev_id, event_dict=ev, event_overrides=ov_data.get("events"))
+            price_short = f"{_fmt_rub(pricing['price_amount'])} ₽" if pricing["price_amount"] > 0 else (pricing["price_label"] or "не задана")
+            title_short = str(ev.get("title") or ev_id)[:34]
+            rows.append([{"text": f"{title_short} • {price_short}"[:62], "callback_data": f"qe_price_pick:{ev_id[:46]}"}])
+        rows.append([{"text": "⬅️ Назад", "callback_data": "qe_home"}])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "💰 <b>Быстрая правка цены события</b>\n\nВыбери событие, для которого нужно обновить стоимость:",
+            {"inline_keyboard": rows},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("qe_price_pick:"):
+        ev_id = data.split(":", 1)[1].strip()
+        events = _get_events_for_quick_edits(limit=20)
+        selected = next((e for e in events if str(e.get("id") or "") == ev_id), None)
+        if not selected:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Событие не найдено", "show_alert": True})
+            return True
+
+        ov_data = await get_overrides_cached(session)
+        pricing = get_effective_event_pricing(ev_id, event_dict=selected, event_overrides=ov_data.get("events"))
+        cur_price_disp = pricing["price_label"] or (f"{_fmt_rub(pricing['price_amount'])} ₽" if pricing["price_amount"] > 0 else "не задана")
+        cur_prep_disp = f"{_fmt_rub(pricing['prepay_amount'])} ₽" if pricing["prepay_amount"] > 0 else "—"
+
+        PENDING_INPUT[user_id] = {
+            "mode": "qe_set_price",
+            "event_id": ev_id,
+            "event_title": str(selected.get("title") or ev_id),
+            "current_label": pricing["price_label"],
+            "dates_count": len(selected.get("dates") or []),
+        }
+        kb = {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "qe_cancel"}]]}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                f"💰 <b>Изменение цены события</b>\n\n"
+                f"• Событие: <b>{html.escape(str(selected.get('title') or ev_id))}</b>\n"
+                f"• ID: <code>{html.escape(ev_id)}</code>\n"
+                f"• Текущая цена: <b>{html.escape(cur_price_disp)}</b>\n"
+                f"• Предоплата 50%: <b>{html.escape(cur_prep_disp)}</b>\n\n"
+                f"Отправь новую цену числом в рублях (например, <code>8000</code>):"
+            ),
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data == "qe_tracks":
+        ov_data = await get_overrides_cached(session, force_refresh=True)
+        rows = []
+        for tid, meta in DEFAULT_TRACKS_CATALOG.items():
+            eff = get_effective_track_info(tid, track_overrides=ov_data.get("tracks"))
+            mark = "✏️ " if tid in (ov_data.get("tracks") or {}) else "🗺 "
+            rows.append([{"text": f"{mark}{eff['title']}"[:60], "callback_data": f"qe_track_pick:{tid[:46]}"}])
+        rows.append([{"text": "⬅️ Назад", "callback_data": "qe_home"}])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "🗺 <b>Быстрая правка ссылки Komoot / трека</b>\n\nВыбери маршрут из каталога:",
+            {"inline_keyboard": rows},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("qe_track_pick:"):
+        tid = data.split(":", 1)[1].strip()
+        if tid not in DEFAULT_TRACKS_CATALOG:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Трек не найден", "show_alert": True})
+            return True
+
+        ov_data = await get_overrides_cached(session)
+        eff = get_effective_track_info(tid, track_overrides=ov_data.get("tracks"))
+        PENDING_INPUT[user_id] = {
+            "mode": "qe_set_komoot",
+            "track_id": tid,
+            "track_title": eff["title"],
+            "gpx_path": eff["gpx_path"],
+        }
+        kb = {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "qe_cancel"}]]}
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                f"🗺 <b>Изменение ссылки Komoot</b>\n\n"
+                f"• Трек: <b>{html.escape(eff['title'])}</b>\n"
+                f"• ID: <code>{html.escape(tid)}</code>\n"
+                f"• GPX: <code>{html.escape(eff['gpx_path'])}</code>\n"
+                f"• Текущая ссылка Komoot:\n<code>{html.escape(eff['komoot_url'] or 'не задана')}</code>\n\n"
+                f"Отправь новую ссылку (должна начинаться с <code>https://</code>):"
+            ),
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data == "qe_cancel":
+        cur_pending = PENDING_INPUT.get(user_id)
+        if isinstance(cur_pending, dict) and str(cur_pending.get("mode") or "").startswith("qe_"):
+            PENDING_INPUT.pop(user_id, None)
+        kb = {
+            "inline_keyboard": [
+                [{"text": "⚙️ Быстрые правки", "callback_data": "qe_home"}],
+                [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+            ]
+        }
+        await edit_message(session, chat_id, msg_id, "❌ Правка отменена без сохранения.", kb)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отменено"})
+        return True
+
+    return False
+
+
+async def handle_quick_edits_text_input(
+    session: ClientSession,
+    chat_id: int,
+    user_id: int,
+    text: str,
+    pending: Dict[str, Any],
+    thread_id: Optional[int] = None,
+) -> bool:
+    """Обрабатывает текстовый ввод администратора для «⚙️ Быстрые правки» (цена события / URL Komoot)."""
+    mode = str((pending or {}).get("mode") or "")
+    cancel_kb = {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "qe_cancel"}]]}
+
+    if mode == "qe_set_price":
+        amount = _parse_quick_edit_price_input(text)
+        if amount is None:
+            PENDING_INPUT[user_id] = pending
+            await send_message(
+                session,
+                chat_id,
+                "⚠️ Введи корректную сумму целым положительным числом в рублях (например, <code>8000</code>):",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        ev_id = str(pending.get("event_id") or "")
+        ev_title = str(pending.get("event_title") or ev_id)
+        cur_label = str(pending.get("current_label") or "")
+        default_suf = "за 2 дня" if int(pending.get("dates_count") or 0) == 2 else ""
+        new_label = build_price_label_with_suffix(amount, cur_label, default_suffix=default_suf)
+        prepay_amt = amount // 2
+
+        ok, _saved, err = await sb_upsert_event_override(
+            session=session,
+            event_id=ev_id,
+            price_amount=amount,
+            price_label=new_label,
+            prepay_amount=prepay_amt,
+        )
+        if not ok:
+            PENDING_INPUT[user_id] = pending
+            await send_message(
+                session,
+                chat_id,
+                f"⚠️ Не удалось сохранить цену в Supabase: <code>{html.escape(err)}</code>",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        done_kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "💰 Изменить другую цену", "callback_data": "qe_prices"},
+                    {"text": "⚙️ Быстрые правки", "callback_data": "qe_home"},
+                ],
+                [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+            ]
+        }
+        await send_message(
+            session,
+            chat_id,
+            (
+                f"✅ <b>Цена события обновлена!</b>\n\n"
+                f"• Событие: <b>{html.escape(ev_title)}</b>\n"
+                f"• Новая цена: <b>{html.escape(new_label)}</b>\n"
+                f"• Предоплата 50%: <b>{_fmt_rub(prepay_amt)} ₽</b>\n\n"
+                f"Кэш сброшен — изменения уже активны в помощнике и Mini App."
+            ),
+            reply_markup=done_kb,
+            message_thread_id=thread_id,
+        )
+        return True
+
+    if mode == "qe_set_komoot":
+        new_url = _validate_quick_edit_komoot_url(text)
+        if not new_url:
+            PENDING_INPUT[user_id] = pending
+            await send_message(
+                session,
+                chat_id,
+                "⚠️ Некорректная ссылка. URL должен начинаться с <code>https://</code> и не содержать пробелов. Попробуй снова:",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        tid = str(pending.get("track_id") or "")
+        track_title = str(pending.get("track_title") or tid)
+        gpx_path = str(pending.get("gpx_path") or "")
+
+        ok, _saved, err = await sb_upsert_track_override(
+            session=session,
+            track_id=tid,
+            komoot_url=new_url,
+            gpx_path=gpx_path,
+            title=track_title,
+        )
+        if not ok:
+            PENDING_INPUT[user_id] = pending
+            await send_message(
+                session,
+                chat_id,
+                f"⚠️ Не удалось сохранить ссылку в Supabase: <code>{html.escape(err)}</code>",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        done_kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🗺 Изменить другой трек", "callback_data": "qe_tracks"},
+                    {"text": "⚙️ Быстрые правки", "callback_data": "qe_home"},
+                ],
+                [{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}],
+            ]
+        }
+        await send_message(
+            session,
+            chat_id,
+            (
+                f"✅ <b>Ссылка Komoot обновлена!</b>\n\n"
+                f"• Трек: <b>{html.escape(track_title)}</b> (<code>{html.escape(tid)}</code>)\n"
+                f"• Новая ссылка:\n<code>{html.escape(new_url)}</code>\n\n"
+                f"Кэш сброшен — Mini App подхватит обновлённую ссылку автоматически."
+            ),
+            reply_markup=done_kb,
+            message_thread_id=thread_id,
+        )
+        return True
+
+    return False
+
 
 
 
@@ -5297,6 +6051,8 @@ async def build_bonus_ui(session: ClientSession, user_id: int) -> Tuple[str, Dic
 
 async def build_profile_slots_ui(session: ClientSession, user_id: int) -> Tuple[str, Dict[str, Any]]:
     all_slots = await supabase_list_user_slots_all(session, user_id, limit=20)
+    ov_data = await get_overrides_cached(session)
+    event_overrides = ov_data.get("events") or {}
     confirmed_slots = [s for s in all_slots if _is_slot_confirmed(s)]
     pending_slots = [s for s in all_slots if str(s.get("status") or "").strip().lower() == "pending"]
 
@@ -5317,12 +6073,13 @@ async def build_profile_slots_ui(session: ClientSession, user_id: int) -> Tuple[
                 sid = str(s.get("slot_id") or "")
                 if sid == "weekend_ny_2027":
                     has_confirmed_weekend_ny = True
+                ser = _serialize_cabinet_slot(s, event_overrides=event_overrides)
                 title = html.escape((s.get("slot_title") or sid).strip())
                 stype = html.escape((s.get("slot_type") or "").strip())
-                tot = int(s.get("total_amount") or 0)
-                paid = int(s.get("paid_amount") or 0)
+                tot = int(ser.get("total_amount") or 0)
+                paid = int(ser.get("paid_amount") or 0)
                 tariff = (s.get("tariff_note") or "").strip()
-                is_exempt = _extract_slot_payment_exempt(s)
+                is_exempt = bool(ser.get("payment_exempt"))
                 grp_lbl = _format_group_label(_extract_slot_group(s))
                 lines.append(f"• <b>{title}</b> ({stype}) — ✅ Слот активен")
                 if grp_lbl:
@@ -8055,8 +8812,10 @@ async def register_user_ride_slot(
 
     group_label = _format_group_label(norm_group)
     cat_label, slot_id, slot_type, title = _find_slot_by_id(clean_ride_id)
-    known = KNOWN_RIDE_SLOTS.get(slot_id, {})
-    total_amount = known.get("total_amount")
+    ov_data = await get_overrides_cached(session)
+    event_overrides = ov_data.get("events") or {}
+    pricing = get_effective_event_pricing(slot_id, event_overrides=event_overrides)
+    total_amount = pricing["price_amount"] if pricing["price_amount"] > 0 else None
 
     existing = await supabase_get_user_slot(session, telegram_id, slot_id)
     if existing:
@@ -8065,14 +8824,14 @@ async def register_user_ride_slot(
             return True, {
                 "already_exists": True,
                 "status": ex_status,
-                "slot": _serialize_cabinet_slot(existing),
+                "slot": _serialize_cabinet_slot(existing, event_overrides=event_overrides),
                 "message": "Слот уже активен.",
             }
         if ex_status == "pending":
             return True, {
                 "already_exists": True,
                 "status": "pending",
-                "slot": _serialize_cabinet_slot(existing),
+                "slot": _serialize_cabinet_slot(existing, event_overrides=event_overrides),
                 "message": "Заявка уже отправлена, ждём подтверждения.",
             }
 
@@ -8125,11 +8884,17 @@ async def register_user_ride_slot(
     name_extra = f" ({html.escape(clean_fname)})" if clean_uname and clean_fname else ""
     bal_lead = await aggregator.sb_get_bonus_balance(session, int(telegram_id))
     slot_cb_key = slot_id[:28]
-    eff_total = int(total_amount or 10000)
-    half_amt = eff_total // 2
+    eff_total = int(total_amount or 0)
+    half_amt = int(pricing["prepay_amount"] or (eff_total // 2))
+    half_btn_text = f"💳 Предоплата 50% ({_fmt_rub(half_amt)} ₽)" if half_amt > 0 else "💳 Предоплата 50%"
+    price_line = (
+        f"\n• Стоимость: <b>{html.escape(pricing['price_label'])}</b>"
+        if pricing.get("price_label")
+        else (f"\n• Стоимость: <b>{_fmt_rub(eff_total)} ₽</b>" if eff_total > 0 else "")
+    )
     admin_rows: List[List[Dict[str, Any]]] = [
         [{"text": "✅ Активировать (100% оплачено)", "callback_data": f"slot_act_full:{int(telegram_id)}:{slot_cb_key}"}],
-        [{"text": f"💳 Предоплата 50% ({_fmt_rub(half_amt)} ₽)", "callback_data": f"slot_act_half:{int(telegram_id)}:{slot_cb_key}"}],
+        [{"text": half_btn_text, "callback_data": f"slot_act_half:{int(telegram_id)}:{slot_cb_key}"}],
         [{"text": "🎁 Без оплаты / Свой", "callback_data": f"slot_act_free:{int(telegram_id)}:{slot_cb_key}"}],
         [{"text": "👤 Карточка райдера / бонусы", "callback_data": f"adm_usr_lead:{int(telegram_id)}"}],
         [{"text": "❌ Отклонить заявку", "callback_data": f"slot_no:{int(telegram_id)}:{slot_cb_key}"}],
@@ -8141,7 +8906,7 @@ async def register_user_ride_slot(
         session,
         ADMIN_ID,
         f"🚴 <b>Новая заявка в 1 клик ({html.escape(source_label)} • {html.escape(cat_label)})!</b>\n"
-        f"• Событие: <b>{html.escape(title)}</b>\n"
+        f"• Событие: <b>{html.escape(title)}</b>{price_line}\n"
         f"• Слот ID: <code>{html.escape(slot_id)}</code>\n"
         f"• Группа: <b>{html.escape(group_label)}</b>\n"
         f"• Участник: {uname_disp}{name_extra} (ID: <code>{int(telegram_id)}</code>)\n"
@@ -8153,7 +8918,7 @@ async def register_user_ride_slot(
     return True, {
         "already_exists": False,
         "status": "pending",
-        "slot": _serialize_cabinet_slot(saved),
+        "slot": _serialize_cabinet_slot(saved, event_overrides=event_overrides),
         "message": "Заявка отправлена, ждём подтверждения.",
     }
 
@@ -8846,6 +9611,12 @@ async def handle_text(session: ClientSession, message: dict):
         if pending and not text.startswith("/"):
             mode = pending.get("mode")
             PENDING_INPUT.pop(user_id, None)
+            if mode in ("qe_set_price", "qe_set_komoot"):
+                handled = await handle_quick_edits_text_input(
+                    session, chat_id, user_id, text, pending, thread_id=thread_id
+                )
+                if handled:
+                    return
             if mode == "create_preview":
                 ok, msg = await create_preview_branch(session, text)
                 branch = f"preview/{slugify_branch(text)}"
@@ -15112,6 +15883,10 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         handled = await handle_event_broadcast_callback(session, chat_id, msg_id, cb_id, user_id, data)
         if handled:
             return
+    elif user_id == ADMIN_ID and data.startswith("qe_"):
+        handled = await handle_quick_edits_callback(session, chat_id, msg_id, cb_id, user_id, data)
+        if handled:
+            return
 
     await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
 
@@ -15344,6 +16119,21 @@ async def api_health(request: web.Request):
     )
 
 
+async def api_overrides_get(request: web.Request):
+    """Публичный (read-only) эндпоинт GET /api/overrides: возвращает актуальные {events, tracks} из кэша / Supabase."""
+    async with ClientSession() as session:
+        ov_data = await get_overrides_cached(session)
+    return web.json_response(
+        {
+            "ok": True,
+            "events": ov_data.get("events") or {},
+            "tracks": ov_data.get("tracks") or {},
+        },
+        status=200,
+        headers=CORS_HEADERS,
+    )
+
+
 async def api_cabinet_get(request: web.Request):
     """Защищённый эндпоинт GET /api/cabinet: профиль и слоты участника (base_location только для confirmed/active)."""
     init_data = extract_webapp_init_data(request)
@@ -15359,8 +16149,9 @@ async def api_cabinet_get(request: web.Request):
     async with ClientSession() as session:
         sub = await sb_get_subscriber(session, telegram_id)
         raw_slots = await supabase_list_user_slots_all(session, telegram_id, limit=25)
+        ov_data = await get_overrides_cached(session)
 
-    serialized_slots = [_serialize_cabinet_slot(s) for s in raw_slots]
+    serialized_slots = [_serialize_cabinet_slot(s, event_overrides=ov_data.get("events")) for s in raw_slots]
     has_confirmed = any(_is_slot_confirmed(s) for s in raw_slots)
     weekend_slot = next((s for s in serialized_slots if s["slot_id"] == "weekend_ny_2027"), None)
 
@@ -15631,6 +16422,7 @@ def create_web_app(include_lifecycle: bool = True) -> web.Application:
     app.router.add_get("/health", healthcheck)
     app.router.add_get("/api/health", api_health)
     app.router.add_options("/api/health", api_options_handler)
+    app.router.add_get("/api/overrides", api_overrides_get)
     app.router.add_get("/api/cabinet", api_cabinet_get)
     app.router.add_post("/api/rides/register", api_rides_register_post)
     app.router.add_post("/api/slots/group", api_slot_group_post)

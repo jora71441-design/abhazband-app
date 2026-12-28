@@ -1002,6 +1002,84 @@ const TRACKS_REGISTRY = {
   }
 };
 
+function _formatRubSpaces(amount) {
+  return String(Math.max(0, Math.round(Number(amount) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+function applyRuntimeOverrides(overrides) {
+  if (!overrides || typeof overrides !== 'object') return false;
+  window.RUNTIME_OVERRIDES = overrides;
+
+  let changedEvents = false;
+  let changedTracks = false;
+
+  const eventsOv = (overrides.events && typeof overrides.events === 'object') ? overrides.events : {};
+  if (typeof rides !== 'undefined' && Array.isArray(rides)) {
+    rides.forEach((ride) => {
+      const ov = ride && ride.id ? eventsOv[ride.id] : null;
+      if (!ov || typeof ov !== 'object') return;
+      if (ov.price_amount !== null && ov.price_amount !== undefined && Number(ov.price_amount) > 0) {
+        const numPrice = Math.round(Number(ov.price_amount));
+        ride.priceAmount = numPrice;
+        ride.prepayAmount = (ov.prepay_amount && Number(ov.prepay_amount) > 0)
+          ? Math.round(Number(ov.prepay_amount))
+          : Math.floor(numPrice / 2);
+        changedEvents = true;
+      }
+      if (typeof ov.price_label === 'string' && ov.price_label.trim()) {
+        ride.price = ov.price_label.trim();
+        changedEvents = true;
+      } else if (ov.price_amount !== null && ov.price_amount !== undefined && Number(ov.price_amount) > 0) {
+        const cur = String(ride.price || '');
+        const m = cur.match(/\d[\d\s\u00a0]*\s*₽(.*)$/);
+        const suffix = m ? m[1] : '';
+        ride.price = `${_formatRubSpaces(ov.price_amount)} ₽${suffix}`.trim();
+        changedEvents = true;
+      }
+      if (typeof ov.cover_image === 'string' && ov.cover_image.trim()) {
+        ride.coverImage = ov.cover_image.trim();
+        changedEvents = true;
+      }
+    });
+  }
+
+  const tracksOv = (overrides.tracks && typeof overrides.tracks === 'object') ? overrides.tracks : {};
+  Object.entries(tracksOv).forEach(([tid, ov]) => {
+    if (!ov || typeof ov !== 'object' || !TRACKS_REGISTRY[tid]) return;
+    if (typeof ov.komoot_url === 'string' && ov.komoot_url.trim()) {
+      TRACKS_REGISTRY[tid].defaultKomoot = ov.komoot_url.trim();
+      changedTracks = true;
+    }
+    if (typeof ov.gpx_path === 'string' && ov.gpx_path.trim()) {
+      TRACKS_REGISTRY[tid].gpxFile = ov.gpx_path.trim();
+      changedTracks = true;
+    }
+    if (typeof ov.title === 'string' && ov.title.trim()) {
+      TRACKS_REGISTRY[tid].label = ov.title.trim();
+      changedTracks = true;
+    }
+  });
+
+  if (changedEvents && typeof renderRides === 'function') {
+    try { renderRides(); } catch (e) { console.warn('applyRuntimeOverrides renderRides:', e); }
+  }
+  if ((changedEvents || changedTracks) && window.__openRideModalId) {
+    const modal = document.getElementById('ride-sheet-modal');
+    if (modal && modal.classList.contains('open') && typeof openRideModal === 'function') {
+      try { openRideModal(window.__openRideModalId); } catch (e) { console.warn('applyRuntimeOverrides openRideModal:', e); }
+    }
+  }
+  if ((changedEvents || changedTracks) && typeof activeUserSlot !== 'undefined' && activeUserSlot) {
+    if (typeof renderSlotPaymentsSummary === 'function') {
+      try { renderSlotPaymentsSummary(); } catch (e) {}
+    }
+    if (typeof renderTracksList === 'function') {
+      try { renderTracksList(); } catch (e) {}
+    }
+  }
+  return changedEvents || changedTracks;
+}
+
 // Состояние новогоднего кэмпа 2027
 if (typeof campState === 'undefined' || !campState) {
   window.campState = {};
@@ -1821,7 +1899,7 @@ function renderTracksList() {
         desc: "Один из самых красивых маршрутов в мире. Пролегает через ущелье с множеством запоминающихся видов.<br>🕕 10:30 Выезд на маршрут | 🕕 15:30 Обед в классическом охотничьем балагане | 🕕 18:00 Возвращение с маршрута.",
         stats: "🛣️ 105 км &nbsp;|&nbsp; ⛰️ +1 370 м &nbsp;|&nbsp; Асфальт 100%",
         km: 105, gain: 1370,
-        links: [{ label: "🗺️ Маршрут Komoot", url: "https://www.komoot.com/tour/2163164931?ref=aso&share_token=am16MyeqIuonAwi1Zh2WT8TyeaoCEqAbKODb5gr9ftyqcG1M5u&t_s=referral&t_cid=route_share" }]
+        links: [{ label: "🗺️ Маршрут Komoot", url: TRACKS_REGISTRY.ritsa_shosse.defaultKomoot }]
       }
     : {
         day: "5 ЯНВАРЯ (ХАШУПСЕ ИЛИ РИЦА)",
@@ -1833,8 +1911,8 @@ function renderTracksList() {
         stats: "🛣️ 107 км &nbsp;|&nbsp; ⛰️ +1 100 м &nbsp;|&nbsp; Асфальт 90%",
         km: 107, gain: 1100,
         links: [
-          { label: "🗺️ Шоссе Komoot", url: "https://www.komoot.com/tour/2007571282?ref=aso&share_token=aj8F9wH1K5myg1aMjSzHpuKfilaUzAmfAP5Wb2H5nj0dnHYLNG&t_s=referral&t_cid=route_share", variant: "шоссе" },
-          { label: "🗺️ Гравел Komoot", url: "https://www.komoot.com/tour/3405384462?ref=aso&share_token=av8P6Fv1yfh4SIUnZFQCoAl2qTlpK53bRqmML6l35Mz4Q0qQq6&t_s=referral&t_cid=route_share", variant: "гравел" }
+          { label: "🗺️ Шоссе Komoot", url: TRACKS_REGISTRY.khashupse_shosse.defaultKomoot, variant: "шоссе" },
+          { label: "🗺️ Гравел Komoot", url: TRACKS_REGISTRY.khashupse_gravel.defaultKomoot, variant: "гравел" }
         ]
       };
 
@@ -1847,7 +1925,7 @@ function renderTracksList() {
         desc: "День переезда на восточную базу в Сухум. Заезд в Ачандару, Новый Афон и Нижне-Эшерскую дорогу.<br>🕕 09:00 Выезд на маршрут | 🕕 14:00 Обед | 🕕 18:00 Возвращение с маршрута.",
         stats: "🛣️ 110 км &nbsp;|&nbsp; ⛰️ +800 м &nbsp;|&nbsp; Асфальт 90%",
         km: 110, gain: 800,
-        links: [{ label: "🗺️ Маршрут Komoot", url: "https://www.komoot.com/tour/2937858989?ref=aso&share_token=ayAUkQ0SCYWdcB3s4g4TLrTXBTYo1v47mSENkGy1h7pQWPnr2d&t_s=referral&t_cid=route_share" }]
+        links: [{ label: "🗺️ Маршрут Komoot", url: TRACKS_REGISTRY.sukhum_eshera.defaultKomoot }]
       }
     : {
         day: "7 ЯНВАРЯ • ЧЕРЕЗ ТЁЩИН ЯЗЫК",
@@ -1857,7 +1935,7 @@ function renderTracksList() {
         desc: "День переезда на восточную базу в Сухум. Заезд в Ачандару, Новый Афон и перевал Тёщин язык.<br>🕕 09:00 Выезд на маршрут | 🕕 14:00 Обед | 🕕 18:00 Возвращение с маршрута.",
         stats: "🛣️ 110 км &nbsp;|&nbsp; ⛰️ +800 м &nbsp;|&nbsp; Асфальт 90%",
         km: 110, gain: 800,
-        links: [{ label: "🗺️ Маршрут Komoot", url: "https://www.komoot.com/tour/1547984937?ref=aso&share_token=azdhzg0HqYqn8zn5dJE8cDYbAbq41EddkEu82Xzbp1RCHL0bje&t_s=referral&t_cid=route_share" }]
+        links: [{ label: "🗺️ Маршрут Komoot", url: TRACKS_REGISTRY.sukhum_teschin_yazyk.defaultKomoot }]
       };
 
   const schedule = [
@@ -1879,8 +1957,8 @@ function renderTracksList() {
       stats: "🛣️ 70 км &nbsp;|&nbsp; ⛰️ +290 м &nbsp;|&nbsp; Асфальт 100%",
       km: 70, gain: 290,
       links: [
-        { label: "🗺️ Шоссе Komoot", url: "https://www.komoot.com/tour/1321206568?ref=aso&share_token=aWG49MO64K7t5GSiGNmAO1VJh65xzwAj6ZUwJvUiWkaopf7otl&t_s=referral&t_cid=route_share", variant: "шоссе" },
-        { label: "🗺️ Гравел Komoot", url: "https://www.komoot.com/tour/2920620509?ref=aso&share_token=aTotm7kS6lV8x1pozOTdf6P2gedqgBybX6Gpf6NE1f5rRHTT59&t_s=referral&t_cid=route_share", variant: "гравел" }
+        { label: "🗺️ Шоссе Komoot", url: TRACKS_REGISTRY.pitsunda_shosse.defaultKomoot, variant: "шоссе" },
+        { label: "🗺️ Гравел Komoot", url: TRACKS_REGISTRY.pitsunda_gravel.defaultKomoot, variant: "гравел" }
       ]
     },
     {
@@ -1893,8 +1971,8 @@ function renderTracksList() {
       stats: "🛣️ 105 км &nbsp;|&nbsp; ⛰️ ~1 250 м &nbsp;|&nbsp; Асфальт 85%, грунты 15%",
       km: 105, gain: 1250,
       links: [
-        { label: "🗺️ Шоссе Komoot", url: "https://www.komoot.com/tour/3229725192?ref=aso&share_token=a5dp3vGaOcX5tgL0cilnYV8zEH57L34BeFNf0MOvoFGjqvRzzX&t_s=referral&t_cid=route_share", variant: "шоссе" },
-        { label: "🗺️ Гравел Komoot", url: "https://www.komoot.com/tour/2666494537?ref=aso&share_token=aVXqttvbkrJIxZkkeeT73LtG1Ly4BilW0gCo6c0BxgokxrRnlT&t_s=referral&t_cid=route_share", variant: "гравел" }
+        { label: "🗺️ Шоссе Komoot", url: TRACKS_REGISTRY.lychny_mussera_shosse.defaultKomoot, variant: "шоссе" },
+        { label: "🗺️ Гравел Komoot", url: TRACKS_REGISTRY.lychny_mussera_gravel.defaultKomoot, variant: "гравел" }
       ]
     },
     jan5Item,
@@ -1915,7 +1993,7 @@ function renderTracksList() {
       desc: "Посещение и ночёвка в самом удалённом городе Абхазии — г. Гал.<br>🕕 11:00 Выезд на маршрут | 🕕 15:00 Обед в кафе г. Гал | 🕕 17:00 Финиш маршрута.",
       stats: "🛣️ 85 км &nbsp;|&nbsp; ⛰️ +320 м &nbsp;|&nbsp; Асфальт 100%",
       km: 85, gain: 320,
-      links: [{ label: "🗺️ Маршрут Komoot", url: "https://www.komoot.com/tour/2188906729?ref=aso&share_token=axKRfsfjKifyn6Q5M3Q6G83ptb0Fdga1qggsvNoXKpsaVxPQjC&t_s=referral&t_cid=route_share" }]
+      links: [{ label: "🗺️ Маршрут Komoot", url: TRACKS_REGISTRY.gal_city.defaultKomoot }]
     },
     {
       day: "9 ЯНВАРЯ",
@@ -1927,8 +2005,8 @@ function renderTracksList() {
       stats: "🛣️ 140 км &nbsp;|&nbsp; ⛰️ +1 140 м &nbsp;|&nbsp; Асфальт 98%",
       km: 140, gain: 1140,
       links: [
-        { label: "🗺️ Шоссе Komoot", url: "https://www.komoot.com/tour/2212290644?ref=aso&share_token=ayB4F6gE56jhOjZ0oKxo5v4SbBecoxVl3f9q6RLZnPz5R2LGv3&t_s=referral&t_cid=route_share", variant: "шоссе" },
-        { label: "🗺️ Гравел Komoot", url: "https://www.komoot.com/tour/3405405743?ref=aso&share_token=a9haR61gQ8Qjv6ftVyqGotZHCpXc52I88kWgMDhvUugXRLkkGJ&t_s=referral&t_cid=route_share", variant: "гравел" }
+        { label: "🗺️ Шоссе Komoot", url: TRACKS_REGISTRY.gal_ingur_ges_shosse.defaultKomoot, variant: "шоссе" },
+        { label: "🗺️ Гравел Komoot", url: TRACKS_REGISTRY.gal_ingur_ges_gravel.defaultKomoot, variant: "гравел" }
       ]
     },
     {
