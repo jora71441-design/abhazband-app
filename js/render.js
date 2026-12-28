@@ -339,12 +339,25 @@ function renderRides() {
         Связь: @Piti4
       </a>
     </div>
-
-    <!-- Контейнер всплывающего окна (Bottom Sheet) -->
-    <div id="ride-sheet-overlay" class="bottom-sheet-overlay" onclick="closeRideModal(event)">
-      <div class="bottom-sheet-modal" id="ride-sheet-modal" onclick="event.stopPropagation()"></div>
-    </div>
   `;
+
+  ensureRideSheetOverlay();
+}
+
+function ensureRideSheetOverlay() {
+  let overlay = document.getElementById('ride-sheet-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'ride-sheet-overlay';
+    overlay.className = 'bottom-sheet-overlay';
+    overlay.setAttribute('onclick', 'closeRideModal(event)');
+    overlay.innerHTML = '<div class="bottom-sheet-modal" id="ride-sheet-modal" onclick="event.stopPropagation()"></div>';
+    document.body.appendChild(overlay);
+  } else if (overlay.parentElement !== document.body) {
+    document.body.appendChild(overlay);
+  }
+  const modal = document.getElementById('ride-sheet-modal');
+  return { overlay, modal };
 }
 
 // Переключение месяца календаря
@@ -679,30 +692,39 @@ function handleRideGpxFunnelClick(rideId, groupCode) {
 }
 
 // Открытие всплывающего окна с условиями заезда
-function openRideModal(rideId) {
-  const ride = rides.find(r => r.id === rideId);
+function openRideModal(rideIdOrObj, options) {
+  const silent = Boolean(options && options.silent);
+  const resolvedId = (rideIdOrObj && typeof rideIdOrObj === 'object')
+    ? String(rideIdOrObj.id || '').trim()
+    : String(rideIdOrObj || '').trim();
+  const ride = (rideIdOrObj && typeof rideIdOrObj === 'object' && rideIdOrObj.title)
+    ? (rides.find(r => r.id === resolvedId) || rideIdOrObj)
+    : rides.find(r => r.id === resolvedId);
   if (!ride) return;
 
-  const modal = document.getElementById('ride-sheet-modal');
-  const overlay = document.getElementById('ride-sheet-overlay');
+  const { overlay, modal } = ensureRideSheetOverlay();
   if (!modal || !overlay) return;
 
-  window.__openRideModalId = rideId;
+  const prevScrollTop = (silent && overlay.classList.contains('active')) ? modal.scrollTop : 0;
+  window.__openRideModalId = ride.id;
 
-  if (window.Telegram?.WebApp?.HapticFeedback) {
+  if (!silent && window.Telegram?.WebApp?.HapticFeedback) {
     window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
   }
 
   // Нативная системная кнопка «Назад» в шапке Telegram
   if (window.Telegram?.WebApp?.BackButton) {
     window.Telegram.WebApp.BackButton.show();
+    if (typeof window.Telegram.WebApp.BackButton.offClick === 'function') {
+      window.Telegram.WebApp.BackButton.offClick(closeRideModal);
+    }
     window.Telegram.WebApp.BackButton.onClick(closeRideModal);
   }
 
   const coverSrc = getRideCoverSrc(ride);
   const coverHtml = coverSrc ? `
     <div class="sheet-cover-wrap">
-      <img src="${coverSrc}" alt="${ride.title.replace(/"/g, '&quot;')}" class="sheet-cover-img" onerror="var w=this.closest('.sheet-cover-wrap');if(w)w.style.display='none';" />
+      <img src="${coverSrc}" alt="${String(ride.title || '').replace(/"/g, '&quot;')}" class="sheet-cover-img" onerror="var w=this.closest('.sheet-cover-wrap');if(w)w.style.display='none';" />
     </div>
   ` : '';
 
@@ -724,6 +746,10 @@ function openRideModal(rideId) {
     </div>
   ` : '';
 
+  const stats = ride.stats || {};
+  const timingList = Array.isArray(ride.timing) ? ride.timing : [];
+  const includedList = Array.isArray(ride.included) ? ride.included : [];
+
   modal.innerHTML = `
     <div class="bottom-sheet-handle"></div>
     
@@ -738,14 +764,14 @@ function openRideModal(rideId) {
     ${coverHtml}
 
     <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
-      <span class="sheet-badge" style="background: ${ride.badgeColor}22; color: ${ride.badgeColor}; border: 1px solid ${ride.badgeColor};">
-        ${ride.typeLabel} • ${ride.durationLabel}
+      <span class="sheet-badge" style="background: ${ride.badgeColor || '#38bdf8'}22; color: ${ride.badgeColor || '#38bdf8'}; border: 1px solid ${ride.badgeColor || '#38bdf8'};">
+        ${ride.typeLabel || 'ЗАЕЗД'} • ${ride.durationLabel || ''}
       </span>
-      <span style="font-size: 11px; color: #94a3b8; font-weight: bold;">📅 ${ride.dateDisplay}</span>
+      <span style="font-size: 11px; color: #94a3b8; font-weight: bold;">📅 ${ride.dateDisplay || ''}</span>
     </div>
 
-    <h3 class="sheet-title">${ride.title}</h3>
-    <div class="sheet-subtitle">${ride.subtitle}</div>
+    <h3 class="sheet-title">${ride.title || ''}</h3>
+    <div class="sheet-subtitle">${ride.subtitle || ''}</div>
 
     ${priceHtml}
 
@@ -753,26 +779,26 @@ function openRideModal(rideId) {
     <div class="sheet-metrics-grid">
       <div class="sheet-metric-box">
         <span class="sheet-metric-label">🛣️ Дистанция</span>
-        <span class="sheet-metric-val">${ride.stats.distance}</span>
+        <span class="sheet-metric-val">${stats.distance || '—'}</span>
       </div>
       <div class="sheet-metric-box">
         <span class="sheet-metric-label">⛰️ Набор высоты</span>
-        <span class="sheet-metric-val">${ride.stats.elevation}</span>
+        <span class="sheet-metric-val">${stats.elevation || '—'}</span>
       </div>
       <div class="sheet-metric-box">
         <span class="sheet-metric-label">⚡ Темп / группы</span>
-        <span class="sheet-metric-val">${ride.stats.pace}</span>
+        <span class="sheet-metric-val">${stats.pace || '—'}</span>
       </div>
       <div class="sheet-metric-box">
         <span class="sheet-metric-label">🛤️ Покрытие</span>
-        <span class="sheet-metric-val">${ride.stats.surface}</span>
+        <span class="sheet-metric-val">${stats.surface || '—'}</span>
       </div>
     </div>
 
     <!-- Тайминг дня и логистика -->
     <div class="sheet-section-title">⏰ Программа и тайминги</div>
     <div style="margin-bottom: 14px;">
-      ${ride.timing.map(item => `
+      ${timingList.map(item => `
         <div class="sheet-timing-item">
           <span class="sheet-time-tag">${item.time}</span>
           <span class="sheet-timing-desc">${item.text}</span>
@@ -785,7 +811,7 @@ function openRideModal(rideId) {
     <!-- Что входит в слот -->
     <div class="sheet-section-title">🎒 Включено в стоимость</div>
     <div style="margin-bottom: 14px;">
-      ${ride.included.map(inc => `
+      ${includedList.map(inc => `
         <div class="sheet-included-item">
           <span class="sheet-included-icon">✓</span>
           <span>${inc}</span>
@@ -805,6 +831,9 @@ function openRideModal(rideId) {
 
   overlay.classList.add('active');
   document.body.style.overflow = 'hidden';
+  if (prevScrollTop > 0) {
+    modal.scrollTop = prevScrollTop;
+  }
 }
 
 // Закрытие окна по клику на фон или кнопкам возврата
@@ -1060,14 +1089,15 @@ function applyRuntimeOverrides(overrides) {
     }
   });
 
+  const openRideId = window.__openRideModalId;
+  const existingOverlay = document.getElementById('ride-sheet-overlay');
+  const wasRideModalOpen = Boolean(openRideId && existingOverlay && existingOverlay.classList.contains('active'));
+
   if (changedEvents && typeof renderRides === 'function') {
     try { renderRides(); } catch (e) { console.warn('applyRuntimeOverrides renderRides:', e); }
   }
-  if ((changedEvents || changedTracks) && window.__openRideModalId) {
-    const modal = document.getElementById('ride-sheet-modal');
-    if (modal && modal.classList.contains('open') && typeof openRideModal === 'function') {
-      try { openRideModal(window.__openRideModalId); } catch (e) { console.warn('applyRuntimeOverrides openRideModal:', e); }
-    }
+  if ((changedEvents || changedTracks) && wasRideModalOpen && typeof openRideModal === 'function') {
+    try { openRideModal(openRideId, { silent: true }); } catch (e) { console.warn('applyRuntimeOverrides openRideModal:', e); }
   }
   if ((changedEvents || changedTracks) && typeof activeUserSlot !== 'undefined' && activeUserSlot) {
     if (typeof renderSlotPaymentsSummary === 'function') {
