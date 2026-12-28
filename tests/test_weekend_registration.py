@@ -237,7 +237,7 @@ class TestWeekendCabinetAndRegistrationApi(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(kb), 3)
             self.assertEqual(kb[0][0]["text"], "✅ Активировать (100% оплачено)")
             self.assertEqual(kb[0][0]["callback_data"], f"slot_act_full:{self.RIDER['id']}:weekend_ny_2027")
-            self.assertEqual(kb[1][0]["text"], "💳 Предоплата 50% (5 000 ₽)")
+            self.assertEqual(kb[1][0]["text"], "💳 Предоплата 50% (4 000 ₽)")
             self.assertEqual(kb[1][0]["callback_data"], f"slot_act_half:{self.RIDER['id']}:weekend_ny_2027")
             self.assertEqual(kb[2][0]["text"], "🎁 Без оплаты / Свой")
             self.assertEqual(kb[2][0]["callback_data"], f"slot_act_free:{self.RIDER['id']}:weekend_ny_2027")

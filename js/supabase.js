@@ -857,3 +857,64 @@ async function fetchActiveShops(limit = 150) {
     return [];
   }
 }
+
+
+// ==================== ПЕРЕОПРЕДЕЛЕНИЯ СОБЫТИЙ И ТРЕКОВ (OVERRIDES) ====================
+async function fetchRuntimeOverrides(timeoutMs = 4500) {
+  const emptyResult = { events: {}, tracks: {} };
+
+  // 1. Быстрое чтение напрямую из Supabase (публичный SELECT для anon-ключа)
+  if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+    try {
+      const sbPromise = Promise.all([
+        supabaseClient.from('events_overrides').select('*'),
+        supabaseClient.from('tracks_overrides').select('*')
+      ]);
+      const timerPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('supabase overrides timeout')), timeoutMs)
+      );
+      const [evRes, trRes] = await Promise.race([sbPromise, timerPromise]);
+      if (!evRes.error && !trRes.error) {
+        const events = {};
+        const tracks = {};
+        (evRes.data || []).forEach((row) => {
+          if (row && row.event_id) events[String(row.event_id)] = row;
+        });
+        (trRes.data || []).forEach((row) => {
+          if (row && row.track_id) tracks[String(row.track_id)] = row;
+        });
+        return { events, tracks };
+      }
+    } catch (e) {
+      console.warn('fetchRuntimeOverrides Supabase fallback:', e && e.message ? e.message : e);
+    }
+  }
+
+  // 2. Резервный запрос к GET /api/overrides с коротким таймаутом
+  if (typeof BOT_API_URL !== 'undefined' && BOT_API_URL) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(`${BOT_API_URL.replace(/\/+$/, '')}/api/overrides`, {
+        method: 'GET',
+        signal: controller ? controller.signal : undefined
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json && json.ok !== false) {
+          return {
+            events: (json.events && typeof json.events === 'object') ? json.events : {},
+            tracks: (json.tracks && typeof json.tracks === 'object') ? json.tracks : {}
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('fetchRuntimeOverrides API fallback:', e && e.message ? e.message : e);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return emptyResult;
+}
+

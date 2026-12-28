@@ -138,6 +138,16 @@ function openInitialTabFromUrl() {
   }
 }
 
+async function loadAndApplyRuntimeOverrides() {
+  if (typeof fetchRuntimeOverrides !== 'function' || typeof applyRuntimeOverrides !== 'function') return;
+  try {
+    const overrides = await fetchRuntimeOverrides(4500);
+    applyRuntimeOverrides(overrides);
+  } catch (e) {
+    console.warn('loadAndApplyRuntimeOverrides:', e);
+  }
+}
+
 function initApp() {
   try { renderCamps(); } catch (e) { console.error('camps:', e); }
   try { renderRides(); } catch (e) { console.error('rides:', e); }
@@ -147,6 +157,7 @@ function initApp() {
   try { checkAdmin(); } catch (e) { console.error('admin:', e); }
   try { renderVelouyutUI(); } catch (e) { console.error('velouyut:', e); }
   try { checkCampAccessOnLoad(); } catch (e) { console.error('campAccess:', e); }
+  try { loadAndApplyRuntimeOverrides(); } catch (e) { console.error('overrides:', e); }
   openInitialTabFromUrl();
 }
 

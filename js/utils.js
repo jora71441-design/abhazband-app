@@ -68,7 +68,7 @@ function shareRide(title, date, rideId) {
       `🚴 Поехали вместе на «${title}»!\n\n` +
       `📅 ${date}\n` +
       `🔥 Двухдневный мини-кемп в составе новогоднего сбора Abhaz Band: универсальный Weekend для шоссе и гравела с общей пачкой, но разными петлями. Пицундский расширенный маршрут и шикарная Мюссера с Этно парком и Форелевым хозяйством.\n` +
-      `💰 ${matchedRide?.price || '10 000 ₽ за 2 дня'}\n\n` +
+      `💰 ${matchedRide?.price || '8 000 ₽ за 2 дня'}\n\n` +
       `👉 Открыть программу и записаться в 1 клик в помощнике Abhaz Band:`;
   } else {
     const priceLine = matchedRide?.price ? `\n💰 ${matchedRide.price}` : '';
