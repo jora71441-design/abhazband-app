@@ -81,12 +81,21 @@ function openInitialTabFromUrl() {
           if (!Number.isNaN(yNum) && !Number.isNaN(mNum)) {
             calendarCurrentYear = yNum;
             calendarCurrentMonth = mNum;
-            if (typeof renderRides === 'function') renderRides();
           }
         }
       }
+      if (typeof renderRides === 'function') renderRides();
       if (typeof openRideModal === 'function') {
-        setTimeout(() => openRideModal(rideId), 80);
+        const scheduleOpen = () => {
+          setTimeout(() => {
+            try { openRideModal(rideId); } catch (err) { console.error('deeplink openRideModal:', err); }
+          }, 180);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(scheduleOpen);
+        } else {
+          scheduleOpen();
+        }
       }
       return;
     }
