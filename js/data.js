@@ -2814,3 +2814,105 @@ let campState = {
   branch: 'gal',
   distSukhum: 90
 };
+
+// ==================== КЛУБНЫЙ ОПЫТ (XP), УРОВНИ И АЧИВКИ ABHAZ BAND ====================
+const CLUB_LEVELS = [
+  { level: 1, name: "Гость", minXp: 0, cashbackPct: 0, color: "#cbd5e1", bg: "rgba(148,163,184,0.16)", border: "#475569" },
+  { level: 2, name: "Свой в пачке", minXp: 300, cashbackPct: 3, color: "#38bdf8", bg: "rgba(56,189,248,0.18)", border: "rgba(56,189,248,0.45)" },
+  { level: 3, name: "Райдер Банды", minXp: 1500, cashbackPct: 5, color: "#4cd964", bg: "rgba(16,185,129,0.18)", border: "rgba(16,185,129,0.45)" },
+  { level: 4, name: "Горный Король", minXp: 4500, cashbackPct: 7, color: "#f59e0b", bg: "rgba(245,158,11,0.18)", border: "rgba(245,158,11,0.45)" },
+  { level: 5, name: "Легенда Abhaz Band", minXp: 10000, cashbackPct: 10, color: "#fbbf24", bg: "rgba(251,191,36,0.22)", border: "rgba(251,191,36,0.6)" }
+];
+
+const ACHIEVEMENT_BRANCHES = [
+  {
+    id: "camps",
+    icon: "🏕",
+    title: "Кемпы",
+    unit: "count",
+    unitLabel: "кемпов",
+    baseXpPerAction: 1500,
+    stages: [
+      { stage: 1, title: "Первый опыт", target: 1, xpReward: 150, conditionLabel: "1 кемп" },
+      { stage: 2, title: "Любовь к Бэнду", target: 2, xpReward: 250, conditionLabel: "2 кемпа" },
+      { stage: 3, title: "Как домой", target: 3, xpReward: 400, conditionLabel: "3 кемпа" },
+      { stage: 4, title: "Почти прописка", target: 5, xpReward: 600, conditionLabel: "5 кемпов" },
+      { stage: 5, title: "👑 Живёт в Бэнде", target: 7, xpReward: 1000, conditionLabel: "7 кемпов" }
+    ]
+  },
+  {
+    id: "weekends",
+    icon: "🚴",
+    title: "Выходные",
+    unit: "count",
+    unitLabel: "выездов",
+    baseXpPerAction: 400,
+    stages: [
+      { stage: 1, title: "Первая пачка", target: 1, xpReward: 100, conditionLabel: "1 выезд" },
+      { stage: 2, title: "Любитель Weekend'ов", target: 3, xpReward: 150, conditionLabel: "3 выезда" },
+      { stage: 3, title: "Фанат Weekend'ов", target: 7, xpReward: 300, conditionLabel: "7 выездов" },
+      { stage: 4, title: "Райдлидер Бэнда", target: 15, xpReward: 500, conditionLabel: "15 выездов" },
+      { stage: 5, title: "👑 Король выходных", target: 25, xpReward: 800, conditionLabel: "25 выездов" }
+    ]
+  },
+  {
+    id: "races",
+    icon: "⛰",
+    title: "Гонки и фестивали",
+    unit: "count",
+    unitLabel: "стартов",
+    baseXpPerAction: 500,
+    stages: [
+      { stage: 1, title: "Первый старт", target: 1, xpReward: 100, conditionLabel: "1 старт" },
+      { stage: 2, title: "Любитель гор", target: 2, xpReward: 200, conditionLabel: "2 старта" },
+      { stage: 3, title: "Фанат соревнований", target: 4, xpReward: 350, conditionLabel: "4 старта" },
+      { stage: 4, title: "Горный восходитель", target: 6, xpReward: 500, conditionLabel: "6 стартов" },
+      { stage: 5, title: "👑 Король набора", target: 10, xpReward: 900, conditionLabel: "10 стартов" }
+    ]
+  },
+  {
+    id: "gear",
+    icon: "🔧",
+    title: "Байки и железо",
+    unit: "rub",
+    unitLabel: "₽",
+    baseXpPer100Rub: 1,
+    stages: [
+      { stage: 1, title: "Первое улучшение", target: 1, xpReward: 100, conditionLabel: "1-я покупка" },
+      { stage: 2, title: "Любитель апгрейда", target: 25000, xpReward: 200, conditionLabel: "25 000 ₽" },
+      { stage: 3, title: "Фанат апгрейда", target: 100000, xpReward: 350, conditionLabel: "100 000 ₽" },
+      { stage: 4, title: "Нет предела совершенству", target: 250000, xpReward: 600, conditionLabel: "250 000 ₽" },
+      { stage: 5, title: "👑 Совершенство", target: 500000, xpReward: 1000, conditionLabel: "500 000 ₽" }
+    ]
+  },
+  {
+    id: "merch",
+    icon: "👕",
+    title: "Мерч и экип",
+    unit: "count",
+    unitLabel: "вещей",
+    baseXpPerAction: 100,
+    stages: [
+      { stage: 1, title: "В цветах Бэнда", target: 1, xpReward: 100, conditionLabel: "1 вещь" },
+      { stage: 2, title: "На стиле", target: 3, xpReward: 150, conditionLabel: "3 вещи" },
+      { stage: 3, title: "Укомплектован", target: 5, xpReward: 300, conditionLabel: "5 вещей" },
+      { stage: 4, title: "Икона стиля", target: 8, xpReward: 500, conditionLabel: "8 вещей" },
+      { stage: 5, title: "👑 Амбассадор стиля", target: 12, xpReward: 800, conditionLabel: "12 вещей" }
+    ]
+  },
+  {
+    id: "community",
+    icon: "🤝",
+    title: "Комьюнити",
+    unit: "count",
+    unitLabel: "друзей",
+    baseXpPerAction: 150,
+    stages: [
+      { stage: 1, title: "Привёл друга", target: 1, xpReward: 100, conditionLabel: "1 друг" },
+      { stage: 2, title: "Душа компании", target: 3, xpReward: 200, conditionLabel: "3 друга" },
+      { stage: 3, title: "Амбассадор", target: 5, xpReward: 350, conditionLabel: "5 друзей" },
+      { stage: 4, title: "Магнит Бэнда", target: 10, xpReward: 600, conditionLabel: "10 друзей" },
+      { stage: 5, title: "👑 Лицо Бэнда", target: 15, xpReward: 1000, conditionLabel: "15 друзей" }
+    ]
+  }
+];

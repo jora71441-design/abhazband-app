@@ -918,3 +918,23 @@ async function fetchRuntimeOverrides(timeoutMs = 4500) {
   return emptyResult;
 }
 
+
+// ==================== ГЕЙМИФИКАЦИЯ (XP И АЧИВКИ: user_gamification) ====================
+async function fetchUserGamification(telegramId) {
+  if (typeof supabaseClient === 'undefined' || !supabaseClient || !telegramId) return null;
+  try {
+    const { data, error } = await supabaseClient
+      .from('user_gamification')
+      .select('telegram_id, total_xp, branch_progress, unlocked_stages, special_badges, updated_at')
+      .eq('telegram_id', Number(telegramId))
+      .maybeSingle();
+    if (error) {
+      return null;
+    }
+    return data || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+

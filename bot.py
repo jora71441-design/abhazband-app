@@ -2124,6 +2124,9 @@ def admin_panel_keyboard() -> Dict[str, Any]:
             ],
             [
                 {"text": "⚙️ Быстрые правки", "callback_data": "qe_home"},
+                {"text": "🏆 Начислить XP", "callback_data": "xp_home"},
+            ],
+            [
                 {"text": "🏠 Виджет событий", "callback_data": "nav_overview"},
             ],
         ]
@@ -4898,6 +4901,894 @@ async def handle_quick_edits_text_input(
     return False
 
 
+# ==================== КЛУБНЫЙ ОПЫТ (XP), УРОВНИ И АЧИВКИ ABHAZ BAND ====================
+CLUB_LEVELS: List[Dict[str, Any]] = [
+    {"level": 1, "name": "Гость", "min_xp": 0, "cashback_pct": 0},
+    {"level": 2, "name": "Свой в пачке", "min_xp": 300, "cashback_pct": 3},
+    {"level": 3, "name": "Райдер Банды", "min_xp": 1500, "cashback_pct": 5},
+    {"level": 4, "name": "Горный Король", "min_xp": 4500, "cashback_pct": 7},
+    {"level": 5, "name": "Легенда Abhaz Band", "min_xp": 10000, "cashback_pct": 10},
+]
+
+ACHIEVEMENT_BRANCHES: List[Dict[str, Any]] = [
+    {
+        "id": "camps",
+        "icon": "🏕",
+        "title": "Кемпы",
+        "unit": "count",
+        "base_xp_per_action": 1500,
+        "stages": [
+            {"stage": 1, "title": "Первый опыт", "target": 1, "xp_reward": 150},
+            {"stage": 2, "title": "Любовь к Бэнду", "target": 2, "xp_reward": 250},
+            {"stage": 3, "title": "Как домой", "target": 3, "xp_reward": 400},
+            {"stage": 4, "title": "Почти прописка", "target": 5, "xp_reward": 600},
+            {"stage": 5, "title": "👑 Живёт в Бэнде", "target": 7, "xp_reward": 1000},
+        ],
+    },
+    {
+        "id": "weekends",
+        "icon": "🚴",
+        "title": "Выходные",
+        "unit": "count",
+        "base_xp_per_action": 400,
+        "stages": [
+            {"stage": 1, "title": "Первая пачка", "target": 1, "xp_reward": 100},
+            {"stage": 2, "title": "Любитель Weekend'ов", "target": 3, "xp_reward": 150},
+            {"stage": 3, "title": "Фанат Weekend'ов", "target": 7, "xp_reward": 300},
+            {"stage": 4, "title": "Райдлидер Бэнда", "target": 15, "xp_reward": 500},
+            {"stage": 5, "title": "👑 Король выходных", "target": 25, "xp_reward": 800},
+        ],
+    },
+    {
+        "id": "races",
+        "icon": "⛰",
+        "title": "Гонки и фестивали",
+        "unit": "count",
+        "base_xp_per_action": 500,
+        "stages": [
+            {"stage": 1, "title": "Первый старт", "target": 1, "xp_reward": 100},
+            {"stage": 2, "title": "Любитель гор", "target": 2, "xp_reward": 200},
+            {"stage": 3, "title": "Фанат соревнований", "target": 4, "xp_reward": 350},
+            {"stage": 4, "title": "Горный восходитель", "target": 6, "xp_reward": 500},
+            {"stage": 5, "title": "👑 Король набора", "target": 10, "xp_reward": 900},
+        ],
+    },
+    {
+        "id": "gear",
+        "icon": "🔧",
+        "title": "Байки и железо",
+        "unit": "rub",
+        "base_xp_per_100_rub": 1,
+        "stages": [
+            {"stage": 1, "title": "Первое улучшение", "target": 1, "xp_reward": 100},
+            {"stage": 2, "title": "Любитель апгрейда", "target": 25000, "xp_reward": 200},
+            {"stage": 3, "title": "Фанат апгрейда", "target": 100000, "xp_reward": 350},
+            {"stage": 4, "title": "Нет предела совершенству", "target": 250000, "xp_reward": 600},
+            {"stage": 5, "title": "👑 Совершенство", "target": 500000, "xp_reward": 1000},
+        ],
+    },
+    {
+        "id": "merch",
+        "icon": "👕",
+        "title": "Мерч и экип",
+        "unit": "count",
+        "base_xp_per_action": 100,
+        "stages": [
+            {"stage": 1, "title": "В цветах Бэнда", "target": 1, "xp_reward": 100},
+            {"stage": 2, "title": "На стиле", "target": 3, "xp_reward": 150},
+            {"stage": 3, "title": "Укомплектован", "target": 5, "xp_reward": 300},
+            {"stage": 4, "title": "Икона стиля", "target": 8, "xp_reward": 500},
+            {"stage": 5, "title": "👑 Амбассадор стиля", "target": 12, "xp_reward": 800},
+        ],
+    },
+    {
+        "id": "community",
+        "icon": "🤝",
+        "title": "Комьюнити",
+        "unit": "count",
+        "base_xp_per_action": 150,
+        "stages": [
+            {"stage": 1, "title": "Привёл друга", "target": 1, "xp_reward": 100},
+            {"stage": 2, "title": "Душа компании", "target": 3, "xp_reward": 200},
+            {"stage": 3, "title": "Амбассадор", "target": 5, "xp_reward": 350},
+            {"stage": 4, "title": "Магнит Бэнда", "target": 10, "xp_reward": 600},
+            {"stage": 5, "title": "👑 Лицо Бэнда", "target": 15, "xp_reward": 1000},
+        ],
+    },
+]
+
+ACHIEVEMENT_BRANCHES_BY_ID: Dict[str, Dict[str, Any]] = {b["id"]: b for b in ACHIEVEMENT_BRANCHES}
+PENDING_XP_AWARD: Dict[int, Dict[str, Any]] = {}
+
+
+def compute_club_level(total_xp: int) -> Dict[str, Any]:
+    """Определяет текущий уровень, следующий уровень, остаток XP и процент прогресса."""
+    xp = max(0, int(total_xp or 0))
+    cur = CLUB_LEVELS[0]
+    nxt: Optional[Dict[str, Any]] = None
+
+    for idx, lvl in enumerate(CLUB_LEVELS):
+        if xp >= int(lvl["min_xp"]):
+            cur = lvl
+            nxt = CLUB_LEVELS[idx + 1] if (idx + 1) < len(CLUB_LEVELS) else None
+        else:
+            break
+
+    if nxt is None:
+        xp_to_next = 0
+        progress_pct = 100
+    else:
+        xp_to_next = max(0, int(nxt["min_xp"]) - xp)
+        span = max(1, int(nxt["min_xp"]) - int(cur["min_xp"]))
+        progress_pct = max(0, min(100, int(round(((xp - int(cur["min_xp"])) / span) * 100))))
+
+    return {
+        "total_xp": xp,
+        "current_level": dict(cur),
+        "next_level": dict(nxt) if nxt else None,
+        "xp_to_next": xp_to_next,
+        "progress_pct": progress_pct,
+    }
+
+
+def _normalize_gamification_row(raw_row: Optional[dict], telegram_id: int = 0) -> Dict[str, Any]:
+    row = raw_row if isinstance(raw_row, dict) else {}
+    total_xp = max(0, int(row.get("total_xp") or 0))
+
+    raw_bp = row.get("branch_progress")
+    if isinstance(raw_bp, str):
+        try:
+            raw_bp = json.loads(raw_bp)
+        except Exception:
+            raw_bp = {}
+    branch_progress: Dict[str, int] = {}
+    if isinstance(raw_bp, dict):
+        for k, v in raw_bp.items():
+            try:
+                branch_progress[str(k)] = max(0, int(float(v or 0)))
+            except (TypeError, ValueError):
+                pass
+
+    raw_us = row.get("unlocked_stages")
+    if isinstance(raw_us, str):
+        try:
+            raw_us = json.loads(raw_us)
+        except Exception:
+            raw_us = {}
+    unlocked_stages: Dict[str, List[int]] = {}
+    if isinstance(raw_us, dict):
+        for k, v in raw_us.items():
+            if isinstance(v, list):
+                cleaned_stages = sorted({int(x) for x in v if str(x).isdigit()})
+                unlocked_stages[str(k)] = cleaned_stages
+
+    raw_sb = row.get("special_badges")
+    if isinstance(raw_sb, str):
+        try:
+            raw_sb = json.loads(raw_sb)
+        except Exception:
+            raw_sb = []
+    special_badges = list(raw_sb) if isinstance(raw_sb, list) else []
+
+    return {
+        "telegram_id": int(row.get("telegram_id") or telegram_id or 0),
+        "total_xp": total_xp,
+        "branch_progress": branch_progress,
+        "unlocked_stages": unlocked_stages,
+        "special_badges": special_badges,
+    }
+
+
+def build_gamification_payload(raw_row: Optional[dict], telegram_id: int = 0) -> Dict[str, Any]:
+    """Формирует нормализованный блок gamification для GET /api/cabinet и помощника."""
+    norm = _normalize_gamification_row(raw_row, telegram_id=telegram_id)
+    lvl_info = compute_club_level(norm["total_xp"])
+    return {
+        "telegram_id": norm["telegram_id"],
+        "total_xp": norm["total_xp"],
+        "current_level": lvl_info["current_level"],
+        "next_level": lvl_info["next_level"],
+        "xp_to_next": lvl_info["xp_to_next"],
+        "progress_pct": lvl_info["progress_pct"],
+        "branch_progress": norm["branch_progress"],
+        "unlocked_stages": norm["unlocked_stages"],
+        "special_badges": norm["special_badges"],
+    }
+
+
+def calculate_xp_award(
+    state: Optional[dict],
+    branch_id: str,
+    delta_value: int,
+) -> Dict[str, Any]:
+    """
+    Чистый расчёт начисления XP и автоматического открытия ступеней ачивок:
+    - Не допускает повторной выдачи уже открытой ступени.
+    - Поддерживает переход сразу через несколько ступеней за одно действие.
+    - XP только растёт (никогда не сгорает и не уменьшается).
+    """
+    branch = ACHIEVEMENT_BRANCHES_BY_ID.get(str(branch_id or "").strip())
+    if not branch:
+        raise ValueError(f"Unknown achievement branch: {branch_id}")
+
+    delta = int(delta_value)
+    if delta <= 0:
+        raise ValueError("delta_value must be positive")
+
+    norm = _normalize_gamification_row(state)
+    bid = branch["id"]
+    prev_total_xp = norm["total_xp"]
+    prev_level_info = compute_club_level(prev_total_xp)
+
+    branch_progress = dict(norm["branch_progress"])
+    unlocked_stages = {k: list(v) for k, v in norm["unlocked_stages"].items()}
+    special_badges = list(norm["special_badges"])
+
+    prev_progress = int(branch_progress.get(bid) or 0)
+    new_progress = prev_progress + delta
+    branch_progress[bid] = new_progress
+
+    if branch["unit"] == "rub":
+        base_xp = delta // 100
+    else:
+        base_xp = delta * int(branch.get("base_xp_per_action") or 0)
+
+    already_unlocked = set(unlocked_stages.get(bid) or [])
+    newly_unlocked: List[Dict[str, Any]] = []
+    stage_bonus_xp = 0
+
+    for st in branch["stages"]:
+        st_num = int(st["stage"])
+        if st_num in already_unlocked:
+            continue
+        if new_progress >= int(st["target"]):
+            already_unlocked.add(st_num)
+            newly_unlocked.append(dict(st))
+            stage_bonus_xp += int(st["xp_reward"])
+
+    unlocked_stages[bid] = sorted(already_unlocked)
+    total_xp_awarded = base_xp + stage_bonus_xp
+    new_total_xp = prev_total_xp + total_xp_awarded
+    new_level_info = compute_club_level(new_total_xp)
+
+    # Следующая неоткрытая ступень ветки (для текста и UI)
+    next_stage = next((dict(st) for st in branch["stages"] if int(st["stage"]) not in already_unlocked), None)
+
+    new_state = {
+        "telegram_id": norm["telegram_id"],
+        "total_xp": new_total_xp,
+        "branch_progress": branch_progress,
+        "unlocked_stages": unlocked_stages,
+        "special_badges": special_badges,
+    }
+
+    return {
+        "branch_id": bid,
+        "branch_icon": branch["icon"],
+        "branch_title": branch["title"],
+        "branch_unit": branch["unit"],
+        "delta_value": delta,
+        "prev_progress": prev_progress,
+        "new_progress": new_progress,
+        "base_xp": base_xp,
+        "stage_bonus_xp": stage_bonus_xp,
+        "total_xp_awarded": total_xp_awarded,
+        "newly_unlocked_stages": newly_unlocked,
+        "next_stage": next_stage,
+        "prev_total_xp": prev_total_xp,
+        "new_total_xp": new_total_xp,
+        "prev_level": prev_level_info["current_level"],
+        "new_level": new_level_info["current_level"],
+        "next_level": new_level_info["next_level"],
+        "xp_to_next": new_level_info["xp_to_next"],
+        "leveled_up": int(new_level_info["current_level"]["level"]) > int(prev_level_info["current_level"]["level"]),
+        "new_state": new_state,
+    }
+
+
+def parse_xp_value_and_reason(branch_id: str, raw_text: str) -> Tuple[Optional[int], str]:
+    """
+    Парсит ввод админа:
+    - Для 'gear': обязательна сумма покупки в ₽ и опциональный комментарий (например, '7000 Стол под ноутбук').
+    - Для остальных веток: число и комментарий ('2 Новогодний кемп') или только комментарий (по умолчанию 1).
+    """
+    text = str(raw_text or "").strip()
+    if not text:
+        return None, ""
+    branch = ACHIEVEMENT_BRANCHES_BY_ID.get(str(branch_id or "").strip())
+    if not branch:
+        return None, ""
+
+    if branch["unit"] == "rub":
+        m = re.match(r"^(\d[\d\s\u00a0]*)(?:\s*[₽рР]\.?)?(?:\s+(.*))?$", text)
+        if not m:
+            return None, ""
+        digits = re.sub(r"\D+", "", m.group(1))
+        if not digits:
+            return None, ""
+        amount = int(digits)
+        if amount < 1 or amount > 50_000_000:
+            return None, ""
+        reason = (m.group(2) or "").strip()[:200]
+        return amount, reason
+
+    m = re.match(r"^(\d+)(?:\s+(.*))?$", text)
+    if m:
+        count = int(m.group(1))
+        if count < 1 or count > 1000:
+            return None, ""
+        reason = (m.group(2) or "").strip()[:200]
+        return count, reason
+
+    # Для не-денежных веток, если админ прислал только комментарий — считаем количество = 1
+    return 1, text[:200]
+
+
+async def sb_get_user_gamification(
+    session: ClientSession,
+    telegram_id: int,
+) -> Optional[dict]:
+    """Безопасно читает запись user_gamification из Supabase; при отсутствии таблицы возвращает None."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return None
+    url = f"{SUPABASE_URL}/rest/v1/user_gamification?telegram_id=eq.{int(telegram_id)}&select=*&limit=1"
+    try:
+        async with session.get(url, headers=_sb_headers(), timeout=10) as resp:
+            if resp.status == 200:
+                rows = await resp.json()
+                if isinstance(rows, list) and rows:
+                    return rows[0]
+                return None
+            txt = await resp.text()
+            txt_low = txt.lower()
+            if resp.status in (400, 404) and (
+                "42p01" in txt_low
+                or "pgrst205" in txt_low
+                or "does not exist" in txt_low
+                or "could not find the table" in txt_low
+            ):
+                return None
+            logging.warning(f"sb_get_user_gamification HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_get_user_gamification error: {exc}")
+    return None
+
+
+async def sb_upsert_user_gamification(
+    session: ClientSession,
+    telegram_id: int,
+    total_xp: int,
+    branch_progress: Dict[str, Any],
+    unlocked_stages: Dict[str, List[int]],
+    special_badges: Optional[List[Any]] = None,
+) -> Tuple[bool, Optional[dict], str]:
+    """Сохраняет прогресс геймификации участника в Supabase user_gamification."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False, None, "Не заданы SUPABASE_URL или SUPABASE_SERVICE_KEY на Render."
+    payload = {
+        "telegram_id": int(telegram_id),
+        "total_xp": max(0, int(total_xp)),
+        "branch_progress": branch_progress or {},
+        "unlocked_stages": unlocked_stages or {},
+        "special_badges": special_badges if isinstance(special_badges, list) else [],
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    url = f"{SUPABASE_URL}/rest/v1/user_gamification?on_conflict=telegram_id"
+    try:
+        async with session.post(url, headers=_sb_headers(), json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                data = await resp.json()
+                saved = data[0] if isinstance(data, list) and data else payload
+                return True, saved, "OK"
+            txt = await resp.text()
+            txt_low = txt.lower()
+            if resp.status in (400, 404) and ("42p01" in txt_low or "pgrst205" in txt_low or "does not exist" in txt_low):
+                return False, None, "Таблица user_gamification ещё не создана в Supabase (примени sql/gamification_migration.sql)."
+            return False, None, f"Supabase {resp.status}: {txt[:200]}"
+    except Exception as exc:
+        logging.warning(f"sb_upsert_user_gamification error: {exc}")
+        return False, None, str(exc)
+
+
+async def sb_insert_user_xp_log(
+    session: ClientSession,
+    telegram_id: int,
+    branch: str,
+    delta_value: int,
+    xp_awarded: int,
+    reason: str = "",
+) -> bool:
+    """Пишет запись о начислении XP в журнал user_xp_log."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return False
+    payload = {
+        "telegram_id": int(telegram_id),
+        "branch": str(branch or ""),
+        "delta_value": int(delta_value),
+        "xp_awarded": int(xp_awarded),
+        "reason": str(reason or "").strip()[:240],
+    }
+    url = f"{SUPABASE_URL}/rest/v1/user_xp_log"
+    try:
+        headers = dict(_sb_headers())
+        headers["Prefer"] = "return=representation"
+        async with session.post(url, headers=headers, json=payload, timeout=15) as resp:
+            if resp.status in (200, 201):
+                return True
+            txt = await resp.text()
+            logging.warning(f"sb_insert_user_xp_log HTTP {resp.status}: {txt[:200]}")
+    except Exception as exc:
+        logging.warning(f"sb_insert_user_xp_log error: {exc}")
+    return False
+
+
+async def award_user_xp(
+    session: ClientSession,
+    telegram_id: int,
+    branch_id: str,
+    delta_value: int,
+    reason: str = "",
+) -> Tuple[bool, Dict[str, Any], str]:
+    """Полный цикл начисления XP: читает состояние, рассчитывает ачивки, сохраняет в user_gamification и user_xp_log."""
+    current = await sb_get_user_gamification(session, int(telegram_id))
+    calc = calculate_xp_award(current, branch_id, delta_value)
+    ns = calc["new_state"]
+
+    ok, _saved, err = await sb_upsert_user_gamification(
+        session=session,
+        telegram_id=int(telegram_id),
+        total_xp=ns["total_xp"],
+        branch_progress=ns["branch_progress"],
+        unlocked_stages=ns["unlocked_stages"],
+        special_badges=ns["special_badges"],
+    )
+    if not ok:
+        return False, calc, err
+
+    await sb_insert_user_xp_log(
+        session=session,
+        telegram_id=int(telegram_id),
+        branch=branch_id,
+        delta_value=delta_value,
+        xp_awarded=calc["total_xp_awarded"],
+        reason=reason,
+    )
+    # Безопасная синхронизация club_xp в subscribers (не критично, если колонка отсутствует)
+    try:
+        await sb_update_subscriber(session, int(telegram_id), {"club_xp": int(ns["total_xp"])})
+    except Exception:
+        pass
+    return True, calc, "OK"
+
+
+def build_xp_congrats_message(award_res: Dict[str, Any], reason: str = "") -> str:
+    """Формирует поздравительное сообщение участнику в Telegram после начисления XP и открытия ачивок."""
+    lines = [
+        f"🏆 <b>Тебе начислен клубный опыт Abhaz Band: +{_fmt_rub(award_res['total_xp_awarded'])} XP!</b>",
+        "",
+        f"• Ветка: {award_res['branch_icon']} <b>{html.escape(award_res['branch_title'])}</b>",
+    ]
+    if reason:
+        lines.append(f"• За что: <i>{html.escape(reason)}</i>")
+    lines.append(f"• Базовый опыт: <b>+{_fmt_rub(award_res['base_xp'])} XP</b>")
+
+    newly = award_res.get("newly_unlocked_stages") or []
+    if newly:
+        lines.append("\n🎉 <b>Открыты новые ачивки:</b>")
+        for st in newly:
+            lines.append(f"• ⭐️ <b>{html.escape(st['title'])}</b> (+{_fmt_rub(st['xp_reward'])} XP)")
+
+    new_lvl = award_res["new_level"]
+    next_lvl = award_res.get("next_level")
+    if award_res.get("leveled_up"):
+        lines.append(
+            f"\n🚀 <b>Новый уровень!</b> Теперь ты — <b>{html.escape(new_lvl['name'])}</b> "
+            f"(кэшбэк {new_lvl['cashback_pct']}%)"
+        )
+    else:
+        lines.append(
+            f"\n⚡ Текущий опыт: <b>{_fmt_rub(award_res['new_total_xp'])} XP</b> "
+            f"(уровень: <b>{html.escape(new_lvl['name'])} • {new_lvl['cashback_pct']}%</b>)"
+        )
+
+    if next_lvl:
+        lines.append(
+            f"📈 До уровня <b>«{html.escape(next_lvl['name'])}»</b> осталось: "
+            f"<b>{_fmt_rub(award_res['xp_to_next'])} XP</b>"
+        )
+    else:
+        lines.append("👑 Ты достиг максимального уровня <b>Легенда Abhaz Band</b>!")
+
+    lines.append("\n<i>Клубный опыт никогда не сгорает. Посмотреть все ачивки можно в Личном кабинете Mini App.</i>")
+    return "\n".join(lines)
+
+
+async def _show_xp_branch_picker(
+    session: ClientSession,
+    chat_id: int,
+    target_uid: int,
+    msg_id: Optional[int] = None,
+    thread_id: Optional[int] = None,
+) -> None:
+    sub = await sb_get_subscriber(session, target_uid)
+    gam = build_gamification_payload(await sb_get_user_gamification(session, target_uid), telegram_id=target_uid)
+    name_disp = _clean_display_name((sub or {}).get("first_name")) or f"ID {target_uid}"
+    uname = str((sub or {}).get("username") or "").strip().lstrip("@")
+    who = f"<b>{html.escape(name_disp)}</b>" + (f" (@{html.escape(uname)})" if uname else "")
+    cur_lvl = gam["current_level"]
+
+    rows: List[List[Dict[str, Any]]] = []
+    for b in ACHIEVEMENT_BRANCHES:
+        rows.append([{
+            "text": f"{b['icon']} {b['title']}",
+            "callback_data": f"xp_branch:{target_uid}:{b['id']}",
+        }])
+    rows.append([
+        {"text": "⬅️ Другой участник", "callback_data": "xp_home"},
+        {"text": "❌ Отмена", "callback_data": "xp_cancel"},
+    ])
+    text = (
+        f"🏆 <b>Начисление XP — Шаг 2 из 3</b>\n\n"
+        f"• Участник: {who} (ID: <code>{target_uid}</code>)\n"
+        f"• Текущий опыт: <b>{_fmt_rub(gam['total_xp'])} XP</b> ({html.escape(cur_lvl['name'])} • {cur_lvl['cashback_pct']}%)\n\n"
+        f"Выбери ветку ачивок:"
+    )
+    kb = {"inline_keyboard": rows}
+    if msg_id:
+        await edit_message(session, chat_id, msg_id, text, kb)
+    else:
+        await send_message(session, chat_id, text, reply_markup=kb, message_thread_id=thread_id)
+
+
+async def _show_xp_award_preview(
+    session: ClientSession,
+    chat_id: int,
+    admin_uid: int,
+    target_uid: int,
+    branch_id: str,
+    delta_value: int,
+    reason: str,
+    msg_id: Optional[int] = None,
+    thread_id: Optional[int] = None,
+) -> None:
+    sub = await sb_get_subscriber(session, target_uid)
+    current_gam = await sb_get_user_gamification(session, target_uid)
+    calc = calculate_xp_award(current_gam, branch_id, delta_value)
+
+    name_disp = _clean_display_name((sub or {}).get("first_name")) or f"ID {target_uid}"
+    uname = str((sub or {}).get("username") or "").strip().lstrip("@")
+    who = f"<b>{html.escape(name_disp)}</b>" + (f" (@{html.escape(uname)})" if uname else "")
+
+    PENDING_XP_AWARD[admin_uid] = {
+        "target_uid": int(target_uid),
+        "target_who": who,
+        "branch_id": branch_id,
+        "delta_value": int(delta_value),
+        "reason": reason,
+    }
+
+    delta_disp = f"{_fmt_rub(delta_value)} ₽" if calc["branch_unit"] == "rub" else f"+{delta_value}"
+    prog_disp = (
+        f"{_fmt_rub(calc['prev_progress'])} → {_fmt_rub(calc['new_progress'])} ₽"
+        if calc["branch_unit"] == "rub"
+        else f"{calc['prev_progress']} → {calc['new_progress']}"
+    )
+
+    lines = [
+        "📋 <b>Начисление XP — Подтверждение (Шаг 3 из 3)</b>",
+        "",
+        f"• Участник: {who} (ID: <code>{target_uid}</code>)",
+        f"• Ветка: {calc['branch_icon']} <b>{html.escape(calc['branch_title'])}</b>",
+        f"• Действие: <b>{delta_disp}</b>" + (f" — <i>{html.escape(reason)}</i>" if reason else ""),
+        f"• Прогресс ветки: <b>{prog_disp}</b>",
+        f"• Базовые XP: <b>+{_fmt_rub(calc['base_xp'])} XP</b>",
+    ]
+    if calc["newly_unlocked_stages"]:
+        lines.append("• 🎉 Новые ступени:")
+        for st in calc["newly_unlocked_stages"]:
+            lines.append(f"  ⭐️ {html.escape(st['title'])} (+{_fmt_rub(st['xp_reward'])} XP)")
+    else:
+        lines.append("• Новые ступени: пока нет")
+
+    lines.append(
+        f"\n⚡️ <b>Итого к начислению: +{_fmt_rub(calc['total_xp_awarded'])} XP</b>\n"
+        f"• Станет XP: <b>{_fmt_rub(calc['new_total_xp'])} XP</b> "
+        f"(уровень: <b>{html.escape(calc['new_level']['name'])} • {calc['new_level']['cashback_pct']}%</b>)"
+    )
+
+    kb = {
+        "inline_keyboard": [
+            [{"text": f"✅ Подтвердить (+{_fmt_rub(calc['total_xp_awarded'])} XP)", "callback_data": "xp_confirm"}],
+            [
+                {"text": "🔄 Ввести заново", "callback_data": f"xp_branch:{target_uid}:{branch_id}"},
+                {"text": "❌ Отмена", "callback_data": "xp_cancel"},
+            ],
+        ]
+    }
+    text = "\n".join(lines)
+    if msg_id:
+        await edit_message(session, chat_id, msg_id, text, kb)
+    else:
+        await send_message(session, chat_id, text, reply_markup=kb, message_thread_id=thread_id)
+
+
+async def handle_xp_admin_callback(
+    session: ClientSession,
+    chat_id: int,
+    msg_id: int,
+    cb_id: str,
+    user_id: int,
+    data: str,
+) -> bool:
+    """Обработчик админ-раздела `/panel` → «🏆 Начислить XP»."""
+    if int(user_id) != int(ADMIN_ID):
+        return False
+
+    if data == "xp_home":
+        PENDING_XP_AWARD.pop(user_id, None)
+        PENDING_INPUT[user_id] = {"mode": "xp_pick_user"}
+        summary = await aggregator.sb_get_riders_summary(session)
+        recent = (summary or {}).get("recent_riders") or []
+        rows: List[List[Dict[str, Any]]] = []
+        for r in recent[:8]:
+            uid = int(r["user_id"])
+            name_part = _clean_display_name(r.get("first_name")) or (f"@{r['username']}" if r.get("username") else f"ID {uid}")
+            rows.append([{"text": f"👤 {name_part[:28]} ({uid})", "callback_data": f"xp_user:{uid}"}])
+        rows.append([
+            {"text": "❌ Отмена", "callback_data": "xp_cancel"},
+            {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+        ])
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                "🏆 <b>Начисление клубного опыта (XP) — Шаг 1 из 3</b>\n\n"
+                "Отправь в чат <code>@username</code>, имя или <code>telegram_id</code> участника "
+                "— либо выбери из последних активных райдеров ниже:"
+            ),
+            {"inline_keyboard": rows},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("xp_user:"):
+        uid_s = data.split(":", 1)[1].strip()
+        if not uid_s.isdigit():
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректный ID", "show_alert": True})
+            return True
+        cur_p = PENDING_INPUT.get(user_id)
+        if isinstance(cur_p, dict) and str(cur_p.get("mode") or "").startswith("xp_"):
+            PENDING_INPUT.pop(user_id, None)
+        await _show_xp_branch_picker(session, chat_id, int(uid_s), msg_id=msg_id)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("xp_branch:"):
+        parts = data.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ACHIEVEMENT_BRANCHES_BY_ID:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректная ветка", "show_alert": True})
+            return True
+        target_uid = int(parts[1])
+        bid = parts[2]
+        branch = ACHIEVEMENT_BRANCHES_BY_ID[bid]
+        PENDING_INPUT[user_id] = {
+            "mode": "xp_enter_value",
+            "target_uid": target_uid,
+            "branch_id": bid,
+        }
+        if branch["unit"] == "rub":
+            prompt_hint = (
+                "Отправь сумму покупки в ₽ и комментарий через пробел.\n"
+                "Пример: <code>7000 Стол под ноутбук для станка</code>\n"
+                "<i>Базовое начисление: 1 XP за каждые 100 ₽ + автоматические ачивки.</i>"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [{"text": "⬅️ Другая ветка", "callback_data": f"xp_user:{target_uid}"}],
+                    [{"text": "❌ Отмена", "callback_data": "xp_cancel"}],
+                ]
+            }
+        else:
+            base_xp = int(branch.get("base_xp_per_action") or 0)
+            prompt_hint = (
+                f"Отправь количество (по умолчанию <code>1</code>) и комментарий.\n"
+                f"Пример: <code>1 Новогодний кемп 2027</code> (или просто комментарий — засчитается 1).\n"
+                f"<i>Базовое начисление: +{_fmt_rub(base_xp)} XP за действие + автоматические ачивки.</i>"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [{"text": f"⚡ +1 без комментария (+{_fmt_rub(base_xp)} XP)", "callback_data": f"xp_quick_one:{target_uid}:{bid}"}],
+                    [{"text": "⬅️ Другая ветка", "callback_data": f"xp_user:{target_uid}"}],
+                    [{"text": "❌ Отмена", "callback_data": "xp_cancel"}],
+                ]
+            }
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            f"🏆 <b>Ветка: {branch['icon']} {html.escape(branch['title'])}</b>\nУчастник: <code>{target_uid}</code>\n\n{prompt_hint}",
+            kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data.startswith("xp_quick_one:"):
+        parts = data.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ACHIEVEMENT_BRANCHES_BY_ID:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Некорректные данные", "show_alert": True})
+            return True
+        PENDING_INPUT.pop(user_id, None)
+        await _show_xp_award_preview(session, chat_id, user_id, int(parts[1]), parts[2], 1, "", msg_id=msg_id)
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
+        return True
+
+    if data == "xp_confirm":
+        draft = PENDING_XP_AWARD.pop(user_id, None)
+        if not draft:
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Черновик начисления не найден", "show_alert": True})
+            return True
+        target_uid = int(draft["target_uid"])
+        bid = str(draft["branch_id"])
+        delta_val = int(draft["delta_value"])
+        reason = str(draft.get("reason") or "")
+
+        ok, calc, err = await award_user_xp(session, target_uid, bid, delta_val, reason=reason)
+        if not ok:
+            await edit_message(
+                session,
+                chat_id,
+                msg_id,
+                f"⚠️ Не удалось сохранить XP в Supabase: <code>{html.escape(err)}</code>",
+                {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+            )
+            await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ошибка сохранения", "show_alert": True})
+            return True
+
+        # Автоматическое поздравительное сообщение участнику в Telegram
+        user_notified = False
+        try:
+            congrats = build_xp_congrats_message(calc, reason=reason)
+            notify_res = await send_message(
+                session,
+                target_uid,
+                congrats,
+                reply_markup={
+                    "inline_keyboard": [
+                        [{"text": "🏆 Открыть ачивки в Mini App", "web_app": {"url": f"{MINIAPP_URL}/?tab=my-camp"}}],
+                    ]
+                },
+            )
+            user_notified = bool(notify_res.get("ok"))
+        except Exception as exc:
+            logging.warning(f"Не удалось отправить поздравление с XP участнику {target_uid}: {exc}")
+
+        notify_line = "✉️ Участник получил поздравление в Telegram." if user_notified else "⚠️ Не удалось доставить уведомление участнику (возможно, не запускал помощник)."
+        done_kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🏆 Начислить ещё", "callback_data": "xp_home"},
+                    {"text": "⬅️ Назад в панель", "callback_data": "sys_status"},
+                ]
+            ]
+        }
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            (
+                f"✅ <b>Опыт начислен!</b>\n\n"
+                f"• Участник: {draft.get('target_who') or target_uid}\n"
+                f"• Ветка: {calc['branch_icon']} <b>{html.escape(calc['branch_title'])}</b>\n"
+                f"• Начислено: <b>+{_fmt_rub(calc['total_xp_awarded'])} XP</b> (итого: <b>{_fmt_rub(calc['new_total_xp'])} XP</b>)\n"
+                f"• Уровень: <b>{html.escape(calc['new_level']['name'])} • {calc['new_level']['cashback_pct']}%</b>\n"
+                f"• {notify_line}"
+            ),
+            done_kb,
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"+{calc['total_xp_awarded']} XP начислено!"})
+        return True
+
+    if data == "xp_cancel":
+        PENDING_XP_AWARD.pop(user_id, None)
+        cur_p = PENDING_INPUT.get(user_id)
+        if isinstance(cur_p, dict) and str(cur_p.get("mode") or "").startswith("xp_"):
+            PENDING_INPUT.pop(user_id, None)
+        await edit_message(
+            session,
+            chat_id,
+            msg_id,
+            "❌ Начисление XP отменено.",
+            {"inline_keyboard": [[{"text": "⬅️ Назад в панель", "callback_data": "sys_status"}]]},
+        )
+        await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "Отменено"})
+        return True
+
+    return False
+
+
+async def handle_xp_admin_text_input(
+    session: ClientSession,
+    chat_id: int,
+    user_id: int,
+    text: str,
+    pending: Dict[str, Any],
+    thread_id: Optional[int] = None,
+) -> bool:
+    """Обрабатывает текстовый ввод админа в сценарии `/panel` → «🏆 Начислить XP»."""
+    mode = str((pending or {}).get("mode") or "")
+    cancel_kb = {"inline_keyboard": [[{"text": "❌ Отмена", "callback_data": "xp_cancel"}]]}
+
+    if mode == "xp_pick_user":
+        q = str(text or "").strip()
+        found = await aggregator.sb_search_riders(session, q, limit=8)
+        if not found:
+            if q.isdigit():
+                await _show_xp_branch_picker(session, chat_id, int(q), thread_id=thread_id)
+                return True
+            PENDING_INPUT[user_id] = pending
+            await send_message(
+                session,
+                chat_id,
+                "⚠️ Участник не найден. Попробуй другой <code>@username</code>, имя или <code>telegram_id</code>:",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        if len(found) == 1:
+            await _show_xp_branch_picker(session, chat_id, int(found[0]["user_id"]), thread_id=thread_id)
+            return True
+
+        rows = []
+        for r in found:
+            uid = int(r["user_id"])
+            name_part = _clean_display_name(r.get("first_name")) or (f"@{r['username']}" if r.get("username") else f"ID {uid}")
+            rows.append([{"text": f"👤 {name_part[:28]} ({uid})", "callback_data": f"xp_user:{uid}"}])
+        rows.append([{"text": "❌ Отмена", "callback_data": "xp_cancel"}])
+        await send_message(
+            session,
+            chat_id,
+            f"🔍 Найдено участников: <b>{len(found)}</b>. Выбери нужного:",
+            reply_markup={"inline_keyboard": rows},
+            message_thread_id=thread_id,
+        )
+        return True
+
+    if mode == "xp_enter_value":
+        target_uid = int(pending.get("target_uid") or 0)
+        bid = str(pending.get("branch_id") or "")
+        delta_val, reason = parse_xp_value_and_reason(bid, text)
+        if delta_val is None:
+            PENDING_INPUT[user_id] = pending
+            branch = ACHIEVEMENT_BRANCHES_BY_ID.get(bid, {})
+            hint = (
+                "Введи сумму покупки в ₽ (например, <code>7000 Стол под ноутбук</code>):"
+                if branch.get("unit") == "rub"
+                else "Введи положительное количество и комментарий (например, <code>1 Новогодний кемп</code>):"
+            )
+            await send_message(
+                session,
+                chat_id,
+                f"⚠️ Не смог распознать значение. {hint}",
+                reply_markup=cancel_kb,
+                message_thread_id=thread_id,
+            )
+            return True
+
+        await _show_xp_award_preview(
+            session=session,
+            chat_id=chat_id,
+            admin_uid=user_id,
+            target_uid=target_uid,
+            branch_id=bid,
+            delta_value=delta_val,
+            reason=reason,
+            thread_id=thread_id,
+        )
+        return True
+
+    return False
 
 
 async def digest_scheduler_loop():
@@ -9613,6 +10504,12 @@ async def handle_text(session: ClientSession, message: dict):
             PENDING_INPUT.pop(user_id, None)
             if mode in ("qe_set_price", "qe_set_komoot"):
                 handled = await handle_quick_edits_text_input(
+                    session, chat_id, user_id, text, pending, thread_id=thread_id
+                )
+                if handled:
+                    return
+            if mode in ("xp_pick_user", "xp_enter_value"):
+                handled = await handle_xp_admin_text_input(
                     session, chat_id, user_id, text, pending, thread_id=thread_id
                 )
                 if handled:
@@ -15887,6 +16784,10 @@ async def handle_callback_query(session: ClientSession, callback_query: dict):
         handled = await handle_quick_edits_callback(session, chat_id, msg_id, cb_id, user_id, data)
         if handled:
             return
+    elif user_id == ADMIN_ID and data.startswith("xp_"):
+        handled = await handle_xp_admin_callback(session, chat_id, msg_id, cb_id, user_id, data)
+        if handled:
+            return
 
     await tg_request(session, "answerCallbackQuery", {"callback_query_id": cb_id})
 
@@ -16150,10 +17051,12 @@ async def api_cabinet_get(request: web.Request):
         sub = await sb_get_subscriber(session, telegram_id)
         raw_slots = await supabase_list_user_slots_all(session, telegram_id, limit=25)
         ov_data = await get_overrides_cached(session)
+        gam_row = await sb_get_user_gamification(session, telegram_id)
 
     serialized_slots = [_serialize_cabinet_slot(s, event_overrides=ov_data.get("events")) for s in raw_slots]
     has_confirmed = any(_is_slot_confirmed(s) for s in raw_slots)
     weekend_slot = next((s for s in serialized_slots if s["slot_id"] == "weekend_ny_2027"), None)
+    gamification = build_gamification_payload(gam_row, telegram_id=telegram_id)
 
     payload: Dict[str, Any] = {
         "ok": True,
@@ -16165,6 +17068,7 @@ async def api_cabinet_get(request: web.Request):
             "club_discount_pct": int((sub or {}).get("club_discount_pct") or 0),
             "bonus_balance": int((sub or {}).get("bonus_balance") or 0),
         },
+        "gamification": gamification,
         "slots": serialized_slots,
         "weekend_ny_2027": weekend_slot,
     }
