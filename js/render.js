@@ -2844,18 +2844,90 @@ async function initCabinetApp() {
   await refreshCabinetData();
 }
 
+function _parseJsonObjSafe(raw, fallbackObj) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (e) {}
+  }
+  return fallbackObj || {};
+}
+
+function computeClientGamification(rawGam, fallbackXp) {
+  const levels = (typeof CLUB_LEVELS !== 'undefined' && Array.isArray(CLUB_LEVELS) && CLUB_LEVELS.length)
+    ? CLUB_LEVELS
+    : [
+        { level: 1, name: 'Гость', minXp: 0, cashbackPct: 0, color: '#cbd5e1', bg: 'rgba(148,163,184,0.16)', border: '#475569' },
+        { level: 2, name: 'Свой в пачке', minXp: 300, cashbackPct: 3, color: '#38bdf8', bg: 'rgba(56,189,248,0.18)', border: 'rgba(56,189,248,0.45)' },
+        { level: 3, name: 'Райдер Банды', minXp: 1500, cashbackPct: 5, color: '#4cd964', bg: 'rgba(16,185,129,0.18)', border: 'rgba(16,185,129,0.45)' },
+        { level: 4, name: 'Горный Король', minXp: 4500, cashbackPct: 7, color: '#f59e0b', bg: 'rgba(245,158,11,0.18)', border: 'rgba(245,158,11,0.45)' },
+        { level: 5, name: 'Легенда Abhaz Band', minXp: 10000, cashbackPct: 10, color: '#fbbf24', bg: 'rgba(251,191,36,0.22)', border: 'rgba(251,191,36,0.6)' }
+      ];
+
+  const src = (rawGam && typeof rawGam === 'object') ? rawGam : {};
+  const totalXp = Math.max(0, Math.round(Number(src.total_xp ?? fallbackXp ?? 0) || 0));
+  const branchProgress = _parseJsonObjSafe(src.branch_progress, {});
+  const unlockedStages = _parseJsonObjSafe(src.unlocked_stages, {});
+  const specialBadges = _parseJsonArraySafe(src.special_badges, []);
+
+  let curLevel = levels[0];
+  let nextLevel = levels[1] || null;
+  for (let i = 0; i < levels.length; i++) {
+    if (totalXp >= levels[i].minXp) {
+      curLevel = levels[i];
+      nextLevel = levels[i + 1] || null;
+    } else {
+      break;
+    }
+  }
+
+  const xpToNext = nextLevel ? Math.max(0, nextLevel.minXp - totalXp) : 0;
+  let progressPct = 100;
+  if (nextLevel) {
+    const span = Math.max(1, nextLevel.minXp - curLevel.minXp);
+    progressPct = Math.max(0, Math.min(100, Math.round(((totalXp - curLevel.minXp) / span) * 100)));
+  }
+
+  return {
+    total_xp: totalXp,
+    current_level: curLevel,
+    next_level: nextLevel,
+    xp_to_next: xpToNext,
+    progress_pct: progressPct,
+    branch_progress: branchProgress,
+    unlocked_stages: unlockedStages,
+    special_badges: specialBadges
+  };
+}
+
+window.__expandedAchBranches = window.__expandedAchBranches || {};
+
+function toggleAchievementBranch(branchId) {
+  window.__expandedAchBranches[branchId] = !window.__expandedAchBranches[branchId];
+  renderCabinetAchievementsTab();
+}
+
+function openCabinetAchievementsTab() {
+  const btn = document.getElementById('cab-btn-achievements');
+  switchCabinetSubTab('cab-achievements', btn || null);
+}
+
 async function refreshCabinetData() {
   const u = _getCabinetUser();
   const uid = u && u.id ? Number(u.id) : 0;
   cabinetState.userId = uid;
 
   if (uid) {
-    const [prof, bTxs, sPays, kOrds, cnts] = await Promise.all([
+    const [prof, bTxs, sPays, kOrds, cnts, sbGam, apiCab] = await Promise.all([
       typeof fetchUserProfile === 'function' ? fetchUserProfile(uid) : Promise.resolve(null),
       typeof fetchUserBonusTransactions === 'function' ? fetchUserBonusTransactions(uid, 15) : Promise.resolve([]),
       typeof fetchUserSlotPayments === 'function' ? fetchUserSlotPayments(uid, 15) : Promise.resolve([]),
       typeof fetchUserKitOrders === 'function' ? fetchUserKitOrders(uid, 15) : Promise.resolve([]),
-      typeof fetchUserActivityCounts === 'function' ? fetchUserActivityCounts(uid) : Promise.resolve({ reminders: 0, buddies: 0 })
+      typeof fetchUserActivityCounts === 'function' ? fetchUserActivityCounts(uid) : Promise.resolve({ reminders: 0, buddies: 0 }),
+      typeof fetchUserGamification === 'function' ? fetchUserGamification(uid) : Promise.resolve(null),
+      typeof fetchCabinetFromApi === 'function' ? fetchCabinetFromApi().catch(() => null) : Promise.resolve(null)
     ]);
     cabinetState.isSubscriber = Boolean(prof);
     cabinetState.profile = prof || {
@@ -2873,6 +2945,9 @@ async function refreshCabinetData() {
       club_xp: 0,
       achievements: []
     };
+    const apiGam = (apiCab && apiCab.gamification && typeof apiCab.gamification === 'object') ? apiCab.gamification : null;
+    const rawGam = (apiGam && Number(apiGam.total_xp || 0) >= Number(sbGam?.total_xp || 0)) ? apiGam : (sbGam || apiGam);
+    cabinetState.gamification = computeClientGamification(rawGam, cabinetState.profile?.club_xp || 0);
     cabinetState.bonusTxs = bTxs || [];
     cabinetState.slotPayments = sPays || [];
     cabinetState.kitOrders = kOrds || [];
@@ -2901,11 +2976,13 @@ async function refreshCabinetData() {
       club_xp: 0,
       achievements: []
     };
+    cabinetState.gamification = computeClientGamification(null, 0);
   }
 
   cabinetState.loaded = true;
   renderCabinetHeader();
   renderSlotPaymentsSummary();
+  renderCabinetAchievementsTab();
   renderCabinetKitTab();
   if (typeof buddyAppState !== 'undefined' && !buddyAppState.region) {
     buddyAppState.region = cabinetState.profile?.region || 'sochi_abhazia';
@@ -2929,6 +3006,7 @@ function switchCabinetSubTab(subId, btnEl) {
   if (window.Telegram?.WebApp?.HapticFeedback) {
     try { window.Telegram.WebApp.HapticFeedback.selectionChanged(); } catch (e) {}
   }
+  if (subId === 'cab-achievements') renderCabinetAchievementsTab();
   if (subId === 'cab-kit') renderCabinetKitTab();
   if (subId === 'cab-shops') loadAndRenderCabinetShops();
   if (subId === 'cab-buddies') loadAndRenderCabinetBuddies();
@@ -2941,22 +3019,25 @@ function renderCabinetHeader() {
   const p = cabinetState.profile || {};
   const u = _getCabinetUser();
   const displayName = (p.first_name || u.first_name || 'Райдер').trim();
-  const discPct = Number(p.club_discount_pct || 0);
   const bonusBal = Number(p.bonus_balance || 0);
   const regObj = CABINET_REGIONS.find(r => r.key === (p.region || 'sochi_abhazia')) || CABINET_REGIONS[0];
   const profs = _parseJsonArraySafe(p.riding_profiles, ['road', 'gravel']);
   const profShort = profs.map(k => (k === 'road' ? 'Шоссе' : k === 'gravel' ? 'Гравел' : 'МТБ')).join(' • ');
 
-  const statusBadge = discPct === 15
-    ? { txt: '🏆 VIP (−15%)', bg: 'rgba(245,158,11,0.18)', col: '#fbbf24', brd: 'rgba(245,158,11,0.45)' }
-    : discPct === 10
-      ? { txt: '🏅 Участник клуба (−10%)', bg: 'rgba(16,185,129,0.18)', col: '#4cd964', brd: 'rgba(16,185,129,0.45)' }
-      : discPct > 0
-        ? { txt: `🏅 Скидка −${discPct}%`, bg: 'rgba(56,189,248,0.18)', col: '#38bdf8', brd: 'rgba(56,189,248,0.45)' }
-        : { txt: '🚴 Базовый (0%)', bg: 'rgba(148,163,184,0.15)', col: '#cbd5e1', brd: '#334155' };
+  const gam = cabinetState.gamification || computeClientGamification(null, p.club_xp || 0);
+  const lvl = gam.current_level;
+  const nxt = gam.next_level;
+  const levelIcon = lvl.level >= 5 ? '👑' : (lvl.level >= 4 ? '⛰' : (lvl.level >= 3 ? '🔥' : (lvl.level >= 2 ? '⚡' : '🚴')));
+  const statusBadge = {
+    txt: `${levelIcon} ${lvl.name} • ${lvl.cashbackPct}%`,
+    bg: lvl.bg || 'rgba(148,163,184,0.16)',
+    col: lvl.color || '#cbd5e1',
+    brd: lvl.border || '#475569'
+  };
 
-  const xp = Number(p.club_xp || 0);
-  const achArr = _parseJsonArraySafe(p.achievements, []);
+  const xpLineText = nxt
+    ? `${_formatRubSpaces(gam.total_xp)} / ${_formatRubSpaces(nxt.minXp)} XP до уровня «${_escHtmlCab(nxt.name)}»`
+    : `${_formatRubSpaces(gam.total_xp)} XP • Максимальный уровень 👑`;
 
   el.innerHTML = `
     <div style="background:linear-gradient(135deg,#1e293b 0%,#0f172a 100%);border:1px solid #334155;border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 6px 18px rgba(0,0,0,0.22);">
@@ -2965,26 +3046,35 @@ function renderCabinetHeader() {
           <div style="font-size:11px;color:#94a3b8;font-weight:600;">ЛИЧНЫЙ КАБИНЕТ ABHAZ BAND</div>
           <h2 style="margin:2px 0 0 0;font-size:19px;color:#fff;">👤 ${_escHtmlCab(displayName)}</h2>
         </div>
-        <span style="background:${statusBadge.bg};color:${statusBadge.col};border:1px solid ${statusBadge.brd};font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;white-space:nowrap;">${statusBadge.txt}</span>
+        <span onclick="openCabinetAchievementsTab()" style="background:${statusBadge.bg};color:${statusBadge.col};border:1px solid ${statusBadge.brd};font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;white-space:nowrap;cursor:pointer;">${statusBadge.txt}</span>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
         <div onclick="openBonusHistoryModal()" style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px 11px;cursor:pointer;">
           <div style="font-size:10px;color:#94a3b8;margin-bottom:2px;">💰 Бонусный счёт ›</div>
           <div style="font-size:16px;font-weight:800;color:#4cd964;">${bonusBal.toLocaleString('ru-RU')} ₽</div>
+          <div class="bonus-rule-note">Списание до 20% от чека</div>
         </div>
         <div onclick="switchCabinetSubTab('cab-settings', document.getElementById('cab-btn-settings'))" style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:9px 11px;cursor:pointer;">
           <div style="font-size:10px;color:#94a3b8;margin-bottom:2px;">${regObj.label}</div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🚴 ${_escHtmlCab(profShort || 'Шоссе')}</div>
+          <div class="bonus-rule-note">Кэшбэк уровня: ${lvl.cashbackPct}%</div>
         </div>
       </div>
 
-      ${(xp > 0 || achArr.length > 0) ? `
-        <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(51,65,85,0.6);display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;">
-          <span>⚡ Опыт клуба: <b style="color:#38bdf8;">${xp} XP</b></span>
-          <span>🏆 Достижения: <b style="color:#fbbf24;">${achArr.length}</b></span>
+      <div class="xp-progress-block" onclick="openCabinetAchievementsTab()">
+        <div class="xp-progress-top">
+          <span>⚡ Клубный опыт: <b style="color:#38bdf8;">${_formatRubSpaces(gam.total_xp)} XP</b></span>
+          <span style="color:#fbbf24;font-weight:700;">🏆 Ачивки ›</span>
         </div>
-      ` : ''}
+        <div class="xp-progress-track">
+          <div class="xp-progress-fill" style="width:${gam.progress_pct}%;"></div>
+        </div>
+        <div class="xp-progress-caption">
+          <span>${xpLineText}</span>
+          <span>XP не сгорает</span>
+        </div>
+      </div>
 
       ${cabinetState.isSubscriber === false ? `
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(56,189,248,0.25);">
@@ -2994,6 +3084,149 @@ function renderCabinetHeader() {
         </div>
       ` : ''}
     </div>
+  `;
+}
+
+function renderCabinetAchievementsTab() {
+  const container = document.getElementById('cab-achievements');
+  if (!container) return;
+
+  const branches = (typeof ACHIEVEMENT_BRANCHES !== 'undefined' && Array.isArray(ACHIEVEMENT_BRANCHES))
+    ? ACHIEVEMENT_BRANCHES
+    : [];
+  const levels = (typeof CLUB_LEVELS !== 'undefined' && Array.isArray(CLUB_LEVELS))
+    ? CLUB_LEVELS
+    : [];
+  const gam = cabinetState.gamification || computeClientGamification(null, cabinetState.profile?.club_xp || 0);
+  const bp = gam.branch_progress || {};
+  const us = gam.unlocked_stages || {};
+  const specialBadges = Array.isArray(gam.special_badges) ? gam.special_badges : [];
+
+  let totalUnlockedCount = 0;
+  let totalStagesCount = 0;
+  branches.forEach((b) => {
+    totalStagesCount += (b.stages || []).length;
+    const arr = Array.isArray(us[b.id]) ? us[b.id] : [];
+    totalUnlockedCount += arr.length;
+  });
+
+  const levelsStripHtml = levels.map((lvl) => {
+    const isCur = lvl.level === gam.current_level.level;
+    const isPassed = lvl.level < gam.current_level.level;
+    const cls = isCur ? 'current' : (isPassed ? 'passed' : '');
+    return `<span class="ach-level-chip ${cls}">${lvl.name} • ${lvl.cashbackPct}%</span>`;
+  }).join('');
+
+  const branchesHtml = branches.map((b) => {
+    const progressVal = Math.max(0, Number(bp[b.id] || 0));
+    const unlockedSet = new Set((Array.isArray(us[b.id]) ? us[b.id] : []).map(Number));
+    const stages = b.stages || [];
+
+    // Находим последнюю открытую ступень и следующую неоткрытую
+    let highestUnlocked = null;
+    let nextStage = null;
+    for (const st of stages) {
+      if (unlockedSet.has(Number(st.stage))) {
+        highestUnlocked = st;
+      } else if (!nextStage) {
+        nextStage = st;
+      }
+    }
+
+    const starsHtml = stages.map((st) => {
+      const on = unlockedSet.has(Number(st.stage));
+      return `<span class="${on ? 'ach-star-on' : 'ach-star-off'}">${on ? '★' : '☆'}</span>`;
+    }).join('');
+
+    let barPct = 100;
+    let metaLeft = 'Все 5 ступеней открыты 👑';
+    if (nextStage) {
+      const targetNum = Math.max(1, Number(nextStage.target || 1));
+      barPct = Math.max(0, Math.min(100, Math.round((progressVal / targetNum) * 100)));
+      if (b.unit === 'rub') {
+        metaLeft = nextStage.stage === 1 && progressVal === 0
+          ? '0 / 1-я покупка'
+          : `${_formatRubSpaces(progressVal)} / ${_formatRubSpaces(targetNum)} ₽`;
+      } else {
+        metaLeft = `${_formatRubSpaces(progressVal)} / ${_formatRubSpaces(targetNum)}`;
+      }
+    }
+
+    const isExpanded = Boolean(window.__expandedAchBranches && window.__expandedAchBranches[b.id]);
+    const stagesListHtml = isExpanded ? `
+      <div class="ach-stages-list">
+        ${stages.map((st) => {
+          const isOn = unlockedSet.has(Number(st.stage));
+          return `
+            <div class="ach-stage-row ${isOn ? 'unlocked' : 'locked'}">
+              <div>
+                <div style="font-weight:700;">${isOn ? '✅' : '🔒'} ${st.stage}. ${_escHtmlCab(st.title)}</div>
+                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Условие: ${_escHtmlCab(st.conditionLabel || String(st.target))}</div>
+              </div>
+              <span class="ach-stage-xp">+${_formatRubSpaces(st.xpReward)} XP</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+
+    return `
+      <div class="ach-branch-card ${isExpanded ? 'expanded' : ''}">
+        <div class="ach-branch-head" onclick="toggleAchievementBranch('${b.id}')">
+          <div class="ach-branch-top">
+            <div>
+              <div class="ach-branch-title"><span>${b.icon}</span><span>${_escHtmlCab(b.title)}</span></div>
+              <div class="ach-branch-rank ${highestUnlocked ? '' : 'empty'}">
+                ${highestUnlocked ? _escHtmlCab(highestUnlocked.title) : 'Ещё не открыто'}
+              </div>
+            </div>
+            <div class="ach-stars" title="${unlockedSet.size} из ${stages.length}">${starsHtml}</div>
+          </div>
+          <div class="ach-branch-bar-track">
+            <div class="ach-branch-bar-fill" style="width:${barPct}%;"></div>
+          </div>
+          <div class="ach-branch-meta">
+            <span>${metaLeft}</span>
+            <span>${isExpanded ? 'Скрыть ступени ▲' : 'Все 5 ступеней ▼'}</span>
+          </div>
+        </div>
+        ${stagesListHtml}
+      </div>
+    `;
+  }).join('');
+
+  const specialHtml = specialBadges.length > 0 ? `
+    <div class="ach-special-section">
+      <div style="font-size:12px;font-weight:800;color:#fbbf24;margin-bottom:4px;">✨ Спец-ачивки Abhaz Band</div>
+      <div>
+        ${specialBadges.map((b) => {
+          const lbl = typeof b === 'string' ? b : (b?.title || b?.name || 'Спец-ачивка');
+          return `<span class="ach-special-pill">🏅 ${_escHtmlCab(lbl)}</span>`;
+        }).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  container.innerHTML = `
+    <div class="ach-summary-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <div style="font-size:11px;color:#94a3b8;font-weight:600;">КЛУБНЫЙ ПРОГРЕСС ABHAZ BAND</div>
+          <div style="font-size:16px;font-weight:800;color:#fff;margin-top:2px;">🏆 ${_escHtmlCab(gam.current_level.name)} • ${gam.current_level.cashbackPct}%</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:14px;font-weight:800;color:#38bdf8;">${_formatRubSpaces(gam.total_xp)} XP</div>
+          <div style="font-size:11px;color:#fbbf24;">Открыто: ${totalUnlockedCount} / ${totalStagesCount}</div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:#94a3b8;margin-top:6px;line-height:1.35;">
+        Опыт растёт за кемпы, выезды, гонки, апгрейды, мерч и друзей — и никогда не сгорает. Нажми на любую ветку, чтобы увидеть все 5 ступеней.
+      </div>
+      <div class="ach-levels-strip">${levelsStripHtml}</div>
+    </div>
+
+    ${branchesHtml}
+    ${specialHtml}
   `;
 }
 
@@ -3328,9 +3561,10 @@ function openBonusHistoryModal() {
       <button class="sheet-close-btn" onclick="closeBonusHistoryModal()">✕</button>
     </div>
     <h3 class="sheet-title" style="margin-bottom:6px;">💰 Бонусный счёт</h3>
-    <div style="font-size:24px;font-weight:800;color:#4cd964;margin-bottom:10px;">${bal.toLocaleString('ru-RU')} ₽</div>
+    <div style="font-size:24px;font-weight:800;color:#4cd964;margin-bottom:4px;">${bal.toLocaleString('ru-RU')} ₽</div>
+    <div style="font-size:11px;color:#38bdf8;font-weight:700;margin-bottom:10px;">Списание до 20% от чека</div>
     <p style="font-size:12px;color:#cbd5e1;line-height:1.4;margin:0 0 14px 0;">
-      1 бонус = 1 ₽. Бонусами можно оплатить часть стоимости кемпа Abhaz Band или подбора велосипеда в LifeRideLife.
+      1 бонус = 1 ₽. Бонусами можно оплатить до 20% стоимости кемпа Abhaz Band, выезда или подбора велосипеда в Life Ride Life. Клубный опыт (XP) считается отдельно и никогда не сгорает.
     </p>
     <div class="sheet-section-title">📜 История операций</div>
     <div style="margin-bottom:16px;">${txsHtml}</div>

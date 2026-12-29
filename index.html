@@ -47,6 +47,7 @@
     <!-- Навигация внутри Кабинета -->
     <div class="sub-tab-bar cab-sub-nav" style="margin-bottom: 14px; gap: 4px;">
       <button class="sub-tab-btn active" id="cab-btn-camp" onclick="switchCabinetSubTab('cab-camp', this)">🏕 Кемп</button>
+      <button class="sub-tab-btn" id="cab-btn-achievements" onclick="switchCabinetSubTab('cab-achievements', this)">🏆 Ачивки</button>
       <button class="sub-tab-btn" id="cab-btn-shops" onclick="switchCabinetSubTab('cab-shops', this)">🗺 Карта</button>
       <button class="sub-tab-btn" id="cab-btn-kit" onclick="switchCabinetSubTab('cab-kit', this)">👕 Форма</button>
       <button class="sub-tab-btn" id="cab-btn-buddies" onclick="switchCabinetSubTab('cab-buddies', this)">🤝 Попутчики</button>
@@ -146,7 +147,10 @@
       </div>
     </div>
 
-    <!-- Подвкладка 2: Форма, сохранённые замеры и история заказов -->
+    <!-- Подвкладка 2: Клубный опыт (XP) и Ачивки -->
+    <div id="cab-achievements" class="cab-sub-content" style="display: none;"></div>
+
+    <!-- Подвкладка 3: Форма, сохранённые замеры и история заказов -->
     <div id="cab-kit" class="cab-sub-content" style="display: none;"></div>
 
     <!-- Подвкладка 3: Поиск компаньона и мои попутчики (синхронизация с ботом) -->
